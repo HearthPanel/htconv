@@ -1,0 +1,11 @@
+htconv — .htaccess ⇄ nginx rules converter
+Copyright 2026 Anton Kosenkov (Cosencov)
+
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+The webrules package includes the nginx mime.types table (BSD-2-Clause, Copyright Igor Sysoev and Nginx, Inc.).
+The htconv binaries include the Go standard library (BSD-3-Clause). Full license texts are in THIRD_PARTY_LICENSES.
+
+site/cms/*.htaccess are third-party files (standard .htaccess files of CMS and frameworks) redistributed unchanged
+under their own licenses (GPL, AGPL, OSL-3.0, MIT); the source, version and license are in each file's header and in
+site/cms/NOTICE. They are sample input for the converter and are not part of the Apache-2.0 licensed code.

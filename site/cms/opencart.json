@@ -1,0 +1,98 @@
+{
+  "id": "opencart",
+  "name": "OpenCart",
+  "order": 45,
+  "source": {
+    "label": "opencart/opencart: upload/.htaccess.txt",
+    "url": "https://github.com/opencart/opencart/blob/4.1.0.4/upload/.htaccess.txt",
+    "version": "4.1.0.4",
+    "license": "GPL-3.0-only"
+  },
+  "short": "location / {\n    try_files $uri $uri/ @opencart;\n}\n\nlocation @opencart {\n    rewrite ^/(.+)$ /index.php?_route_=$1 last;\n}\n\nlocation ~* \\.(?:ico|gif|jpe?g|png|webp|js|css|svg)$ {\n    try_files $uri =404;\n}\n\nlocation ^~ /system/storage/ {\n    deny all;\n}\n\nlocation ~* \\.(?:tpl|twig|ini|log)$ {\n    deny all;\n}\n\nlocation ~* (?<!robots)\\.txt$ {\n    deny all;\n}\n",
+  "text": {
+    "en": {
+      "title": "OpenCart .htaccess to nginx: SEO URL rules and a short config | htconv",
+      "desc": "OpenCart 4 .htaccess.txt translated to nginx: the exact result with notes, a short config for SEO URLs with _route_ and the deny rules, and what each one keeps.",
+      "h1": "OpenCart .htaccess to nginx",
+      "lead": "The <code>.htaccess.txt</code> that comes with OpenCart for SEO URLs, translated to nginx: the exact result from the converter and a short config that does the same job.",
+      "points": [
+        "OpenCart ships the file as <code>.htaccess.txt</code>: on Apache it works only after you rename it to <code>.htaccess</code>. Readable addresses also need <strong>Use SEO URLs</strong> turned on in the store settings (<em>Server</em> tab) and SEO keywords for products and categories.",
+        "An address that is not an existing file or directory goes to <code>index.php?_route_=…</code> with the original query string kept; OpenCart looks the path up among its SEO keywords. Missing images, styles and scripts are excluded and get a plain 404 instead of a store page.",
+        "Requests to <code>system/storage/</code> are rewritten to the store's “not found” page. The admin panel also suggests moving the storage directory out of the web root: after that the rule is only a safety net.",
+        "<code>FilesMatch</code> closes <code>.tpl</code>, <code>.twig</code>, <code>.ini</code>, <code>.log</code> and every <code>.txt</code> except <code>robots.txt</code>. Key files of search engines in <code>.txt</code> (IndexNow, for example) are closed too, on Apache and in both nginx variants: allow them by name if you need them.",
+        "<code>RewriteBase /</code> means the store lives in the site root. In a subdirectory such as <code>/shop/</code> use <code>location /shop/</code> and <code>/shop/index.php?_route_=$1</code>, and capture only the part after <code>/shop/</code>.",
+        "The <code>ErrorDocument</code> lines and the <code>php_value</code> limits (upload size, post size, execution time) are commented out in the original and are not translated. On nginx set those limits in the PHP-FPM pool or <code>php.ini</code>, and the upload size also in <code>client_max_body_size</code>.",
+        "This OpenCart 4 file has no rules for <code>sitemap.xml</code> or Google Base feeds, which older <code>.htaccess.txt</code> files had. If your file has them, paste it into the converter: they translate like any other rewrite."
+      ],
+      "short": "A config written by hand: <code>try_files</code> with a named location replaces the <code>_route_</code> rule (nginx appends the original query string itself, as <code>QSA</code> does), the static location gives missing images a 404, and three locations repeat the closed paths and file types. It answers <code>system/storage/</code> with 403 instead of the store's “not found” page and does not add Apache's slash redirect for directories. <code>X-Content-Type-Options</code> is left out: add <code>add_header X-Content-Type-Options \"nosniff\" always;</code> at the <code>server</code> level if you want it.",
+      "faq": [
+        [
+          "Do I have to rename .htaccess.txt on nginx?",
+          "No. nginx never reads <code>.htaccess</code>, renamed or not, so the rules have to be in the nginx config. The file can stay as it is."
+        ],
+        [
+          "SEO URLs give 404 on nginx. What is wrong?",
+          "Usually the rewrite to <code>index.php?_route_=</code> is missing, or <strong>Use SEO URLs</strong> is on but products and categories have no SEO keywords. Check that the <code>location /</code> of the site falls back to <code>@opencart</code> and that the request reaches PHP."
+        ],
+        [
+          "Where do I put these nginx rules?",
+          "Inside the <code>server { … }</code> block of the store, next to the location that passes <code>.php</code> to PHP-FPM. Check with <code>nginx -t</code> and reload nginx. On a hosting panel, use its field for extra nginx directives."
+        ],
+        [
+          "Is system/storage safe on nginx?",
+          "Only if something closes it: nginx does not see the rule from <code>.htaccess.txt</code>. Keep the <code>deny</code> location, or better, move the storage directory out of the web root as the OpenCart admin panel suggests."
+        ],
+        [
+          "Why is robots.txt open but my IndexNow key gives 403?",
+          "The original closes every <code>.txt</code> file except <code>robots.txt</code>, and both nginx variants repeat that. Add a location for your key file, such as <code>location = /your-key.txt {}</code>, above the deny rule."
+        ],
+        [
+          "Can I convert the .htaccess of my own store?",
+          "Yes: press the button above or paste the file into the converter. It translates what extensions and you have added together with the standard rules, and lists every line it could not translate."
+        ]
+      ]
+    },
+    "ru": {
+      "title": "OpenCart .htaccess в nginx: правила ЧПУ и короткий конфиг | htconv",
+      "desc": ".htaccess.txt OpenCart 4 в nginx: точный перевод с заметками, короткий конфиг для ЧПУ через _route_ с запретами и что сохраняет каждый вариант.",
+      "h1": "OpenCart: .htaccess в nginx",
+      "lead": "<code>.htaccess.txt</code>, который OpenCart поставляет для ЧПУ, в переводе на nginx: точный результат конвертера и короткий конфиг, который делает то же самое.",
+      "points": [
+        "OpenCart кладёт файл под именем <code>.htaccess.txt</code>: на Apache он заработает, только если переименовать его в <code>.htaccess</code>. Для человекопонятных адресов нужно ещё включить SEO URL в настройках магазина (вкладка <em>Сервер</em>, параметр <strong>Use SEO URLs</strong> в английской админке) и задать SEO-адреса товарам и категориям.",
+        "Адрес, для которого нет такого файла или каталога, уходит в <code>index.php?_route_=…</code> с сохранением строки запроса; путь OpenCart ищет среди своих SEO-адресов. Картинки, стили и скрипты исключены: если файла нет, отдаётся обычный 404, а не страница магазина.",
+        "Запросы к <code>system/storage/</code> перенаправляются на страницу магазина «не найдено». Кроме того, админка предлагает вынести каталог storage за пределы корня сайта — тогда правило остаётся лишь подстраховкой.",
+        "<code>FilesMatch</code> закрывает <code>.tpl</code>, <code>.twig</code>, <code>.ini</code>, <code>.log</code> и все <code>.txt</code>, кроме <code>robots.txt</code>. Файлы-ключи поисковиков в <code>.txt</code> (например, IndexNow) тоже закрыты — и на Apache, и в обоих вариантах для nginx: если они нужны, откройте их по имени.",
+        "<code>RewriteBase /</code> значит, что магазин стоит в корне сайта. В подкаталоге, например <code>/shop/</code>, нужны <code>location /shop/</code> и <code>/shop/index.php?_route_=$1</code>, причём в <code>$1</code> должна попадать только часть после <code>/shop/</code>.",
+        "Строки <code>ErrorDocument</code> и пределы <code>php_value</code> (размер загрузки и POST, время выполнения) в оригинале закомментированы и не переводятся. На nginx эти пределы задают в пуле PHP-FPM или в <code>php.ini</code>, а размер загрузки — ещё и в <code>client_max_body_size</code>.",
+        "В этом файле OpenCart 4 нет правил для <code>sitemap.xml</code> и фидов Google Base, которые были в старых <code>.htaccess.txt</code>. Если в вашем файле они есть, вставьте его в конвертер: они переводятся как обычные перезаписи."
+      ],
+      "short": "Конфиг, написанный вручную: <code>try_files</code> с именованным location заменяет правило с <code>_route_</code> (исходную строку запроса nginx добавляет сам, как <code>QSA</code>), location для статики отдаёт 404 на отсутствующие картинки, а три location повторяют закрытые пути и типы файлов. На <code>system/storage/</code> он отвечает 403, а не страницей «не найдено», и не добавляет редирект Apache с косой чертой для каталогов. <code>X-Content-Type-Options</code> в нём нет: если заголовок нужен, добавьте <code>add_header X-Content-Type-Options \"nosniff\" always;</code> на уровне <code>server</code>.",
+      "faq": [
+        [
+          "Нужно ли переименовывать .htaccess.txt на nginx?",
+          "Нет. nginx не читает <code>.htaccess</code> ни под каким именем, поэтому правила нужны в конфиге nginx. Файл можно оставить как есть."
+        ],
+        [
+          "На nginx ЧПУ отдают 404. В чём дело?",
+          "Обычно нет перезаписи в <code>index.php?_route_=</code> или SEO URL включены в настройках, а у товаров и категорий не заданы SEO-адреса. Проверьте, что <code>location /</code> сайта уходит в <code>@opencart</code> и запрос доходит до PHP."
+        ],
+        [
+          "Куда вставлять эти правила nginx?",
+          "В блок <code>server { … }</code> магазина, рядом с location, который передаёт <code>.php</code> в PHP-FPM. Проверьте командой <code>nginx -t</code> и перезагрузите nginx. В панели хостинга — в её поле для дополнительных директив nginx."
+        ],
+        [
+          "Защищён ли system/storage на nginx?",
+          "Только если его что-то закрывает: правило из <code>.htaccess.txt</code> nginx не видит. Оставьте location с <code>deny</code>, а лучше вынесите каталог storage за пределы корня сайта, как предлагает админка OpenCart."
+        ],
+        [
+          "Почему robots.txt открыт, а ключ IndexNow отдаёт 403?",
+          "Оригинал закрывает все файлы <code>.txt</code>, кроме <code>robots.txt</code>, и оба варианта для nginx это повторяют. Добавьте выше запрета location для своего файла, например <code>location = /ваш-ключ.txt {}</code>."
+        ],
+        [
+          "Можно ли перевести .htaccess моего магазина?",
+          "Да: нажмите кнопку выше или вставьте файл в конвертер. Он переведёт то, что добавили модули и вы сами, вместе со стандартными правилами и покажет каждую строку, которую перевести не смог."
+        ]
+      ]
+    }
+  }
+}

@@ -1,0 +1,90 @@
+{
+  "id": "laravel",
+  "name": "Laravel",
+  "order": 90,
+  "source": {
+    "label": "laravel/laravel: public/.htaccess",
+    "url": "https://github.com/laravel/laravel/blob/v13.11.0/public/.htaccess",
+    "version": "13.11.0",
+    "license": "MIT"
+  },
+  "short": "location / {\n    try_files $uri $uri/ /index.php?$query_string;\n}\n\nlocation ~ /\\.(?!well-known).* {\n    deny all;\n}\n",
+  "text": {
+    "en": {
+      "title": "Laravel .htaccess to nginx: exact rules and a short config | htconv",
+      "desc": "Laravel's public/.htaccess translated to nginx: the exact result with notes, the short try_files config from the Laravel docs and what the short one leaves out.",
+      "h1": "Laravel .htaccess to nginx",
+      "lead": "The <code>public/.htaccess</code> that ships with every new Laravel application, translated to nginx: the exact result from the converter and the short config from the Laravel deployment docs.",
+      "points": [
+        "The site root must be the <code>public</code> directory of the project, not the project itself: otherwise <code>.env</code> and the code are reachable from the web.",
+        "Requests that are not an existing file or directory go to <code>index.php</code>, the front controller; Laravel's router reads the original address.",
+        "Addresses with a trailing slash that are not a directory get a 301 to the address without it (<code>/about/</code> → <code>/about</code>). The exact variant keeps this redirect, the short one does not.",
+        "The <code>Authorization</code> and <code>X-XSRF-Token</code> lines copy request headers into the environment for PHP. nginx passes all request headers to PHP itself, so neither needs a translation.",
+        "<code>Options -MultiViews -Indexes</code>: nginx has no content negotiation and lists directories only with <code>autoindex on</code>, so nothing is needed.",
+        "Applications built on Laravel (for example Bagisto or BookStack) ship the same or nearly the same <code>public/.htaccess</code>, so this page applies to them too.",
+        "Requests for <code>index.php</code> still need your server's PHP location (<code>fastcgi_pass</code>): it depends on how PHP runs, so neither variant includes it."
+      ],
+      "short": "The config from the Laravel deployment docs: <code>try_files</code> replaces the front controller rules and the second location closes dot files except <code>.well-known</code>. It drops the redirect that removes a trailing slash: if your links or SEO rely on it, take the exact variant or add a <code>rewrite ^/(.+)/$ /$1 permanent;</code> guarded by a directory check.",
+      "faq": [
+        [
+          "Where do I put these nginx rules?",
+          "Inside the <code>server { … }</code> block of the site, whose <code>root</code> points to the project's <code>public</code> directory, next to the location that passes <code>.php</code> to PHP-FPM. Check with <code>nginx -t</code> and reload nginx."
+        ],
+        [
+          "Why does the converter say X-XSRF-Token is not translated?",
+          "The rule copies the header into an environment variable, and nginx has no per-request environment for PHP. It is not needed: nginx passes the header to PHP as <code>HTTP_X_XSRF_TOKEN</code> anyway, which is exactly what the rule sets up on Apache."
+        ],
+        [
+          "Do I need the trailing slash redirect?",
+          "Laravel's router matches <code>/about</code> and <code>/about/</code> the same way, so the site works without it. The redirect keeps one address per page, which helps search engines; keep it if your site had it on Apache."
+        ],
+        [
+          "Is Laravel Octane or Valet different?",
+          "Yes. Octane runs its own server behind nginx (<code>proxy_pass</code>), and Valet writes its own nginx config. This page is about the classic setup with PHP-FPM."
+        ],
+        [
+          "Can I convert the .htaccess of my own project?",
+          "Yes: press the button above or paste the file into the converter. It translates your additions together with the standard rules and lists every line it could not translate."
+        ]
+      ]
+    },
+    "ru": {
+      "title": "Laravel .htaccess в nginx: точные правила и короткий конфиг | htconv",
+      "desc": "public/.htaccess Laravel в nginx: точный перевод с заметками, короткий конфиг с try_files из документации Laravel и что короткий теряет.",
+      "h1": "Laravel: .htaccess в nginx",
+      "lead": "<code>public/.htaccess</code>, который есть в каждом новом приложении Laravel, в переводе на nginx: точный результат конвертера и короткий конфиг из документации Laravel по развёртыванию.",
+      "points": [
+        "Корнем сайта должен быть каталог <code>public</code> проекта, а не сам проект: иначе <code>.env</code> и код доступны из интернета.",
+        "Запросы, для которых нет такого файла или каталога, уходят в <code>index.php</code> — единую точку входа; исходный адрес читает маршрутизатор Laravel.",
+        "Адреса с косой чертой в конце, которые не каталог, получают 301 на адрес без неё (<code>/about/</code> → <code>/about</code>). Точный вариант этот редирект сохраняет, короткий — нет.",
+        "Строки с <code>Authorization</code> и <code>X-XSRF-Token</code> копируют заголовки запроса в окружение для PHP. nginx сам передаёт в PHP все заголовки, поэтому переводить их не нужно.",
+        "<code>Options -MultiViews -Indexes</code>: согласования содержимого в nginx нет, а список файлов каталога он показывает только с <code>autoindex on</code>, так что ничего не нужно.",
+        "Приложения на Laravel (например, Bagisto или BookStack) поставляют такой же или почти такой же <code>public/.htaccess</code>, так что страница подходит и им.",
+        "Запросам к <code>index.php</code> по-прежнему нужен PHP-location вашего сервера (<code>fastcgi_pass</code>): он зависит от того, как запущен PHP, поэтому его нет ни в одном варианте."
+      ],
+      "short": "Конфиг из документации Laravel по развёртыванию: <code>try_files</code> заменяет правила единой точки входа, а второй location закрывает файлы с точкой, кроме <code>.well-known</code>. Редирект, убирающий косую черту в конце, в нём выпадает: если на него опираются ссылки или SEO, возьмите точный вариант или добавьте <code>rewrite ^/(.+)/$ /$1 permanent;</code> с проверкой, что это не каталог.",
+      "faq": [
+        [
+          "Куда вставлять эти правила nginx?",
+          "В блок <code>server { … }</code> сайта, у которого <code>root</code> указывает на каталог <code>public</code> проекта, рядом с location, который передаёт <code>.php</code> в PHP-FPM. Проверьте командой <code>nginx -t</code> и перезагрузите nginx."
+        ],
+        [
+          "Почему конвертер пишет, что X-XSRF-Token не переводится?",
+          "Правило копирует заголовок в переменную окружения, а отдельного окружения на запрос для PHP у nginx нет. Оно и не нужно: nginx всё равно передаёт заголовок в PHP как <code>HTTP_X_XSRF_TOKEN</code> — ровно то, что правило делает на Apache."
+        ],
+        [
+          "Нужен ли редирект косой черты в конце?",
+          "Маршрутизатор Laravel одинаково понимает <code>/about</code> и <code>/about/</code>, так что сайт работает и без него. Редирект оставляет у страницы один адрес, это полезно для поисковиков; сохраните его, если он был на Apache."
+        ],
+        [
+          "А Laravel Octane или Valet?",
+          "У них по-другому. Octane запускает свой сервер за nginx (<code>proxy_pass</code>), а Valet пишет свой конфиг nginx. Эта страница — про классическую схему с PHP-FPM."
+        ],
+        [
+          "Можно ли перевести .htaccess моего проекта?",
+          "Да: нажмите кнопку выше или вставьте файл в конвертер. Он переведёт ваши дополнения вместе со стандартными правилами и покажет каждую строку, которую перевести не смог."
+        ]
+      ]
+    }
+  }
+}

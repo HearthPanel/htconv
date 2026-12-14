@@ -1,0 +1,96 @@
+{
+  "id": "dokuwiki",
+  "name": "DokuWiki",
+  "order": 75,
+  "source": {
+    "label": "dokuwiki/dokuwiki: .htaccess.dist",
+    "url": "https://github.com/dokuwiki/dokuwiki/blob/release-2026-07-14d/.htaccess.dist",
+    "version": "2026-07-14d",
+    "license": "GPL-2.0-only"
+  },
+  "short": "index doku.php;\n\nlocation ~ ^/(?:data|conf|bin|inc|vendor)/ {\n    deny all;\n}\nlocation ~ /(?:[._]ht[^/]*|README|VERSION|COPYING|install\\.php)$ {\n    deny all;\n}\nlocation ~ /\\.git {\n    return 404;\n}\n\n# Nice URLs, only with $conf['userewrite'] = 1\nlocation / {\n    try_files $uri $uri/ @dokuwiki;\n}\nlocation @dokuwiki {\n    rewrite ^/_media/(.*) /lib/exe/fetch.php?media=$1 last;\n    rewrite ^/_detail/(.*) /lib/exe/detail.php?media=$1 last;\n    rewrite ^/_export/([^/]+)/(.*) /doku.php?do=export_$1&id=$2 last;\n    rewrite ^/(.*) /doku.php?id=$1 last;\n}\n",
+  "text": {
+    "en": {
+      "title": "DokuWiki .htaccess to nginx: access rules and nice URLs | htconv",
+      "desc": "DokuWiki's .htaccess.dist translated to nginx: the exact result, why it has no rewrite rules, the userewrite setting and a short config with nice URLs.",
+      "h1": "DokuWiki .htaccess to nginx",
+      "lead": "The <code>.htaccess.dist</code> that ships with DokuWiki, translated to nginx: the exact result from the converter and a short config that adds what the file only suggests, the folder protection and the rewrite for nice URLs.",
+      "points": [
+        "In <code>.htaccess.dist</code> the URL rewrite block is commented out, together with <code>RewriteBase</code>, the HTTPS rule for <code>xmlrpc.php</code> and <code>Options</code>. So the exact result is only the access protection: <code>.ht*</code>/<code>_ht*</code>, <code>README</code>, <code>VERSION</code> and <code>COPYING</code> get a 403, and anything with <code>/.git</code> in the address gets a 404.",
+        "The setting <code>$conf['userewrite']</code> decides the URLs: <code>0</code> gives <code>doku.php?id=page</code>, <code>1</code> gives <code>/page</code> and needs rewrite rules in the web server, <code>2</code> gives <code>/doku.php/page</code> and is handled by DokuWiki itself.",
+        "For mode <code>1</code> on Apache you uncomment the block in <code>.htaccess</code>; on nginx you add the <code>@dokuwiki</code> rules from the short config. Mode <code>2</code> needs no rewrite, but the PHP location must pass <code>PATH_INFO</code> (<code>fastcgi_split_path_info</code>).",
+        "The folders <code>data</code>, <code>conf</code>, <code>bin</code>, <code>inc</code> and <code>vendor</code> are protected on Apache by their own small <code>.htaccess</code> files, not by this one. nginx ignores all of them, so the deny rules have to be in the nginx config: <code>data</code> holds the pages, revisions and uploads, <code>conf</code> the users and password hashes.",
+        "Check it after the move: open <code>/data/pages/wiki/dokuwiki.txt</code> on your site. It must return 403 or 404, not the text of the page. The DokuWiki admin also warns when <code>data</code> is reachable from the web.",
+        "If DokuWiki lives in a subdirectory (the commented <code>RewriteBase /dokuwiki</code>), add the prefix to every location and every rewrite, for example <code>/dokuwiki/doku.php?id=$1</code>."
+      ],
+      "short": "Follows the DokuWiki nginx instructions: <code>index doku.php</code> for the home page, deny rules for the five internal folders, for <code>.ht*</code>, the version files and <code>install.php</code> (delete it after installing anyway), and the four rewrites of the commented Apache block. With <code>userewrite</code> set to <code>0</code> or <code>2</code> the <code>location /</code> and <code>@dokuwiki</code> part can go. It drops the HTTPS redirect for <code>xmlrpc.php</code>: redirect the whole site to HTTPS instead.",
+      "faq": [
+        [
+          "Why is the converted result so short?",
+          "Because the rewrite rules in <code>.htaccess.dist</code> are commented out. The converter translates only active lines, and the active lines are the ban on a few files and on <code>.git</code>. Uncomment the block in your copy and paste it again to get the rewrite translated too."
+        ],
+        [
+          "Which userewrite value should I use on nginx?",
+          "<code>1</code> gives the cleanest addresses and works with the <code>@dokuwiki</code> rules from the short config. <code>2</code> needs no server rules but keeps <code>doku.php</code> in every address. Set it in the Configuration Settings of the admin area (option <code>userewrite</code>) or in <code>conf/local.php</code>."
+        ],
+        [
+          "Pages work, but images and media files are 404. Why?",
+          "With <code>userewrite = 1</code> media links look like <code>/_media/file.png</code>, and only the rewrite to <code>lib/exe/fetch.php</code> makes them work. Check that the <code>@dokuwiki</code> location has the <code>_media</code>, <code>_detail</code> and <code>_export</code> lines before the catch-all one."
+        ],
+        [
+          "Is it safe to keep the data folder inside the site root?",
+          "Only with the deny rules. The safer setup is to move <code>data</code> out of the web root and set <code>$conf['savedir']</code> to the new path; then a missing nginx rule cannot expose it."
+        ],
+        [
+          "Do I need the .htaccess files in data, conf and other folders on nginx?",
+          "They do nothing on nginx, but leave them: DokuWiki updates bring them back, and they protect the folders again if the site ever moves to Apache."
+        ],
+        [
+          "Can I convert the .htaccess of my own wiki?",
+          "Yes: press the button above or paste your file into the converter. If you uncommented the rewrite block, it is translated together with the access rules, and every line that could not be translated is listed."
+        ]
+      ]
+    },
+    "ru": {
+      "title": "DokuWiki .htaccess в nginx: защита и красивые адреса | htconv",
+      "desc": "Файл .htaccess.dist DokuWiki в nginx: точный перевод, почему в нём нет правил перезаписи, настройка userewrite и короткий конфиг с красивыми адресами.",
+      "h1": "DokuWiki: .htaccess в nginx",
+      "lead": "<code>.htaccess.dist</code> из поставки DokuWiki в переводе на nginx: точный результат конвертера и короткий конфиг, в который добавлено то, что файл только предлагает, — защита папок и перезапись для красивых адресов.",
+      "points": [
+        "В <code>.htaccess.dist</code> блок перезаписи адресов закомментирован — вместе с <code>RewriteBase</code>, правилом HTTPS для <code>xmlrpc.php</code> и <code>Options</code>. Поэтому в точном результате только защита: на <code>.ht*</code>/<code>_ht*</code>, <code>README</code>, <code>VERSION</code> и <code>COPYING</code> — 403, на адреса с <code>/.git</code> — 404.",
+        "Вид адресов задаёт настройка <code>$conf['userewrite']</code>: <code>0</code> — <code>doku.php?id=page</code>, <code>1</code> — <code>/page</code>, нужны правила перезаписи в веб-сервере, <code>2</code> — <code>/doku.php/page</code>, адрес разбирает сама DokuWiki.",
+        "Для режима <code>1</code> на Apache раскомментируют блок в <code>.htaccess</code>, а на nginx добавляют правила <code>@dokuwiki</code> из короткого конфига. Режиму <code>2</code> перезапись не нужна, но PHP-location должен передавать <code>PATH_INFO</code> (<code>fastcgi_split_path_info</code>).",
+        "Папки <code>data</code>, <code>conf</code>, <code>bin</code>, <code>inc</code> и <code>vendor</code> на Apache закрывают их собственные маленькие <code>.htaccess</code>, а не этот файл. nginx их все игнорирует, так что запреты нужны в конфиге nginx: в <code>data</code> лежат страницы, история и загрузки, в <code>conf</code> — пользователи и хеши паролей.",
+        "После переезда проверьте: откройте на сайте <code>/data/pages/wiki/dokuwiki.txt</code>. В ответ должно прийти 403 или 404, а не текст страницы. Админка DokuWiki тоже предупреждает, если <code>data</code> доступна из интернета.",
+        "Если DokuWiki стоит в подкаталоге (закомментированный <code>RewriteBase /dokuwiki</code>), добавьте префикс во все location и во все rewrite, например <code>/dokuwiki/doku.php?id=$1</code>."
+      ],
+      "short": "Следует инструкции DokuWiki для nginx: <code>index doku.php</code> для главной, запреты на пять служебных папок, на <code>.ht*</code>, файлы с версией и <code>install.php</code> (его всё равно стоит удалить после установки) и четыре rewrite из закомментированного блока Apache. При <code>userewrite</code>, равном <code>0</code> или <code>2</code>, часть с <code>location /</code> и <code>@dokuwiki</code> можно убрать. Выпадает редирект на HTTPS для <code>xmlrpc.php</code> — лучше перевести на HTTPS весь сайт.",
+      "faq": [
+        [
+          "Почему результат перевода такой короткий?",
+          "Потому что правила перезаписи в <code>.htaccess.dist</code> закомментированы. Конвертер переводит только действующие строки, а действуют лишь запреты на несколько файлов и на <code>.git</code>. Раскомментируйте блок в своей копии и вставьте её снова — перезапись тоже будет переведена."
+        ],
+        [
+          "Какое значение userewrite выбрать на nginx?",
+          "<code>1</code> даёт самые чистые адреса и работает с правилами <code>@dokuwiki</code> из короткого конфига. <code>2</code> не требует правил сервера, но <code>doku.php</code> остаётся в каждом адресе. Значение меняют в настройках вики в админке (параметр <code>userewrite</code>) или в <code>conf/local.php</code>."
+        ],
+        [
+          "Страницы открываются, а картинки и файлы — 404. Почему?",
+          "При <code>userewrite = 1</code> ссылки на файлы выглядят как <code>/_media/file.png</code>, и работают они только благодаря перезаписи на <code>lib/exe/fetch.php</code>. Проверьте, что в location <code>@dokuwiki</code> строки для <code>_media</code>, <code>_detail</code> и <code>_export</code> стоят перед общей."
+        ],
+        [
+          "Можно ли держать папку data внутри корня сайта?",
+          "Только с запретами. Надёжнее вынести <code>data</code> за пределы корня сайта и указать новый путь в <code>$conf['savedir']</code>: тогда забытое правило nginx её не откроет."
+        ],
+        [
+          "Нужны ли на nginx файлы .htaccess в data, conf и других папках?",
+          "На nginx они ни на что не влияют, но оставьте их: обновления DokuWiki всё равно вернут эти файлы, а при переезде на Apache они снова закроют папки."
+        ],
+        [
+          "Можно ли перевести .htaccess моей вики?",
+          "Да: нажмите кнопку выше или вставьте свой файл в конвертер. Если вы раскомментировали блок перезаписи, он будет переведён вместе с защитой, а каждая строка, которую перевести не удалось, будет показана."
+        ]
+      ]
+    }
+  }
+}

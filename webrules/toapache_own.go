@@ -1,0 +1,1480 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package webrules
+
+import (
+	"fmt"
+	"regexp"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+)
+
+// Reverse translation of ToNginx's own output. ToNginx emulates what Apache does by itself (closed .ht*,
+// DirectorySlash, REDIRECT_STATUS, the DirectoryIndex subrequest, cache lifetime by type, <FilesMatch> headers) with
+// internal $hp_* variables. Translated back as ordinary set and if, they would give .htaccess the same emulation as
+// [E=…] rules, and the next translation to nginx would add its own again: .htaccess → nginx → .htaccess round trips
+// grow the text. own recognizes these patterns and restores the Apache directives (or drops what Apache does itself).
+
+// andRule — a rewrite rule that ToNginx wrote using the $hp_rN flag (pattern, then conditions).
+type andRule struct {
+	line   int
+	cItem  int       // the condition that supplies %1…%9 to the action (-1 means none)
+	op, re string    // the $uri check (RewriteRule pattern); op "" means no pattern
+	items  []andItem // conditions in order
+	ns     bool      // the rule does not apply to subrequests ([NS], [R]): $hp_sub
+}
+
+type andItem struct {
+	xs  []NDirective // if: a single condition that must be false (neg), or an [OR] chain
+	neg bool
+}
+
+// hdef — a value of the internal header variable $hp_hN: when the file mask (mask) matches, or always.
+type hdef struct {
+	mask, val string
+	cond      string  // ap_expr expression for the environment variable (without "expr=")
+	terms     []gterm // the same condition as a conjunction of if conditions (mask included); nil = always
+	bad       bool    // terms cannot be written as ap_expr
+}
+
+// gterm — one if condition of ToNginx's output; neg: its negation.
+type gterm struct {
+	a   []string
+	neg bool
+}
+
+var hpEnvLit = regexp.MustCompile(`^\^([A-Za-z0-9_.-]*)\$$`)
+
+// envExpr — the condition `$hp_e_X ~ "^lit$"` (or !~) as an ap_expr expression that accounts for REDIRECT_X after an
+// internal redirect; false means a different condition.
+func envExpr(a []string) (string, bool) {
+	if len(a) != 3 || !strings.HasPrefix(a[0], "$hp_e_") || (a[1] != "~" && a[1] != "!~") {
+		return "", false
+	}
+	m := hpEnvLit.FindStringSubmatch(a[2])
+	if m == nil {
+		return "", false
+	}
+	n := strings.TrimPrefix(a[0], "$hp_e_")
+	if a[1] == "~" {
+		return fmt.Sprintf("%%{ENV:%s} == '%s' || %%{ENV:REDIRECT_%s} == '%s'", n, m[1], n, m[1]), true
+	}
+	return fmt.Sprintf("%%{ENV:%s} != '%s' && %%{ENV:REDIRECT_%s} != '%s'", n, m[1], n, m[1]), true
+}
+
+var (
+	hpRefRe   = regexp.MustCompile(`\$\{?(hp_[A-Za-z0-9_]+)\}?`)
+	hpRuleRe  = regexp.MustCompile(`^hp_r(\d+)$`)
+	hpHdrRe   = regexp.MustCompile(`^hp_h\d+(?:_e)?$`)
+	hpExtRe   = regexp.MustCompile(`^\\\.\(\?:([A-Za-z0-9|]+)\)\$$`)
+	hpHtDeny  = `/\.ht[^/]*$`
+	hpMaskPre = "^/(?:.*/)?"
+)
+
+// ownDrop — variables that emulate what Apache does by itself: their set is dropped; an if whose condition reads a
+// variable from ownCondDrop is dropped entirely.
+var ownDrop = map[string]bool{
+	"hp_dsu": true, "hp_dsl": true, "hp_dsk": true, "hp_lk": true, "hp_dsx": true, "hp_rs": true, "hp_seen": true,
+	"hp_cw": true, "hp_sub": true, "hp_sub_t": true, "hp_exr": true, "hp_ru": true, "hp_rune": true, "hp_exp": true,
+	"hp_alias": true,
+}
+
+var ownCondDrop = map[string]bool{
+	"hp_dsk": true, "hp_dsl": true, "hp_lk": true, "hp_seen": true, "hp_sub_t": true, "hp_cw": true, "hp_alias": true,
+}
+
+func setVar(x NDirective) (name, val string, ok bool) {
+	if x.Name != "set" || len(x.Args) != 2 || !strings.HasPrefix(x.Args[0], "$") {
+		return "", "", false
+	}
+	return strings.Trim(x.Args[0][1:], "{}"), x.Args[1], true
+}
+
+func dropVar(n string) bool {
+	return ownDrop[n] || strings.HasPrefix(n, "hp_xf") || hpHdrRe.MatchString(n) || hpGuardRe.MatchString(n)
+}
+
+var hpOkRe = regexp.MustCompile(`^hp_ho\d+$`)
+
+var hpGuardRe = regexp.MustCompile(`^hp_hg\d+(?:_e)?$`)
+
+// guardOf — the condition "$hp_hgN = 1" of a header variable: ok when it reads a guard; "" when the guard's
+// conditions cannot be written as ap_expr.
+func (c *acv) guardOf(a []string) (string, bool) {
+	if len(a) != 3 || a[1] != "=" || a[2] != "1" || !strings.HasPrefix(a[0], "$") {
+		return "", false
+	}
+	t, ok := c.hguard[a[0][1:]]
+	if !ok {
+		return "", false
+	}
+	if len(t) == 0 {
+		return "", true
+	}
+	var es []string
+	for _, g := range t {
+		e, _ := c.guardTerm(g.a, g.neg)
+		es = append(es, e)
+	}
+	return strings.Join(es, " && "), true
+}
+
+// guardTerm — one condition of a guard chain as ap_expr; neg: the chain resets the guard when it holds, so the
+// header needs its negation. Environment variables of the translation ($hp_env_NAME, $hp_e_NAME) compare by value.
+func (c *acv) guardTerm(a []string, neg bool) (string, bool) {
+	if len(a) == 3 && (a[1] == "=" || a[1] == "!=") && !strings.ContainsAny(a[2], "'\"$") {
+		eq := (a[1] == "=") != neg
+		op, join := "==", " || "
+		if !eq {
+			op, join = "!=", " && "
+		}
+		switch {
+		case strings.HasPrefix(a[0], "$hp_env_"):
+			return fmt.Sprintf("%%{ENV:%s} %s '%s'", a[0][1:], op, a[2]), true
+		case strings.HasPrefix(a[0], "$hp_e_"):
+			n := strings.TrimPrefix(a[0], "$hp_e_")
+			return fmt.Sprintf("(%%{ENV:%s} %s '%s'%s%%{ENV:REDIRECT_%s} %s '%s')", n, op, a[2], join, n, op, a[2]), true
+		}
+		return "", false
+	}
+	if len(a) == 3 && strings.HasPrefix(a[0], "$hp_e_") && neg {
+		b := append([]string{}, a...)
+		b[1] = map[string]string{"~": "!~", "!~": "~"}[a[1]]
+		return envExpr(b)
+	}
+	if e, ok := envExpr(a); ok {
+		return e, true
+	}
+	return c.condTerm(a, neg)
+}
+
+// exclusive — the values of a header variable as pieces that hold one at a time: nginx keeps the last value that
+// matched, Apache's Header add would send every matching one. Value i holds when its condition holds and no later
+// one does; "not (A && B)" splits into "not A" and "A && not B", so every piece stays a conjunction (Header expr= is
+// read back only as "&&"). ok is false when a condition is not expressible or the pieces grow too many.
+func (c *acv) exclusive(defs []hdef) (vals []string, pieces [][]gterm, ok bool) {
+	for i, d := range defs {
+		if d.bad {
+			return nil, nil, false
+		}
+		cur := [][]gterm{d.terms}
+		for _, l := range defs[i+1:] {
+			var neg [][]gterm
+			for k, t := range l.terms {
+				neg = append(neg, append(append([]gterm{}, l.terms[:k]...), gterm{a: t.a, neg: !t.neg}))
+			}
+			var next [][]gterm
+			for _, p := range cur {
+				for _, q := range neg {
+					if r, live := joinTerms(p, q); live {
+						next = append(next, r)
+					}
+				}
+			}
+			cur = next
+			if len(cur) > 16 {
+				return nil, nil, false
+			}
+		}
+		for _, p := range cur {
+			vals, pieces = append(vals, d.val), append(pieces, p)
+		}
+	}
+	return vals, pieces, true
+}
+
+// joinTerms — the conjunction of two lists without repeats; live is false when it holds a condition and its negation.
+func joinTerms(p, q []gterm) ([]gterm, bool) {
+	out := append([]gterm{}, p...)
+	for _, t := range q {
+		dup := false
+		for _, u := range out {
+			if slices.Equal(u.a, t.a) {
+				if u.neg != t.neg {
+					return nil, false
+				}
+				dup = true
+			}
+		}
+		if !dup {
+			out = append(out, t)
+		}
+	}
+	return out, true
+}
+
+// ifArgs — the if condition without parentheses: ["$uri", "~", "re"].
+func ifArgs(x NDirective) []string {
+	args := append([]string{}, x.Args...)
+	if len(args) == 0 {
+		return nil
+	}
+	args[0] = strings.TrimPrefix(args[0], "(")
+	last := len(args) - 1
+	args[last] = strings.TrimSuffix(args[last], ")")
+	if args[0] == "" {
+		args = args[1:]
+	}
+	if len(args) > 0 && args[len(args)-1] == "" {
+		args = args[:len(args)-1]
+	}
+	return args
+}
+
+func condRefs(x NDirective) map[string]bool {
+	m := map[string]bool{}
+	for _, a := range x.Args {
+		for _, r := range hpRefRe.FindAllStringSubmatch(a, -1) {
+			m[r[1]] = true
+		}
+	}
+	return m
+}
+
+// own — the ToApache pre-pass: see the file description.
+func (c *acv) own(ds []NDirective) []NDirective {
+	c.hdefs = map[string][]hdef{}
+	c.hbad = map[string]bool{}
+	c.hguard = map[string][]gterm{}
+	c.hdead = map[string]bool{}
+	c.ecodes = map[string][]string{}
+	c.aliasRe = map[string]bool{}
+	for _, x := range ds {
+		if x.Name == "if" && len(x.Block) == 1 && isSetTo(x.Block[0], "hp_alias", "1") {
+			if a := ifArgs(x); len(a) == 3 && a[0] == "$uri" && a[1] == "~" {
+				c.aliasRe[a[2]] = true
+			}
+		}
+	}
+	ds = c.ownAuth(ds)
+	ds = c.ownExpires(ds)
+	ds = c.ownMaxAge(ds)
+	ds = c.ownFilter(ds, true)
+	return c.ownRules(ds)
+}
+
+type hmaxv struct{ act, sec, val string }
+
+type hstatv struct {
+	val   string
+	codes []string
+}
+
+// maxAgeKeyRe — the only key of a ToNginx map for «Header merge|add|append Cache-Control … expr=%{resp:Cache-Control}
+// == 'max-age=N'»: a successful status and the lifetime N from mod_expires emulation.
+var maxAgeKeyRe = regexp.MustCompile(`^~\^\(\?:2\.\.\|304\):(\d+)s\$$`)
+
+// ownMaxAge takes the maps "map $status:$hp_exp $hp_hN { default ""; "~^(?:2..|304):Ns$" value; }" out of the
+// directives; add_header Cache-Control $hp_hN then becomes the Header with the max-age condition again. The comment
+// ToNginx writes before the map names the action (merge, add, append).
+func (c *acv) ownMaxAge(ds []NDirective) []NDirective {
+	c.hmax = map[string]hmaxv{}
+	c.hstat = map[string][]hstatv{}
+	var out []NDirective
+	for _, x := range ds {
+		if v, ok := okMap(x); ok {
+			if c.hok == nil {
+				c.hok = map[string]string{}
+			}
+			c.hok[strings.TrimPrefix(x.Args[1], "$")] = v
+			continue
+		}
+		if vs, ok := statusMap(x); ok {
+			c.hstat[strings.TrimPrefix(x.Args[1], "$")] = vs
+			continue
+		}
+		if m, ok := plainMap(x); ok {
+			if c.vmaps == nil {
+				c.vmaps = map[string]*vmap{}
+			}
+			c.vmaps[strings.TrimPrefix(x.Args[1], "$")] = m
+			continue
+		}
+		if x.Name == "map" && len(x.Args) == 2 && x.Args[0] == "$status:$hp_exp" && len(x.Block) == 2 &&
+			x.Block[0].Name == "default" && len(x.Block[0].Args) == 1 && x.Block[0].Args[0] == "" && len(x.Block[1].Args) == 1 {
+			n := strings.TrimPrefix(x.Args[1], "$")
+			if m := maxAgeKeyRe.FindStringSubmatch(x.Block[1].Name); m != nil && hpHdrRe.MatchString(n) {
+				c.hmax[n] = hmaxv{act: "merge", sec: m[1], val: x.Block[1].Args[0]}
+				continue
+			}
+		}
+		out = append(out, x)
+	}
+	return out
+}
+
+// statusMap reads ToNginx's «map $status $hp_hN { default ""; 404 value; … }» (Header always … by status code):
+// values in order with their codes.
+func statusMap(x NDirective) ([]hstatv, bool) {
+	if x.Name != "map" || len(x.Args) != 2 || x.Args[0] != "$status" || !hpHdrRe.MatchString(strings.TrimPrefix(x.Args[1], "$")) {
+		return nil, false
+	}
+	var vs []hstatv
+	for _, b := range x.Block {
+		switch {
+		case b.Name == "default" && len(b.Args) == 1 && b.Args[0] == "":
+		case len(b.Args) == 1 && len(b.Name) == 3 && strings.Trim(b.Name, "0123456789") == "" && b.Args[0] != "" &&
+			!strings.Contains(b.Args[0], "$"):
+			i := slices.IndexFunc(vs, func(v hstatv) bool { return v.val == b.Args[0] })
+			if i < 0 {
+				vs = append(vs, hstatv{val: b.Args[0]})
+				i = len(vs) - 1
+			}
+			vs[i].codes = append(vs[i].codes, b.Name)
+		default:
+			return nil, false
+		}
+	}
+	return vs, len(vs) > 0
+}
+
+// ownFilter drops the internal emulation set / if (recursively, inside if and location).
+func (c *acv) ownFilter(ds []NDirective, top bool) []NDirective {
+	var out []NDirective
+	for _, x := range ds {
+		if n, v, ok := setVar(x); ok {
+			switch {
+			case hpGuardRe.MatchString(n) && v == "1" && top:
+				// set $hp_hgN 1; if (!condition) { set $hp_hgN 0; } …; if ($hp_hgN = 1) { set $hp_hM …; }
+				c.hguard[n] = []gterm{}
+				delete(c.hdead, n)
+			case hpGuardRe.MatchString(n) && v == "0" && top && c.hguard[n] != nil:
+				c.hdead[n] = true
+			case n == "hp_dsl" && v == "2" && top:
+				c.other = append(c.other, fmt.Sprintf("# %s:%d", c.o.File, x.Line), "DirectorySlash Off")
+			case n == "hp_dsl" && v == "2":
+				c.note(x.Line, "DirectorySlash Off для подкаталога: перенесите «DirectorySlash Off» в .htaccess этого каталога")
+			case hpHdrRe.MatchString(n) && top:
+				if v == "" {
+					c.hdefs[n] = nil
+				} else {
+					c.hdefs[n] = append(c.hdefs[n], hdef{val: v})
+				}
+			case strings.HasPrefix(n, "hp_e_") && v == "" && top:
+				// in Apache the environment variable is empty at the start of a pass anyway
+			case dropVar(n):
+			default:
+				out = append(out, x)
+			}
+			continue
+		}
+		if top && c.ownRedirect(x) {
+			continue
+		}
+		switch x.Name {
+		case "if":
+			a := ifArgs(x)
+			if len(a) == 3 && a[0] == "$uri" && a[1] == "~" && a[2] == hpHtDeny && len(x.Block) == 1 && x.Block[0].Name == "return" {
+				// in Apache, .ht* is closed by the main configuration (<Files ".ht*">)
+				continue
+			}
+			refs := condRefs(x)
+			drop := false
+			for n := range refs {
+				if ownCondDrop[n] {
+					drop = true
+				}
+			}
+			if drop {
+				continue
+			}
+			if len(x.Block) == 1 && top {
+				if n, v, ok := setVar(x.Block[0]); ok && v == "0" && c.hguard[n] != nil {
+					if _, ok := c.guardTerm(a, true); ok {
+						c.hguard[n] = append(c.hguard[n], gterm{a: a, neg: true})
+					} else {
+						c.hguard[n] = nil
+					}
+					continue
+				}
+				if n, _, ok := setVar(x.Block[0]); ok && hpHdrRe.MatchString(n) && len(a) == 3 && c.hdead[strings.TrimPrefix(a[0], "$")] {
+					continue
+				}
+				if n, v, ok := setVar(x.Block[0]); ok && hpHdrRe.MatchString(n) {
+					one := []gterm{{a: a}}
+					_, ok1 := c.guardTerm(a, false)
+					if g, ok := c.guardOf(a); ok {
+						if g == "" {
+							c.hbad[n] = true
+						} else {
+							c.hdefs[n] = append(c.hdefs[n], hdef{cond: g, val: v, terms: c.hguard[a[0][1:]]})
+						}
+					} else if m, ok := maskCond(a); ok {
+						c.hdefs[n] = append(c.hdefs[n], hdef{mask: m, val: v, terms: one, bad: !ok1})
+					} else if e, ok := envExpr(a); ok {
+						c.hdefs[n] = append(c.hdefs[n], hdef{cond: e, val: v, terms: one, bad: !ok1})
+					} else if e, ok := c.condTerm(a, false); ok {
+						c.hdefs[n] = append(c.hdefs[n], hdef{cond: e, val: v, terms: one})
+					} else {
+						c.hbad[n] = true
+					}
+					continue
+				}
+			}
+			if k := len(x.Block) - 1; k > 0 && x.Block[k].Name == "return" && len(x.Block[k].Args) == 1 {
+				c.errCopies(x.Block[:k], x.Block[k].Args[0])
+			}
+			body := c.ownFilter(x.Block, false)
+			if len(body) == 0 && len(x.Block) > 0 {
+				continue
+			}
+			x.Block = body
+			c.ownTargets(x.Block)
+			out = append(out, x)
+		case "location":
+			if code, ok := strings.CutPrefix(strings.Join(x.Args, " "), "@hp_error"); ok {
+				c.errCopies(x.Block, code)
+			}
+			x.Block = c.ownFilter(x.Block, false)
+			out = append(out, x)
+		default:
+			c.ownTargets([]NDirective{x})
+			out = append(out, x)
+		}
+	}
+	return out
+}
+
+// errCopies notes "set $hp_hN $hp_hN_e" in a block that ends with error code code (return, @hp_errorNNN).
+func (c *acv) errCopies(b []NDirective, code string) {
+	if len(code) != 3 || strings.Trim(code, "0123456789") != "" {
+		return
+	}
+	for _, d := range b {
+		if n, v, ok := setVar(d); ok && hpHdrRe.MatchString(n) && strings.Trim(strings.TrimPrefix(v, "$"), "{}") == n+"_e" {
+			c.ecodes[n] = append(c.ecodes[n], code)
+		}
+	}
+}
+
+// ownRedirect — translates ToNginx's Redirect / RedirectMatch (regex marked in $hp_alias) back to mod_alias.
+func (c *acv) ownRedirect(x NDirective) bool {
+	re, code, rem := "", 0, ""
+	switch {
+	case x.Name == "rewrite" && len(x.Args) == 3 && (x.Args[2] == "permanent" || x.Args[2] == "redirect"):
+		re, rem = x.Args[0], strings.TrimSuffix(x.Args[1], "?")
+		code = 302
+		if x.Args[2] == "permanent" {
+			code = 301
+		}
+	case x.Name == "if" && len(x.Block) == 1 && x.Block[0].Name == "return":
+		a := ifArgs(x)
+		if len(a) != 3 || a[0] != "$uri" || a[1] != "~" {
+			return false
+		}
+		re = a[2]
+		b := x.Block[0].Args
+		n, err := strconv.Atoi(b[0])
+		if err != nil || len(b) > 2 {
+			return false
+		}
+		code = n
+		if len(b) == 2 {
+			rem = strings.TrimSuffix(b[1], "${is_args}${args}")
+		}
+	default:
+		return false
+	}
+	if !c.aliasRe[re] {
+		return false
+	}
+	rem = strings.TrimPrefix(rem, "${scheme}://${http_host}")
+	if strings.Contains(strings.ReplaceAll(regexp.MustCompile(`\$[0-9]`).ReplaceAllString(rem, ""), "$$", ""), "$") {
+		return false
+	}
+	line := fmt.Sprintf("Redirect %d", code)
+	from, ok := "", false
+	for _, suf := range []string{"(/.*)?$", "(.*)$"} {
+		if lit, cut := strings.CutSuffix(strings.TrimPrefix(re, "^"), suf); cut && strings.HasPrefix(re, "^") {
+			if u := unquoteMeta(lit); u != "" && (suf == "(/.*)?$" || strings.HasSuffix(u, "/")) {
+				if r2, cut2 := strings.CutSuffix(rem, "$1"); cut2 || rem == "" {
+					from, rem, ok = u, r2, true
+				}
+			}
+		}
+	}
+	if ok {
+		line += " " + aq(from)
+	} else {
+		line = fmt.Sprintf("RedirectMatch %d %s", code, aq(re))
+	}
+	if rem != "" {
+		line += " " + aq(rem)
+	}
+	c.other = append(c.other, fmt.Sprintf("# %s:%d", c.o.File, x.Line), line)
+	return true
+}
+
+// unquoteMeta — the string from which regexp.QuoteMeta would produce s; "" if there is no such string.
+func unquoteMeta(s string) string {
+	u := regexp.MustCompile(`\\(.)`).ReplaceAllString(s, "$1")
+	if regexp.QuoteMeta(u) != s {
+		return ""
+	}
+	return u
+}
+
+// ownTargets — $hp_ru / $hp_rune (the path as in the request, with the query string) in a redirect target: in Apache
+// this is %{REQUEST_URI}, to which Apache appends the query string by itself.
+func (c *acv) ownTargets(ds []NDirective) {
+	for i := range ds {
+		x := &ds[i]
+		switch x.Name {
+		case "rewrite":
+			if len(x.Args) >= 2 {
+				a := append([]string{}, x.Args...)
+				for _, v := range []string{"${hp_ru}?", "${hp_rune}?"} {
+					if strings.HasSuffix(a[1], v) {
+						a[1] = strings.TrimSuffix(a[1], v) + "${uri}"
+					}
+				}
+				x.Args = a
+			}
+		case "return":
+			if len(x.Args) == 2 {
+				a := append([]string{}, x.Args...)
+				a[1] = strings.NewReplacer("${hp_ru}", "${request_uri}", "${hp_rune}", "${request_uri}").Replace(a[1])
+				x.Args = a
+			}
+		}
+	}
+}
+
+// maskCond — the condition "$uri ~ ToNginx file mask" → a <FilesMatch> regex.
+func maskCond(a []string) (string, bool) {
+	if len(a) != 3 || a[0] != "$uri" || (a[1] != "~" && a[1] != "~*") {
+		return "", false
+	}
+	m, ok := maskOf(a[2])
+	if !ok {
+		return "", false
+	}
+	if a[1] == "~*" {
+		m = "(?i)" + m
+	}
+	return m, true
+}
+
+// maskOf — a root filesPattern regex ("^/(?:.*/)?…") back to a <FilesMatch> regex (file name).
+func maskOf(re string) (string, bool) {
+	if !strings.HasPrefix(re, hpMaskPre) {
+		return "", false
+	}
+	rest := re[len(hpMaskPre):]
+	const rx = "(?=[^/]*$)[^/]*?(?:"
+	if strings.HasPrefix(rest, rx) && strings.HasSuffix(rest, ")") {
+		return strings.ReplaceAll(rest[len(rx):len(rest)-1], "(?<=/)", "^"), true
+	}
+	if strings.HasSuffix(rest, "$") && !strings.HasPrefix(rest, "(?") {
+		return "^" + rest, true // <Files> with a glob pattern (globRegex)
+	}
+	return "", false
+}
+
+// ---------- cache lifetime ----------
+
+type expEntry struct {
+	mask, typ, val string // typ: space-separated types (two for js); val: "access plus N seconds" or off
+	ext            string // "|"-separated extensions for by-type entries
+	cond           string // ap_expr of an "off" entry by a condition other than the file name (<If>)
+}
+
+var hpExpGuardRe = regexp.MustCompile(`^hp_ex\d+$`)
+
+// ownExpires — the server-level lifetime calculation "set $hp_exp off; … expires $hp_exp;" back to mod_expires.
+func (c *acv) ownExpires(ds []NDirective) []NDirective {
+	e, mod := -1, false
+	for i, x := range ds {
+		a := x.Args
+		m := len(a) == 2 && a[0] == "modified"
+		if m {
+			a = a[1:]
+		}
+		if x.Name == "expires" && len(a) == 1 && strings.Trim(a[0], "${}") == "hp_exp" {
+			e, mod = i, m
+		}
+	}
+	// «expires modified $hp_exp»: every lifetime of the variable counts from the file change
+	exp := func(v string) string {
+		if mod && v != "off" {
+			v = "modified " + v
+		}
+		return expApache(v)
+	}
+	if e < 0 {
+		return ds
+	}
+	s := -1
+	for i := e - 1; i >= 0; i-- {
+		if n, v, ok := setVar(ds[i]); ok && n == "hp_exp" && v == "off" {
+			s = i
+			break
+		}
+	}
+	if s < 0 {
+		return ds
+	}
+	def := ""
+	var ents []expEntry
+	bad := false
+	// set $hp_exN 1; if (!condition) { set $hp_exN 0; } …; if ($hp_exN = 1) { set $hp_exp off; } — ToNginx's
+	// "Header set Cache-Control" with an expr of several comparisons; nil = a condition not expressible
+	guards := map[string][]string{}
+	for _, x := range ds[s+1 : e] {
+		if n, v, ok := setVar(x); ok && n == "hp_exp" {
+			if def = exp(v); def == "" {
+				bad = true
+			}
+			continue
+		} else if ok && hpExpGuardRe.MatchString(n) && v == "1" {
+			guards[n] = []string{}
+			continue
+		}
+		if x.Name != "if" || len(x.Block) != 1 {
+			bad = true
+			continue
+		}
+		a := ifArgs(x)
+		n, v, ok := setVar(x.Block[0])
+		if g, tracked := guards[n]; ok && tracked && v == "0" {
+			if t, ok := c.guardTerm(a, true); ok && g != nil {
+				guards[n] = append(g, t)
+			} else {
+				guards[n] = nil
+			}
+			continue
+		}
+		if !ok || n != "hp_exp" {
+			bad = true
+			continue
+		}
+		val := exp(v)
+		var ent expEntry
+		if m, ok := maskCond(a); ok {
+			ent.mask = m
+		} else if len(a) == 3 && a[0] == "$uri" && a[1] == "~*" && hpExtRe.MatchString(a[2]) {
+			ext := hpExtRe.FindStringSubmatch(a[2])[1]
+			ent.mask = `(?i)\.(?:` + ext + `)$`
+			ent.typ, ent.ext = typeByExt(ext), ext
+		} else if g := guards[strings.TrimPrefix(a[0], "$")]; val == "off" && len(a) == 3 && a[1] == "=" && a[2] == "1" && len(g) > 0 {
+			ent.cond = strings.Join(g, " && ")
+		} else if t, ok := c.condTerm(a, false); ok && val == "off" && len(a) == 3 && a[0] == "$uri" {
+			ent.cond = t
+		} else {
+			bad = true
+			continue
+		}
+		if val == "" {
+			bad = true
+			continue
+		}
+		ent.val = val
+		if len(ents) > 0 && ents[len(ents)-1] == ent {
+			continue
+		}
+		ents = append(ents, ent)
+	}
+	// <If> sections merge after <FilesMatch>: an "off" by condition keeps its nginx meaning only after the lifetimes
+	for i, x := range ents {
+		for _, y := range ents[i+1:] {
+			if x.cond != "" && y.val != "off" {
+				bad = true
+			}
+		}
+	}
+	if bad {
+		c.note(ds[e].Line, "срок кэша подкаталогов и сложные условия срока не переведены: задайте ExpiresByType / ExpiresDefault в .htaccess каталогов вручную")
+	}
+	lines := []string{fmt.Sprintf("# %s:%d", c.o.File, ds[s].Line), "ExpiresActive On"}
+	if def != "" && def != "off" {
+		lines = append(lines, "ExpiresDefault "+aq(def))
+	}
+	// extensions of the server's own types {}: their AddType comes from there
+	own := map[string]bool{}
+	for _, x := range ds {
+		if x.Name == "types" {
+			for _, t := range x.Block {
+				for _, e := range t.Args {
+					own[e] = true
+				}
+			}
+		}
+	}
+	// In Apache a type beats ExpiresDefault of any <FilesMatch> section: ExpiresByType only if no <FilesMatch>
+	// with its own lifetime follows it (in nginx that one would override the type's lifetime).
+	for i, x := range ents {
+		if x.typ == "" || x.val == "off" {
+			continue
+		}
+		ok := true
+		for _, y := range ents[i+1:] {
+			if y.val != "off" && (y.ext == "" || extOverlap(x.ext, y.ext)) {
+				ok = false
+			}
+		}
+		if ok {
+			// nginx serves these extensions with its own mime.types; Apache's table depends on the distro
+			// (.rss: application/x-rss+xml, .ico: image/vnd.microsoft.icon) and then ExpiresByType misses.
+			if t := x.typ; !strings.Contains(t, " ") {
+				var add []string
+				for _, e := range strings.Split(x.ext, "|") {
+					if nginxMime[e] == t && !own[e] {
+						add = append(add, "."+e)
+					}
+				}
+				if len(add) > 0 {
+					lines = append(lines, "AddType "+t+" "+strings.Join(add, " "))
+				}
+			}
+			for _, t := range strings.Fields(x.typ) {
+				lines = append(lines, "ExpiresByType "+t+" "+aq(x.val))
+			}
+			ents[i].mask = ""
+		}
+	}
+	for _, x := range ents {
+		if x.cond != "" {
+			lines = append(lines, "<If "+aqq(x.cond)+">", "    ExpiresActive Off", "</If>")
+			continue
+		}
+		if x.mask == "" {
+			continue
+		}
+		in := "    ExpiresDefault " + aq(x.val)
+		if x.val == "off" {
+			in = "    ExpiresActive Off"
+		}
+		lines = append(lines, "<FilesMatch "+aqq(x.mask)+">", in, "</FilesMatch>")
+	}
+	c.other = append(c.other, lines...)
+	return append(append([]NDirective{}, ds[:s]...), ds[e+1:]...)
+}
+
+// expApache — a $hp_exp value ("3600s", "modified 3600s", off) in mod_expires format; "" if it cannot be parsed.
+func expApache(v string) string {
+	if v == "off" {
+		return "off"
+	}
+	base := "access"
+	if strings.HasPrefix(v, "modified ") {
+		base, v = "modification", strings.TrimPrefix(v, "modified ")
+	}
+	n, err := strconv.ParseInt(strings.TrimSuffix(v, "s"), 10, 64)
+	if err != nil || !strings.HasSuffix(v, "s") {
+		return ""
+	}
+	return fmt.Sprintf("%s plus %d seconds", base, n)
+}
+
+// typeByExt — file types (space-separated) for which ToNginx writes exactly this extension list; "" if none.
+// js|mjs has two (text/javascript and application/javascript): Apache serves either, depending on mime.types.
+func typeByExt(ext string) string {
+	var keys []string
+	for t := range mimeTypes {
+		keys = append(keys, t)
+	}
+	sort.Strings(keys)
+	var found []string
+	for _, t := range keys {
+		e, ok := mimeExt(t)
+		if !ok {
+			continue
+		}
+		if t == "text/html" {
+			e += "|php"
+		}
+		if e == ext {
+			found = append(found, t)
+		}
+	}
+	return strings.Join(found, " ")
+}
+
+// extOverlap — whether two "a|b" lists share an extension.
+func extOverlap(a, b string) bool {
+	for _, x := range strings.Split(a, "|") {
+		for _, y := range strings.Split(b, "|") {
+			if strings.EqualFold(x, y) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// aqq — a quoted regex without escaping backslashes: Apache strips "\" only before a quote.
+func aqq(s string) string {
+	return `"` + strings.ReplaceAll(s, `"`, `\"`) + `"`
+}
+
+// ---------- rules with the $hp_rN flag ----------
+
+// ownRules folds rules of the form "set $hp_rN 0; if ($uri ~ …) { set $hp_rN 1; } if (…) { set $hp_rN 0; } … if
+// ($hp_rN = 1) { action }" back into a single rule with RewriteCond (see hp_and in stmt). If other rules read the flag
+// or the pattern is not recognized, the rule is translated as is (through environment variables).
+func (c *acv) ownRules(ds []NDirective) []NDirective {
+	var out []NDirective
+	for i := 0; i < len(ds); i++ {
+		x := ds[i]
+		if n, v, ok := setVar(x); ok && (v == "0" || v == "1") {
+			if m := hpRuleRe.FindStringSubmatch(n); m != nil {
+				r, pass, body, k, ok := c.andSeq(ds[i:], n)
+				if ok && !usedOutside(ds, i, i+k, n) && !c.mapReads(n) {
+					out = append(out, pass...)
+					c.ands = append(c.ands, r)
+					out = append(out, NDirective{Name: "hp_and", Args: []string{strconv.Itoa(len(c.ands) - 1)}, Line: x.Line, Block: body})
+					i += k - 1
+					continue
+				}
+			}
+		}
+		out = append(out, x)
+	}
+	return out
+}
+
+// usedOutside — whether flag v (or its $v_…) is read outside lines [from, to).
+func usedOutside(ds []NDirective, from, to int, v string) bool {
+	var walk func([]NDirective) bool
+	walk = func(list []NDirective) bool {
+		for _, x := range list {
+			for _, a := range x.Args {
+				for _, m := range hpRefRe.FindAllStringSubmatch(a, -1) {
+					if m[1] == v || strings.HasPrefix(m[1], v+"_") {
+						return true
+					}
+				}
+			}
+			if walk(x.Block) {
+				return true
+			}
+		}
+		return false
+	}
+	return walk(ds[:from]) || walk(ds[to:])
+}
+
+func isSetTo(x NDirective, name, val string) bool {
+	n, v, ok := setVar(x)
+	return ok && n == name && v == val
+}
+
+// andSeq parses the rule with flag v from the start of seq. pass holds internal condition lines ($v_tK) that are
+// translated as usual, before the rule; k is how many lines the rule takes.
+func (c *acv) andSeq(seq []NDirective, v string) (r andRule, pass, body []NDirective, k int, ok bool) {
+	r.line = seq[0].Line
+	r.cItem = -1
+	k = 1
+	saves := map[string]string{}
+	csaves := map[string]string{}
+	pvars := map[string]bool{}
+	if _, init, _ := setVar(seq[0]); init == "0" {
+		if k >= len(seq) || seq[k].Name != "if" || len(seq[k].Block) == 0 || !isSetTo(seq[k].Block[0], v, "1") {
+			return r, nil, nil, 0, false
+		}
+		a := ifArgs(seq[k])
+		if len(a) != 3 || a[0] != "$uri" {
+			return r, nil, nil, 0, false
+		}
+		r.op, r.re = a[1], a[2]
+		for _, s := range seq[k].Block[1:] {
+			n, val, ok := setVar(s)
+			if !ok || !strings.HasPrefix(n, v+"_") || !regexp.MustCompile(`^\$[0-9]$`).MatchString(val) {
+				return r, nil, nil, 0, false
+			}
+			saves[n] = val
+		}
+		k++
+	}
+	isFlag := func(x NDirective) bool {
+		a := ifArgs(x)
+		return x.Name == "if" && len(a) == 3 && strings.Trim(a[0], "${}") == v && a[1] == "=" && a[2] == "1"
+	}
+loop:
+	for k < len(seq) {
+		x := seq[k]
+		n, _, isSet := setVar(x)
+		switch {
+		case isSet && (strings.HasPrefix(n, v+"_t") || n == "hp_qsa"):
+			pass = append(pass, x)
+		case x.Name == "if" && len(x.Block) == 1 && func() bool {
+			bn, _, ok := setVar(x.Block[0])
+			return ok && (strings.HasPrefix(bn, v+"_t") || bn == "hp_qsa")
+		}():
+			pass = append(pass, x)
+		case x.Name == "if" && len(ifArgs(x)) == 3 && strings.Trim(ifArgs(x)[0], "${}") == v && ifArgs(x)[2] == "1a":
+			// rules do not run after Redirect (ToNginx aliasMark): that is how Apache behaves anyway
+		case x.Name == "if" && len(x.Block) == 1 && isSetTo(x.Block[0], v, "0"):
+			a := ifArgs(x)
+			if len(a) == 3 && strings.Trim(a[0], "${}") == "hp_sub" && a[1] == "=" && a[2] == "1" {
+				r.ns = true
+			} else {
+				r.items = append(r.items, andItem{xs: []NDirective{x}, neg: true})
+			}
+		case isSet && regexp.MustCompile(`^hp_p\d+$`).MatchString(n):
+			// prefix of a relative redirect target (ToNginx absTarget): Apache adds it by itself
+			j, ok := ownPrefix(seq[k:], n)
+			if !ok {
+				return r, nil, nil, 0, false
+			}
+			pvars[n] = true
+			k += j
+			continue
+		case isSet && strings.HasPrefix(n, v+"_g"):
+			var grp []NDirective
+			k++
+			for k < len(seq) && seq[k].Name == "if" && len(seq[k].Block) >= 1 && isSetTo(seq[k].Block[0], n, "1") {
+				y := seq[k]
+				if len(y.Block) > 1 {
+					// condition %N: only for a group of a single condition
+					for _, b := range y.Block[1:] {
+						bn, bv, ok := setVar(b)
+						if !ok || !strings.HasPrefix(bn, v+"_c") || !regexp.MustCompile(`^\$[0-9]$`).MatchString(bv) || len(grp) > 0 {
+							return r, nil, nil, 0, false
+						}
+						csaves[bn] = bv[1:]
+					}
+					r.cItem = len(r.items)
+					y.Block = y.Block[:1]
+				}
+				grp = append(grp, y)
+				k++
+			}
+			if r.cItem == len(r.items) && len(grp) != 1 {
+				return r, nil, nil, 0, false
+			}
+			if k >= len(seq) || len(grp) == 0 || !isSetTo(seq[k].Block0(), v, "0") {
+				return r, nil, nil, 0, false
+			}
+			a := ifArgs(seq[k])
+			if len(a) != 3 || strings.Trim(a[0], "${}") != n || a[1] != "=" || a[2] != "0" {
+				return r, nil, nil, 0, false
+			}
+			r.items = append(r.items, andItem{xs: grp})
+		case isFlag(x):
+			k++
+			if len(x.Block) == 1 {
+				if bn, _, ok := setVar(x.Block[0]); ok && strings.HasPrefix(bn, "hp_e_") {
+					body = append(body, x.Block[0])
+					continue
+				}
+			}
+			body = append(body, x.Block...)
+			break loop
+		default:
+			break loop
+		}
+		k++
+	}
+	if len(body) == 0 {
+		return r, nil, nil, 0, false
+	}
+	// $v_N — rule pattern groups: in the action they are $N of the $uri regex, if it becomes the RewriteRule pattern.
+	rep := map[string]string{}
+	for n, val := range saves {
+		rep["${"+n+"}"] = val
+	}
+	for n, val := range csaves {
+		rep["${"+n+"}"] = "${hp_pc" + val + "}" // %N: see avar
+	}
+	for i := range body {
+		a := append([]string{}, body[i].Args...)
+		for j := range a {
+			for pv := range pvars {
+				if (body[i].Name == "rewrite" && j == 1 || body[i].Name == "return" && j == 1) && strings.HasPrefix(a[j], "${"+pv+"}") {
+					a[j] = strings.TrimPrefix(a[j], "${"+pv+"}")
+				}
+			}
+			for from, to := range rep {
+				a[j] = strings.ReplaceAll(a[j], from, to)
+			}
+			if strings.Contains(a[j], v) || hpRefRe.MatchString(a[j]) && regexp.MustCompile(`\$\{?hp_[pt]\d+\b`).MatchString(a[j]) {
+				return r, nil, nil, 0, false
+			}
+		}
+		body[i].Args = a
+	}
+	if len(saves) > 0 {
+		if _, ok := uriRule(r.re); !ok || r.op != "~" {
+			return r, nil, nil, 0, false
+		}
+	}
+	return r, pass, body, k, true
+}
+
+// ownPrefix — ToNginx absTarget lines for the root: `set $hp_pK "${scheme}://${http_host}/"; set $hp_tN target; if
+// ($hp_tN ~ "^/") {…} [if ($hp_tN ~* "^scheme://") {…}]`. Returns the number of lines.
+func ownPrefix(seq []NDirective, pv string) (int, bool) {
+	if _, val, _ := setVar(seq[0]); val != "${scheme}://${http_host}/" || len(seq) < 3 {
+		return 0, false
+	}
+	tv, _, ok := setVar(seq[1])
+	if !ok || !regexp.MustCompile(`^hp_t\d+$`).MatchString(tv) {
+		return 0, false
+	}
+	j := 2
+	for j < len(seq) && j < 4 && seq[j].Name == "if" && len(seq[j].Block) == 1 {
+		a := ifArgs(seq[j])
+		bn, _, ok := setVar(seq[j].Block[0])
+		if len(a) != 3 || strings.Trim(a[0], "${}") != tv || !ok || bn != pv {
+			break
+		}
+		j++
+	}
+	if j < 3 {
+		return 0, false
+	}
+	return j, true
+}
+
+// Block0 — the first directive of the block (empty if there is no block).
+func (x NDirective) Block0() NDirective {
+	if len(x.Block) == 0 {
+		return NDirective{}
+	}
+	return x.Block[0]
+}
+
+// negateConds — negation of ifCond conditions: "and" → "or" of negations, and vice versa.
+func negateConds(a []acond) ([]acond, bool) {
+	flip := func(p string) string {
+		if strings.HasPrefix(p, "!") {
+			return p[1:]
+		}
+		return "!" + p
+	}
+	ors := 0
+	for _, x := range a[:len(a)-1] {
+		for _, f := range x.flags {
+			if f == "OR" {
+				ors++
+			}
+		}
+	}
+	allOr := ors == len(a)-1 && len(a) > 1
+	if ors != 0 && !allOr {
+		return nil, false
+	}
+	out := make([]acond, len(a))
+	for i, x := range a {
+		var fl []string
+		for _, f := range x.flags {
+			if f != "OR" {
+				fl = append(fl, f)
+			}
+		}
+		if !allOr && i < len(a)-1 {
+			fl = append(fl, "OR")
+		}
+		out[i] = acond{test: x.test, pat: flip(x.pat), flags: fl}
+	}
+	return out, true
+}
+
+// andEmit — an andRule rule: RewriteCond conditions and the action with the pattern from the $uri check.
+func (c *acv) andEmit(x NDirective, gate []acond) {
+	idx, _ := strconv.Atoi(x.Args[0])
+	r := c.ands[idx]
+	var conds []acond
+	pat := ""
+	if r.op != "" {
+		nc, neg := strings.HasSuffix(r.op, "*"), strings.HasPrefix(r.op, "!")
+		if p, ok := uriRule(r.re); ok && !nc && !neg {
+			pat = p
+		} else {
+			a := acond{test: "%{REQUEST_URI}", pat: r.re}
+			if neg {
+				a.pat = "!" + r.re
+			}
+			if nc {
+				a.flags = []string{"NC"}
+			}
+			conds = append(conds, a)
+		}
+	}
+	cIdx := -1
+	for ii, it := range r.items {
+		if ii == r.cItem {
+			cIdx = len(conds)
+		}
+		var list []acond
+		for _, y := range it.xs {
+			a, err := c.ifCond(y)
+			if err != nil {
+				c.note(y.Line, "if: %v", err)
+				return
+			}
+			if it.neg {
+				var ok bool
+				if a, ok = negateConds(a); !ok {
+					c.note(y.Line, "условие правила не записать через RewriteCond — правило не переведено")
+					return
+				}
+			} else if len(a) != 1 {
+				c.note(y.Line, "условие [OR] не записать одной строкой RewriteCond — правило не переведено")
+				return
+			}
+			list = append(list, a...)
+		}
+		if !it.neg {
+			for j := range list[:len(list)-1] {
+				list[j].flags = append(list[j].flags, "OR")
+			}
+		}
+		conds = append(conds, list...)
+	}
+	if cIdx >= 0 {
+		for _, a := range conds[cIdx+1:] {
+			if a.regex() {
+				c.note(r.line, "%%N действия: после условия с группами стоит другое выражение — правило не переведено")
+				return
+			}
+		}
+	}
+	if r.ns {
+		c.extra = []string{"NS"}
+	}
+	c.andPat = pat
+	defer func() { c.extra, c.andPat = nil, "" }()
+	first := true
+	for _, b := range x.Block {
+		line := 0
+		if first {
+			line, first = r.line, false
+		}
+		b.Line = line
+		switch b.Name {
+		case "rewrite":
+			if pat != "" && len(b.Args) >= 2 && b.Args[0] == "^" {
+				b.Args = append([]string{r.re}, b.Args[1:]...)
+			}
+			c.rewrite(b, gate, conds)
+		case "return":
+			c.ret(b, gate, conds, 0, "")
+		case "set":
+			c.set(b, gate, conds, 0, "")
+		case "break":
+			p := pat
+			if p == "" {
+				p = "^"
+			}
+			c.emit(b.Line, append(append([]acond{}, gate...), conds...), p, "-", []string{"END"})
+		default:
+			c.note(r.line, "директива %s внутри if не переводится", b.Name)
+		}
+	}
+}
+
+// ownHeader — add_header Name $hp_hN: variable values by file mask → Header in <FilesMatch>.
+func (c *acv) ownHeader(x NDirective, pre, act, expr string) bool {
+	if len(x.Args) < 2 {
+		return false
+	}
+	n := strings.Trim(strings.TrimPrefix(x.Args[1], "$"), "{}")
+	if !hpHdrRe.MatchString(n) || !strings.HasPrefix(x.Args[1], "$") {
+		return false
+	}
+	manual := func() bool {
+		c.note(x.Line, "add_header %s: значение по условию не переведено — задайте Header в <FilesMatch> вручную", x.Args[0])
+		return true
+	}
+	if c.hbad[n] {
+		return manual()
+	}
+	defs, ok := c.hresolve(c.hdefs[n])
+	if !ok {
+		return manual()
+	}
+	// ToNginx's error page values ($hp_hN_e, copied into $hp_hN before return 403 and in @hp_errorNNN): the status
+	// keeps them apart, since r->status survives the ErrorDocument redirect.
+	if codes := c.ecodes[n]; len(codes) > 0 && len(x.Args) > 2 && x.Args[2] == "always" {
+		if _, has := c.hdefs[n+"_e"]; has && !c.hbad[n+"_e"] {
+			if edefs, ok := c.hresolve(c.hdefs[n+"_e"]); ok {
+				re := "/^(" + strings.Join(slices.Compact(slices.Sorted(slices.Values(codes))), "|") + ")$/"
+				var all []hdef
+				for _, d := range defs {
+					d.cond = andCond("%{REQUEST_STATUS} !~ "+re, d.cond)
+					all = append(all, d)
+				}
+				for _, d := range edefs {
+					d.cond = andCond("%{REQUEST_STATUS} =~ "+re, d.cond)
+					all = append(all, d)
+				}
+				defs = all
+			}
+		}
+	}
+	for _, d := range defs {
+		val, err := c.hval(d.val)
+		if err != nil {
+			c.note(x.Line, "add_header %s: %v", x.Args[0], err)
+			continue
+		}
+		s := pre + act + " " + x.Args[0] + " " + aq(val)
+		switch {
+		case d.cond != "" && expr != "":
+			s += " " + aq("expr=("+strings.TrimPrefix(expr, "expr=")+") && ("+d.cond+")")
+		case d.cond != "":
+			s += " " + aq("expr="+d.cond)
+		case expr != "":
+			s += " " + aq(expr)
+		}
+		c.other = append(c.other, fmt.Sprintf("# %s:%d", c.o.File, x.Line))
+		if d.mask == "" {
+			c.other = append(c.other, s)
+		} else {
+			c.other = append(c.other, "<FilesMatch "+aqq(d.mask)+">", "    "+s, "</FilesMatch>")
+		}
+	}
+	return true
+}
+
+func andCond(a, b string) string {
+	if b == "" {
+		return a
+	}
+	return a + " && " + b
+}
+
+// hresolve — the values of one $hp_hN variable as Header lines: several conditional values become exclusive
+// conditions (nginx keeps the last value that matched).
+func (c *acv) hresolve(defs []hdef) ([]hdef, bool) {
+	if len(defs) <= 1 {
+		return defs, true
+	}
+	same, always := true, false
+	for _, d := range defs {
+		same = same && d.val == defs[0].val
+		always = always || d.terms == nil
+	}
+	if same && always {
+		return []hdef{{val: defs[0].val}}, true
+	}
+	vals, pieces, ok := c.exclusive(defs)
+	if !ok {
+		return nil, false
+	}
+	var out []hdef
+	for i, p := range pieces {
+		var es []string
+		for _, t := range p {
+			e, _ := c.guardTerm(t.a, t.neg)
+			es = append(es, e)
+		}
+		out = append(out, hdef{val: vals[i], cond: strings.Join(es, " && ")})
+	}
+	return out, true
+}
+
+// ownAuth — ToNginx password protection ($hp_auth / $hp_authf variables per directory) back to AuthType: the root goes
+// into the root .htaccess, a subdirectory into its own .htaccess (Split) or into <If> by URI. Order is kept: deeper
+// comes later, since in Apache a later section replaces the Require of an earlier one.
+func (c *acv) ownAuth(ds []NDirective) []NDirective {
+	start := -1
+	for i := 0; i+1 < len(ds); i++ {
+		if isSetTo(ds[i], "hp_auth", "off") {
+			if n, _, ok := setVar(ds[i+1]); ok && n == "hp_authf" {
+				start = i
+				break
+			}
+		}
+	}
+	if start < 0 {
+		return ds
+	}
+	type ent struct {
+		dir, realm, file string
+		line             int
+		expr             string // protection under an <If> condition (ToNginx $hp_hgN flag): ap_expr expression
+	}
+	var ents []ent
+	pair := func(b []NDirective) (realm, file string, ok bool) {
+		if len(b) == 1 && isSetTo(b[0], "hp_auth", "off") {
+			return "", "", true
+		}
+		if len(b) != 2 {
+			return "", "", false
+		}
+		n1, v1, ok1 := setVar(b[0])
+		n2, v2, ok2 := setVar(b[1])
+		if !ok1 || !ok2 || n1 != "hp_auth" || n2 != "hp_authf" || v1 == "off" {
+			return "", "", false
+		}
+		return v1, v2, true
+	}
+	dirRe := regexp.MustCompile(`^\^(/[^()|?*+\[\]{}$^]*)\(\?:/\|\$\)$`)
+	end := -1
+	for j := start + 2; j < len(ds); j++ {
+		x := ds[j]
+		if x.Name == "auth_basic" && len(x.Args) == 1 && x.Args[0] == "$hp_auth" && j+1 < len(ds) &&
+			ds[j+1].Name == "auth_basic_user_file" && len(ds[j+1].Args) == 1 && ds[j+1].Args[0] == "$hp_authf" {
+			end = j + 1
+			break
+		}
+		if n, _, _ := setVar(x); x.Name == "set" && !strings.HasPrefix(n, "hp_hg") {
+			k := j + 1
+			if !isSetTo(x, "hp_auth", "off") {
+				k = j + 2
+			}
+			if k > len(ds) {
+				return ds
+			}
+			r, f, ok := pair(ds[j:k])
+			if !ok {
+				return ds
+			}
+			ents = append(ents, ent{dir: "/", realm: r, file: f, line: x.Line})
+			j = k - 1
+			continue
+		}
+		if n, v, ok := setVar(x); ok && strings.HasPrefix(n, "hp_hg") && v == "1" {
+			// set $hp_hgN 1; if (!condition) { set $hp_hgN 0; } …; if ($hp_hgN = 1) { set $hp_auth …; }
+			var terms []string
+			k := j + 1
+			for ; k < len(ds) && ds[k].Name == "if" && len(ds[k].Block) == 1 && isSetTo(ds[k].Block[0], n, "0"); k++ {
+				t, ok := c.condTerm(ifArgs(ds[k]), true)
+				if !ok {
+					return ds
+				}
+				terms = append(terms, t)
+			}
+			fa := ifArgs(ds[min(k, len(ds)-1)])
+			if k >= len(ds) || len(terms) == 0 || len(fa) != 3 || fa[0] != "$"+n || fa[1] != "=" || fa[2] != "1" {
+				return ds
+			}
+			r, f, ok := pair(ds[k].Block)
+			if !ok {
+				return ds
+			}
+			ents = append(ents, ent{realm: r, file: f, line: x.Line, expr: strings.Join(terms, " && ")})
+			j = k
+			continue
+		}
+		a := ifArgs(x)
+		if x.Name != "if" || len(a) != 3 {
+			return ds
+		}
+		m := dirRe.FindStringSubmatch(a[2])
+		if a[0] != "$uri" || a[1] != "~" || m == nil {
+			t, ok := c.condTerm(a, false)
+			if !ok {
+				return ds
+			}
+			r, f, ok := pair(x.Block)
+			if !ok {
+				return ds
+			}
+			ents = append(ents, ent{realm: r, file: f, line: x.Line, expr: t})
+			continue
+		}
+		r, f, ok := pair(x.Block)
+		if !ok {
+			return ds
+		}
+		d := unquoteMeta(m[1])
+		if d == "" {
+			return ds
+		}
+		ents = append(ents, ent{dir: d, realm: r, file: f, line: x.Line})
+	}
+	if end < 0 {
+		return ds
+	}
+	for _, e := range ents {
+		lines := []string{"AuthType None", "Require all granted"}
+		if e.realm != "" {
+			lines = []string{"AuthType Basic", "AuthName " + aq(e.realm), "AuthUserFile " + aq(e.file), "Require valid-user"}
+			c.note(e.line, "AuthUserFile %s — путь с прежнего сервера: перенесите файл паролей и поправьте путь (формат htpasswd общий)", e.file)
+		}
+		from := fmt.Sprintf("# %s:%d", c.o.File, e.line)
+		switch {
+		case e.expr != "":
+			if c.ifBody == nil {
+				c.ifBody = map[string][]string{}
+				c.ifExpr = map[string]string{}
+			}
+			name := fmt.Sprintf("hp_auth:%d", e.line)
+			c.ifOrder = append(c.ifOrder, name)
+			c.ifExpr[name] = e.expr
+			c.ifBody[name] = append([]string{"    " + from}, indent(lines)...)
+		case e.dir == "/":
+			c.other = append(c.other, from)
+			c.other = append(c.other, lines...)
+		case c.o.Split:
+			if c.files == nil {
+				c.files = map[string][]string{}
+			}
+			f := strings.TrimPrefix(e.dir, "/") + "/.htaccess"
+			c.files[f] = append(c.files[f], from)
+			c.files[f] = append(c.files[f], lines...)
+		default:
+			if c.ifBody == nil {
+				c.ifBody = map[string][]string{}
+				c.ifExpr = map[string]string{}
+			}
+			name := fmt.Sprintf("hp_auth:%d", e.line)
+			c.ifOrder = append(c.ifOrder, name)
+			c.ifExpr[name] = "%{REQUEST_URI} =~ m#" + regionPattern(e.dir) + "#"
+			c.ifBody[name] = append([]string{"    " + from}, indent(lines)...)
+		}
+	}
+	out := append([]NDirective{}, ds[:start]...)
+	return append(out, ds[end+1:]...)
+}
+
+// condTerm — an nginx condition (conditional protection and headers) `$var ~ "re"` as an ap_expr condition; neg writes the inverse (the flag reset condition).
+func (c *acv) condTerm(a []string, neg bool) (string, bool) {
+	if len(a) != 3 || !nvarRe.MatchString(a[0]) || len(nvarRe.FindString(a[0])) != len(a[0]) ||
+		strings.ContainsAny(a[2], "#\"") {
+		return "", false
+	}
+	v, err := c.aval(a[0], 0, 0)
+	if err != nil {
+		return "", false
+	}
+	op := a[1]
+	not := strings.HasPrefix(op, "!")
+	op = strings.TrimPrefix(op, "!")
+	if op != "~" && op != "~*" {
+		return "", false
+	}
+	if neg {
+		not = !not
+	}
+	e := v + " =~ m#" + a[2] + "#"
+	if not {
+		e = v + " !~ m#" + a[2] + "#"
+	}
+	if op == "~*" {
+		e += "i"
+	}
+	return e, true
+}
+
+func indent(a []string) []string {
+	out := make([]string, len(a))
+	for i, s := range a {
+		out[i] = "    " + s
+	}
+	return out
+}
+
+// okMap reads ToNginx's «map $upstream_status:$status $hp_hN { ["~:304$" "";] "~^:(?:2..[|304])$" V; "~^:" "";
+// default V; }» (okHeader: Apache's plain Header) and returns V.
+func okMap(x NDirective) (string, bool) {
+	if x.Name != "map" || len(x.Args) != 2 || x.Args[0] != "$upstream_status:$status" || !hpOkRe.MatchString(strings.TrimPrefix(x.Args[1], "$")) {
+		return "", false
+	}
+	bs := x.Block
+	if len(bs) == 4 && bs[0].Name == "~:304$" && len(bs[0].Args) == 1 && bs[0].Args[0] == "" {
+		bs = bs[1:]
+	}
+	if len(bs) != 3 || (bs[0].Name != "~^:(?:2..)$" && bs[0].Name != "~^:(?:2..|304)$") || len(bs[0].Args) != 1 ||
+		bs[1].Name != "~^:" || len(bs[1].Args) != 1 || bs[1].Args[0] != "" ||
+		bs[2].Name != "default" || len(bs[2].Args) != 1 || bs[2].Args[0] != bs[0].Args[0] || bs[0].Args[0] == "" {
+		return "", false
+	}
+	return bs[0].Args[0], true
+}

@@ -1,0 +1,98 @@
+{
+  "id": "phpbb",
+  "name": "phpBB",
+  "order": 60,
+  "source": {
+    "label": "phpbb/phpbb: phpBB/.htaccess",
+    "url": "https://github.com/phpbb/phpbb/blob/release-3.3.19/phpBB/.htaccess",
+    "version": "3.3.19",
+    "license": "GPL-2.0-only"
+  },
+  "short": "location / {\n    try_files $uri $uri/ /app.php$is_args$args;\n}\n\nlocation ~ ^/(?:config\\.php|common\\.php|composer\\.(?:json|lock))$ {\n    deny all;\n}\n\nlocation ~ ^/(?:cache|files|store|includes|phpbb|vendor|config|images/avatars/upload)/ {\n    deny all;\n}\n",
+  "text": {
+    "en": {
+      "title": "phpBB .htaccess to nginx: app.php rules and a short config | htconv",
+      "desc": "The phpBB 3.3 .htaccess translated to nginx: the exact result, a short config for app.php routes and protected directories, and what the root file does not cover.",
+      "h1": "phpBB .htaccess to nginx",
+      "lead": "The <code>.htaccess</code> in the root of phpBB 3.3, translated to nginx: the exact result from the converter and a short config that also closes the directories phpBB protects with separate files.",
+      "points": [
+        "Requests that are not an existing file or directory go to <code>app.php</code>, phpBB's front controller for routes such as <code>/help/faq</code> and extension pages. Without the rule those pages work only as <code>/app.php/help/faq</code>.",
+        "With <strong>Enable URL Rewriting</strong> off in the ACP server settings, phpBB builds links like <code>/app.php/help/faq</code>. On nginx they need a PHP location that accepts a path after the script (<code>location ~ \\.php(/|$)</code> with <code>fastcgi_split_path_info</code> and <code>PATH_INFO</code>), whichever variant you use.",
+        "<code>RewriteBase /</code> is commented out in the original, as are the <code>HTTP_AUTHORIZATION</code> rule and <code>Options +FollowSymLinks</code>, so none of them is translated. For a forum in a subdirectory such as <code>/forum/</code> use <code>location /forum/</code> and <code>/forum/app.php</code>.",
+        "The <code>&lt;Files&gt;</code> blocks close <code>config.php</code>, <code>common.php</code>, <code>composer.json</code> and <code>composer.lock</code>. They appear twice, for Apache 2.2 and 2.4 syntax; the converter takes the 2.4 branch, and the result is the same.",
+        "The root file is not the whole protection: directories such as <code>cache/</code>, <code>files/</code>, <code>store/</code> and <code>images/avatars/upload/</code> carry their own small <code>.htaccess</code> that denies everything. nginx reads none of them, so close those directories in the nginx config, as the short config does.",
+        "Attachments and avatars in closed directories are still shown: phpBB serves them through <code>download/file.php</code>, not directly. After installation delete the <code>install/</code> directory, as phpBB asks.",
+        "<code>Options -MultiViews</code> needs nothing on nginx, which has no content negotiation. Requests for <code>.php</code> files still need your server's PHP location (<code>fastcgi_pass</code>): it depends on how PHP runs, so neither variant includes it."
+      ],
+      "short": "A hand-written config: <code>try_files</code> replaces the <code>app.php</code> rule, and two locations close the four files from <code>.htaccess</code> plus the directories phpBB protects with their own <code>.htaccess</code> files. It closes the files only in the forum root, while <code>&lt;Files&gt;</code> matches them in any directory, and it does not repeat Apache's slash redirect for directories. phpBB's own <code>nginx.sample.conf</code> rewrites to <code>/app.php/$1</code> instead, which needs <code>PATH_INFO</code> support; <code>/app.php</code> with the query string works with an ordinary PHP location.",
+      "faq": [
+        [
+          "Where do I put these nginx rules?",
+          "Inside the <code>server { … }</code> block of the forum, next to the location that passes <code>.php</code> to PHP-FPM. Check with <code>nginx -t</code> and reload nginx. On a hosting panel, use its field for extra nginx directives."
+        ],
+        [
+          "Does phpBB ship an nginx config?",
+          "Yes, <code>docs/nginx.sample.conf</code> in the phpBB package. It is a full server block with the PHP location and deny rules; the short config here is the part that corresponds to <code>.htaccess</code> and the protected directories."
+        ],
+        [
+          "Links like /app.php/help/faq give 404 on nginx. Why?",
+          "The PHP location matches only addresses that end in <code>.php</code>. Use <code>location ~ \\.php(/|$)</code> with <code>fastcgi_split_path_info ^(.+\\.php)(/.*)$;</code> and pass <code>PATH_INFO</code> to PHP."
+        ],
+        [
+          "Are the cache and files directories safe on nginx?",
+          "Not by themselves: their <code>.htaccess</code> files do nothing on nginx, and <code>config.php</code> or cached data could be read from the web. Keep the <code>deny</code> locations from the short config or the phpBB sample."
+        ],
+        [
+          "Do I need the commented-out HTTP_AUTHORIZATION line?",
+          "No. On Apache it helps HTTP authentication when PHP runs as CGI. nginx passes the <code>Authorization</code> header to PHP itself."
+        ],
+        [
+          "Can I convert the .htaccess of my own forum?",
+          "Yes: press the button above or paste the file into the converter. It translates your additions together with the standard rules and lists every line it could not translate."
+        ]
+      ]
+    },
+    "ru": {
+      "title": "phpBB .htaccess в nginx: правила app.php и короткий конфиг | htconv",
+      "desc": ".htaccess phpBB 3.3 в nginx: точный перевод, короткий конфиг для маршрутов app.php и закрытых каталогов и чего корневой файл не покрывает.",
+      "h1": "phpBB: .htaccess в nginx",
+      "lead": "<code>.htaccess</code> из корня phpBB 3.3 в переводе на nginx: точный результат конвертера и короткий конфиг, который заодно закрывает каталоги, защищённые в phpBB отдельными файлами.",
+      "points": [
+        "Запросы, для которых нет такого файла или каталога, уходят в <code>app.php</code> — единую точку входа phpBB для маршрутов вроде <code>/help/faq</code> и страниц расширений. Без правила такие страницы открываются только как <code>/app.php/help/faq</code>.",
+        "Если в настройках сервера в админке выключена перезапись URL (<strong>Enable URL Rewriting</strong> в английской версии), phpBB строит ссылки вида <code>/app.php/help/faq</code>. На nginx им нужен PHP-location, который принимает путь после имени скрипта (<code>location ~ \\.php(/|$)</code> с <code>fastcgi_split_path_info</code> и <code>PATH_INFO</code>), какой бы вариант вы ни взяли.",
+        "<code>RewriteBase /</code> в оригинале закомментирован, как и правило с <code>HTTP_AUTHORIZATION</code> и <code>Options +FollowSymLinks</code>, поэтому ничего из этого не переводится. Для форума в подкаталоге, например <code>/forum/</code>, нужны <code>location /forum/</code> и <code>/forum/app.php</code>.",
+        "Блоки <code>&lt;Files&gt;</code> закрывают <code>config.php</code>, <code>common.php</code>, <code>composer.json</code> и <code>composer.lock</code>. Они повторены дважды — в синтаксисе Apache 2.2 и 2.4; конвертер берёт ветку для 2.4, результат тот же.",
+        "Корневой файл — не вся защита: в каталогах <code>cache/</code>, <code>files/</code>, <code>store/</code>, <code>images/avatars/upload/</code> и других лежат свои маленькие <code>.htaccess</code>, запрещающие всё. nginx ни один из них не читает, поэтому эти каталоги закрывают в конфиге nginx, как в коротком варианте.",
+        "Вложения и аватары из закрытых каталогов по-прежнему видны: phpBB отдаёт их через <code>download/file.php</code>, а не напрямую. После установки удалите каталог <code>install/</code>, как просит phpBB.",
+        "<code>Options -MultiViews</code> на nginx ничего не требует: согласования содержимого там нет. Запросам к <code>.php</code> по-прежнему нужен PHP-location вашего сервера (<code>fastcgi_pass</code>): он зависит от того, как запущен PHP, поэтому его нет ни в одном варианте."
+      ],
+      "short": "Конфиг, написанный вручную: <code>try_files</code> заменяет правило с <code>app.php</code>, а два location закрывают четыре файла из <code>.htaccess</code> и каталоги, которые phpBB защищает собственными <code>.htaccess</code>. Файлы он закрывает только в корне форума, тогда как <code>&lt;Files&gt;</code> находит их в любом каталоге, и не повторяет редирект Apache с косой чертой для каталогов. В <code>nginx.sample.conf</code> самого phpBB перезапись идёт в <code>/app.php/$1</code> — для этого нужна поддержка <code>PATH_INFO</code>; <code>/app.php</code> со строкой запроса работает с обычным PHP-location.",
+      "faq": [
+        [
+          "Куда вставлять эти правила nginx?",
+          "В блок <code>server { … }</code> форума, рядом с location, который передаёт <code>.php</code> в PHP-FPM. Проверьте командой <code>nginx -t</code> и перезагрузите nginx. В панели хостинга — в её поле для дополнительных директив nginx."
+        ],
+        [
+          "Есть ли у phpBB готовый конфиг для nginx?",
+          "Да, <code>docs/nginx.sample.conf</code> в архиве phpBB. Это полный блок server с PHP-location и запретами; короткий конфиг здесь — та его часть, которая соответствует <code>.htaccess</code> и закрытым каталогам."
+        ],
+        [
+          "Ссылки вида /app.php/help/faq на nginx отдают 404. Почему?",
+          "PHP-location ловит только адреса, которые кончаются на <code>.php</code>. Используйте <code>location ~ \\.php(/|$)</code> с <code>fastcgi_split_path_info ^(.+\\.php)(/.*)$;</code> и передайте в PHP <code>PATH_INFO</code>."
+        ],
+        [
+          "Защищены ли каталоги cache и files на nginx?",
+          "Сами по себе нет: их <code>.htaccess</code> на nginx не действуют, и <code>config.php</code> или данные кеша можно прочитать из интернета. Оставьте location с <code>deny</code> из короткого конфига или из образца phpBB."
+        ],
+        [
+          "Нужна ли закомментированная строка с HTTP_AUTHORIZATION?",
+          "Нет. На Apache она помогает HTTP-авторизации, когда PHP работает как CGI. nginx сам передаёт заголовок <code>Authorization</code> в PHP."
+        ],
+        [
+          "Можно ли перевести .htaccess моего форума?",
+          "Да: нажмите кнопку выше или вставьте файл в конвертер. Он переведёт ваши дополнения вместе со стандартными правилами и покажет каждую строку, которую перевести не смог."
+        ]
+      ]
+    }
+  }
+}

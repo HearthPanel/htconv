@@ -1,0 +1,98 @@
+{
+  "id": "typo3",
+  "name": "TYPO3",
+  "order": 35,
+  "source": {
+    "label": "TYPO3/typo3: install/…/FolderStructureTemplateFiles/root-htaccess",
+    "url": "https://github.com/TYPO3/typo3/blob/v14.3.13/typo3/sysext/install/Resources/Private/FolderStructureTemplateFiles/root-htaccess",
+    "version": "14.3.13",
+    "license": "GPL-2.0-or-later"
+  },
+  "short": "location / {\n    try_files $uri $uri/ /index.php$is_args$args;\n}\n\nlocation /typo3/ {\n    try_files $uri /index.php$is_args$args;\n}\n\nlocation = /typo3/install.php {\n    rewrite ^ /index.php last;\n}\n\nif (!-e $request_filename) {\n    rewrite ^/(.+)\\.(\\d+)\\.(php|js|mjs|css|png|jpg|gif|svg|avif|webp|gz|xsl|ico)$ /$1.$3 last;\n}\n\nlocation ~ /\\.(?!well-known/) {\n    deny all;\n}\n\nlocation ~ _(?:recycler|temp)_/|fileadmin/templates/.*\\.(?:txt|ts)$|^/(?:vendor|typo3_src|typo3temp/var)|(?:typo3conf/ext|typo3/sysext|typo3/ext)/[^/]+/(?:Configuration|Resources/Private|Tests?|Documentation|docs?)/ {\n    deny all;\n}\n\nlocation ~* /(?:ChangeLog|ToDo|Readme|License)(?:\\.md|\\.txt)?$|/composer\\.(?:json|lock)$|/ext_(?:conf_template|typoscript_constants|typoscript_setup)\\.txt$|flexform[^.]*\\.xml$|locallang[^.]*\\.(?:xml|xlf)$|\\.(?:bak|co?nf|cfg|neon|ya?ml|ts|typoscript|tsconfig|dist|fla|in[ci]|log|sh|sql(?:\\..*)?|sqlite(?:\\..*)?|sw[op]|git.*|rc)$|~$ {\n    deny all;\n}\n",
+  "text": {
+    "en": {
+      "title": "TYPO3 .htaccess to nginx: exact rules and a short config | htconv",
+      "desc": "TYPO3's root .htaccess translated to nginx: the exact result with notes on compression, caching and MIME types, and a short config for routing and access rules.",
+      "h1": "TYPO3 .htaccess to nginx",
+      "lead": "The example <code>.htaccess</code> that TYPO3 ships for the web root, translated to nginx: the exact result from the converter, with compression, browser caching, MIME types, CORS and access rules, and a short config for routing and protection.",
+      "points": [
+        "In a Composer install the web root is the <code>public</code> folder: it holds <code>index.php</code>, <code>_assets</code>, <code>fileadmin</code> and <code>typo3temp</code>, while the code, the configuration and <code>var/</code> lie above it. The rules for <code>typo3conf/ext</code> and <code>typo3/sysext</code> find nothing there; they matter for classic installs.",
+        "Routing: a request under <code>/typo3/</code> that is not a file goes to <code>index.php</code> (the backend), and so does every other request that is not a file, directory or link. Requests for <code>fileadmin/</code>, <code>typo3temp/</code> and <code>_assets/</code> are never rewritten. The <code>CWD</code> variable only works around an unknown <code>RewriteBase</code>; nginx does not need it.",
+        "Versioned file names such as <code>main.1712345678.css</code> are rewritten to <code>main.css</code>. They appear only when <code>versionNumberInFilename</code> is turned on; otherwise TYPO3 adds the version as a query string and the rule does nothing.",
+        "Access rules: <code>_recycler_</code> and <code>_temp_</code> folders, TypoScript and text files in <code>fileadmin/templates</code>, <code>vendor</code>, <code>typo3temp/var</code>, the private folders of extensions, and files with configuration, log, dump and SQLite extensions get a 403; <code>.git</code>, <code>.svn</code> and <code>.hg</code> get a 404. The <code>.ts</code> ban also blocks TypeScript and MPEG-TS video files.",
+        "Compression and caching: <code>AddOutputFilterByType DEFLATE</code> becomes <code>gzip</code> with <code>gzip_types</code> at the server level, and the long <code>ExpiresByType</code> table becomes <code>expires</code> by file extension. Types whose extensions the converter does not know are skipped, and HTML pages served by <code>index.php</code> get no <code>Expires</code> on nginx.",
+        "MIME types and charset: <code>AddType</code> becomes a <code>types { }</code> block after <code>include mime.types</code>, and <code>AddDefaultCharset</code> becomes <code>charset utf-8</code>. nginx accepts only one <code>charset</code>, <code>gzip_types</code> or <code>gzip_vary</code> per server, so remove duplicates if your config already has them.",
+        "Headers: <code>Access-Control-Allow-Origin</code> for images and fonts, <code>X-Content-Type-Options: nosniff</code>, <code>X-UA-Compatible</code> and no <code>ETag</code> from PHP. Removing <code>X-UA-Compatible</code> from static files and the mangled <code>Accept-Encoding</code> workaround are not translated. The <code>TYPO3_CONTEXT</code> rules are commented out as shipped."
+      ],
+      "short": "The short config follows the nginx example in the TYPO3 documentation: <code>try_files</code> for the site and the backend, the versioned file names, and the access rules of the original. It adds an exact location for <code>/typo3/install.php</code>, which is a backend route rather than a file. It drops compression, browser caching, MIME types, CORS and the other headers: set them once in the nginx config of the server, or take the exact variant.",
+      "faq": [
+        [
+          "Where do I put these nginx rules?",
+          "Inside the <code>server { … }</code> block of the site, whose <code>root</code> points to the <code>public</code> folder, before the location that passes <code>.php</code> to PHP-FPM: of several regex locations nginx uses the first that matches. Check with <code>nginx -t</code> and reload nginx."
+        ],
+        [
+          "Why does /typo3/install.php return 404 on nginx?",
+          "In TYPO3 14 the maintenance tool at <code>/typo3/install.php</code> is a route of the backend, handled by <code>index.php</code>; there is no such file. A PHP location with <code>try_files $uri =404</code> catches the address first, so the short config sends it to <code>index.php</code> with an exact location."
+        ],
+        [
+          "How do I set TYPO3_CONTEXT on nginx?",
+          "In the PHP location add <code>fastcgi_param TYPO3_CONTEXT Production;</code> (or <code>Development</code>, <code>Production/Staging</code>). To pick the context by host name, as the commented-out rules do, use separate <code>server</code> blocks or a <code>map $host</code>."
+        ],
+        [
+          "Do I need the compression and caching sections?",
+          "They speed up the site but are not needed for TYPO3 to work. On nginx they belong at the server level: <code>gzip on</code> with a list of <code>gzip_types</code>, and <code>expires</code> in a location for static files. The exact variant shows what the original sets for each type."
+        ],
+        [
+          "Why is the exact result so long?",
+          "The original is one of the largest CMS <code>.htaccess</code> files: a full table of MIME types and cache lifetimes, CORS headers and access rules. The converter reproduces each line and the order of the rewrite rules. For an ordinary site the short config plus your usual <code>gzip</code> and <code>expires</code> settings is enough."
+        ],
+        [
+          "Can I convert the .htaccess of my own site?",
+          "Yes: press the button above or paste the file into the converter. It translates whatever you added under “Add your own rules here” together with the standard rules and lists every line it could not translate."
+        ]
+      ]
+    },
+    "ru": {
+      "title": "TYPO3 .htaccess в nginx: точные правила и короткий конфиг | htconv",
+      "desc": "Корневой .htaccess TYPO3 в nginx: точный перевод с заметками о сжатии, кэше и MIME-типах и короткий конфиг для маршрутизации и защиты.",
+      "h1": "TYPO3: .htaccess в nginx",
+      "lead": "Образец <code>.htaccess</code> для корня сайта из поставки TYPO3 в переводе на nginx: точный результат конвертера — со сжатием, кэшем в браузере, MIME-типами, CORS и правилами доступа — и короткий конфиг для маршрутизации и защиты.",
+      "points": [
+        "При установке через Composer корень сайта — папка <code>public</code>: в ней <code>index.php</code>, <code>_assets</code>, <code>fileadmin</code> и <code>typo3temp</code>, а код, настройки и <code>var/</code> лежат уровнем выше. Правилам для <code>typo3conf/ext</code> и <code>typo3/sysext</code> там нечего закрывать — они нужны классической установке.",
+        "Маршрутизация: запрос под <code>/typo3/</code>, для которого нет файла, уходит в <code>index.php</code> (админка), как и любой другой запрос, для которого нет файла, каталога или ссылки. Запросы к <code>fileadmin/</code>, <code>typo3temp/</code> и <code>_assets/</code> не перезаписываются никогда. Переменная <code>CWD</code> лишь обходит неизвестный <code>RewriteBase</code>, nginx она не нужна.",
+        "Имена файлов с версией, например <code>main.1712345678.css</code>, перезаписываются в <code>main.css</code>. Такие имена появляются, только если включён <code>versionNumberInFilename</code>; иначе TYPO3 добавляет версию строкой запроса, и правило ничего не делает.",
+        "Правила доступа: папки <code>_recycler_</code> и <code>_temp_</code>, TypoScript и текстовые файлы в <code>fileadmin/templates</code>, <code>vendor</code>, <code>typo3temp/var</code>, служебные папки расширений и файлы настроек, журналов, дампов и баз SQLite получают 403, а <code>.git</code>, <code>.svn</code> и <code>.hg</code> — 404. Запрет <code>.ts</code> закрывает заодно и файлы TypeScript, и видео MPEG-TS.",
+        "Сжатие и кэш: <code>AddOutputFilterByType DEFLATE</code> превращается в <code>gzip</code> с <code>gzip_types</code> на уровне server, а длинная таблица <code>ExpiresByType</code> — в <code>expires</code> по расширениям файлов. Типы, расширений которых конвертер не знает, пропускаются, а HTML-страницам из <code>index.php</code> nginx <code>Expires</code> не ставит.",
+        "MIME-типы и кодировка: <code>AddType</code> становится блоком <code>types { }</code> после <code>include mime.types</code>, а <code>AddDefaultCharset</code> — директивой <code>charset utf-8</code>. nginx принимает только одну <code>charset</code>, <code>gzip_types</code> или <code>gzip_vary</code> на server — уберите повторы, если они уже есть в конфиге.",
+        "Заголовки: <code>Access-Control-Allow-Origin</code> для картинок и шрифтов, <code>X-Content-Type-Options: nosniff</code>, <code>X-UA-Compatible</code> и удаление <code>ETag</code> из ответов PHP. Снятие <code>X-UA-Compatible</code> со статики и обход искажённого <code>Accept-Encoding</code> не переводятся. Правила с <code>TYPO3_CONTEXT</code> в исходном виде закомментированы."
+      ],
+      "short": "Короткий конфиг следует образцу nginx из документации TYPO3: <code>try_files</code> для сайта и админки, имена файлов с версией и правила доступа из оригинала. В него добавлен точный location для <code>/typo3/install.php</code> — это маршрут админки, а не файл. Сжатия, кэша в браузере, MIME-типов, CORS и прочих заголовков в нём нет: задайте их один раз в конфиге nginx сервера или возьмите точный вариант.",
+      "faq": [
+        [
+          "Куда вставлять эти правила nginx?",
+          "В блок <code>server { … }</code> сайта, у которого <code>root</code> указывает на папку <code>public</code>, перед location, который передаёт <code>.php</code> в PHP-FPM: из нескольких location с регулярками nginx берёт первый подходящий. Проверьте командой <code>nginx -t</code> и перезагрузите nginx."
+        ],
+        [
+          "Почему /typo3/install.php на nginx отдаёт 404?",
+          "В TYPO3 14 средство обслуживания по адресу <code>/typo3/install.php</code> — маршрут админки, его обрабатывает <code>index.php</code>; такого файла нет. PHP-location с <code>try_files $uri =404</code> перехватывает адрес раньше, поэтому короткий конфиг отправляет его в <code>index.php</code> точным location."
+        ],
+        [
+          "Как задать TYPO3_CONTEXT на nginx?",
+          "Добавьте в PHP-location <code>fastcgi_param TYPO3_CONTEXT Production;</code> (или <code>Development</code>, <code>Production/Staging</code>). Чтобы выбирать контекст по имени хоста, как закомментированные правила, используйте отдельные блоки <code>server</code> или <code>map $host</code>."
+        ],
+        [
+          "Нужны ли разделы сжатия и кэширования?",
+          "Они ускоряют сайт, но для работы TYPO3 не обязательны. В nginx им место на уровне server: <code>gzip on</code> со списком <code>gzip_types</code> и <code>expires</code> в location для статики. Точный вариант показывает, что оригинал задаёт для каждого типа."
+        ],
+        [
+          "Почему точный результат такой длинный?",
+          "Оригинал — один из самых больших <code>.htaccess</code> среди CMS: полная таблица MIME-типов и сроков кэша, заголовки CORS и правила доступа. Конвертер повторяет каждую строку и порядок правил перезаписи. Обычному сайту хватает короткого конфига и привычных настроек <code>gzip</code> и <code>expires</code>."
+        ],
+        [
+          "Можно ли перевести .htaccess моего сайта?",
+          "Да: нажмите кнопку выше или вставьте файл в конвертер. Он переведёт всё, что вы добавили под строкой «Add your own rules here», вместе со стандартными правилами и покажет каждую строку, которую перевести не смог."
+        ]
+      ]
+    }
+  }
+}

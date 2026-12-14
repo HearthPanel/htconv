@@ -1,0 +1,14 @@
+RewriteEngine On
+
+# http -> https
+RewriteCond %{HTTPS} off
+RewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI} [L,R=301]
+
+# www.example.com -> example.com
+RewriteCond %{HTTP_HOST} ^www\.(.+)$ [NC]
+RewriteRule ^ https://%1%{REQUEST_URI} [L,R=301]
+
+# Moved pages
+Redirect 301 /old-page.html /new-page/
+Redirect 302 /sale /offers/winter/
+RedirectMatch 301 ^/blog/(\d{4})/(.*)$ /news/$2

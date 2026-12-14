@@ -1,0 +1,90 @@
+{
+  "id": "shopware",
+  "name": "Shopware",
+  "order": 50,
+  "source": {
+    "label": "shopware/recipes: shopware/core/6.7/public/.htaccess.dist",
+    "url": "https://github.com/shopware/recipes/blob/68eea7ffcf74539a6a8745d96fc88dc172e06dcc/shopware/core/6.7/public/.htaccess.dist",
+    "version": "6.7",
+    "license": "MIT"
+  },
+  "short": "location ~ ^/(?:theme|media|thumbnail|bundles|css|fonts|js|recovery)/ {\n    location ~* \\.(?:svg|html?)$ {\n        add_header Content-Security-Policy \"script-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'\";\n        try_files $uri =404;\n    }\n    try_files $uri =404;\n}\n\nlocation / {\n    try_files $uri /index.php$is_args$args;\n}\n",
+  "text": {
+    "en": {
+      "title": "Shopware 6 .htaccess to nginx: exact rules and a short config | htconv",
+      "desc": "The public/.htaccess of a Shopware 6.7 project translated to nginx: the exact result with notes, the short try_files config with CSP for media and what differs.",
+      "h1": "Shopware .htaccess to nginx",
+      "lead": "The <code>public/.htaccess</code> of a Shopware 6.7 project, translated to nginx: the exact result from the converter and a short config close to the one in the Shopware docs.",
+      "points": [
+        "The site root must be the <code>public</code> directory of the project: above it lie <code>.env</code>, <code>config</code> and <code>vendor</code>. The file comes from the Symfony Flex recipe for <code>shopware/core</code> (repository <code>shopware/recipes</code>); everything between <code># BEGIN Shopware</code> and <code># END Shopware</code> is overwritten when the recipe is updated, so keep your own rules outside the markers.",
+        "Existing files are served directly, everything else goes to <code>index.php</code>. Directories are deliberately not served, so nginx has no <code>$uri/</code> in <code>try_files</code>.",
+        "Addresses under <code>theme</code>, <code>media</code>, <code>thumbnail</code>, <code>bundles</code>, <code>css</code>, <code>fonts</code>, <code>js</code> and <code>recovery</code> never reach <code>index.php</code>: a missing file is a 404. If styles or images 404 after moving, the files were not built or copied: run <code>bin/console theme:compile</code> and <code>bin/console assets:install</code>.",
+        "SVG files get a strict <code>Content-Security-Policy</code>, and so do HTML files stored in <code>media</code> and <code>thumbnail</code>, so a script in an uploaded file does not run on the shop's domain. The exact variant translates the SVG header but not the HTML one (it hangs on an environment variable, see the notes); the short config covers both.",
+        "The <code>BASE</code> variable finds the path prefix when Shopware runs in a subdirectory, and <code>/index.php/…</code> addresses get a 301 to the same address without <code>index.php</code>. The exact variant keeps both; the short one assumes the site root and drops the redirect.",
+        "The <code>Authorization</code> rule and the <code>RedirectMatch</code> block for servers without mod_rewrite need no translation: nginx passes the header to PHP itself, and the block never applies where rewriting works.",
+        "The Shopware docs for nginx also raise the FastCGI buffers (<code>fastcgi_buffers</code>, <code>fastcgi_buffer_size</code>): storefront responses carry long headers and can otherwise end in a 502. That belongs to the PHP location, which neither variant includes."
+      ],
+      "short": "A short config in the spirit of the Shopware nginx docs: one location serves only existing files from the asset directories and adds the CSP header to SVG and HTML, and <code>try_files</code> sends everything else to <code>index.php</code>. It drops the <code>/index.php/…</code> redirect and the subdirectory prefix, and applies the CSP to SVG only inside the asset directories. Because the header is set on static files only, PHP responses never get it twice.",
+      "faq": [
+        [
+          "Where do I put these nginx rules?",
+          "Inside the <code>server { … }</code> block of the shop, whose <code>root</code> points to the project's <code>public</code> directory, next to the location that passes <code>.php</code> to PHP-FPM. Check with <code>nginx -t</code> and reload nginx."
+        ],
+        [
+          "Can I edit the lines between BEGIN Shopware and END Shopware?",
+          "On Apache you can, but a recipe update (<code>composer recipes:update</code>) writes them back. On nginx the question does not arise: the file is not read, and your rules live in the nginx config."
+        ],
+        [
+          "Why do theme files give 404 instead of the shop?",
+          "Asset directories are excluded from the front controller on purpose. A 404 there means the file does not exist: compile the theme with <code>bin/console theme:compile</code> and install assets with <code>bin/console assets:install</code>."
+        ],
+        [
+          "How is the SHOPWARE_STATIC_HTML variable converted?",
+          "Apache sets the variable in a rewrite rule and then uses it to add the CSP header to HTML files in media. The exact variant repeats this with nginx variables: the rewrite rule sets one, and <code>add_header</code> sends the header only when it is not empty. The short config adds the same header with a nested location instead."
+        ],
+        [
+          "Do /admin and /api need their own nginx rules?",
+          "They are ordinary addresses of the front controller. <code>try_files … /index.php</code> sends them to Shopware like any other page, no extra location is needed."
+        ]
+      ]
+    },
+    "ru": {
+      "title": "Shopware 6 .htaccess в nginx: точные правила и короткий конфиг | htconv",
+      "desc": "public/.htaccess проекта Shopware 6.7 в nginx: точный перевод с заметками, короткий конфиг с try_files и CSP для медиа и чем они различаются.",
+      "h1": "Shopware: .htaccess в nginx",
+      "lead": "<code>public/.htaccess</code> проекта Shopware 6.7 в переводе на nginx: точный результат конвертера и короткий конфиг, близкий к тому, что даёт документация Shopware.",
+      "points": [
+        "Корнем сайта должен быть каталог <code>public</code> проекта: выше лежат <code>.env</code>, <code>config</code> и <code>vendor</code>. Файл приходит из рецепта Symfony Flex для <code>shopware/core</code> (репозиторий <code>shopware/recipes</code>); всё между <code># BEGIN Shopware</code> и <code># END Shopware</code> перезаписывается при обновлении рецепта, поэтому свои правила держите за пределами меток.",
+        "Существующие файлы отдаются напрямую, всё остальное уходит в <code>index.php</code>. Каталоги намеренно не отдаются, поэтому в <code>try_files</code> для nginx нет <code>$uri/</code>.",
+        "Адреса в <code>theme</code>, <code>media</code>, <code>thumbnail</code>, <code>bundles</code>, <code>css</code>, <code>fonts</code>, <code>js</code> и <code>recovery</code> никогда не попадают в <code>index.php</code>: нет файла — 404. Если после переезда стили или картинки отдают 404, файлы не собраны или не скопированы: выполните <code>bin/console theme:compile</code> и <code>bin/console assets:install</code>.",
+        "SVG получают строгий <code>Content-Security-Policy</code>, как и HTML-файлы в <code>media</code> и <code>thumbnail</code>, — чтобы скрипт в загруженном файле не выполнился на домене магазина. Точный вариант переводит заголовок для SVG, но не для HTML (он завязан на переменную окружения, см. заметки); короткий конфиг закрывает оба случая.",
+        "Переменная <code>BASE</code> находит префикс пути, когда Shopware стоит в подкаталоге, а адреса <code>/index.php/…</code> получают 301 на тот же адрес без <code>index.php</code>. Точный вариант сохраняет и то и другое; короткий рассчитан на корень сайта и редирект не делает.",
+        "Правило с <code>Authorization</code> и блок <code>RedirectMatch</code> для серверов без mod_rewrite переводить не нужно: nginx сам передаёт заголовок в PHP, а блок не действует там, где перезапись работает.",
+        "В документации Shopware для nginx ещё увеличены буферы FastCGI (<code>fastcgi_buffers</code>, <code>fastcgi_buffer_size</code>): ответы витрины несут длинные заголовки и иначе могут закончиться ошибкой 502. Это настройки PHP-location, которого нет ни в одном варианте."
+      ],
+      "short": "Короткий конфиг по мотивам документации Shopware для nginx: один location отдаёт из папок статики только существующие файлы и добавляет заголовок CSP к SVG и HTML, а <code>try_files</code> отправляет всё остальное в <code>index.php</code>. Редирект с <code>/index.php/…</code> и префикс подкаталога в нём выпадают, а CSP для SVG действует только внутри папок статики. Заголовок ставится только статике, поэтому у ответов PHP он не задвоится.",
+      "faq": [
+        [
+          "Куда вставлять эти правила nginx?",
+          "В блок <code>server { … }</code> магазина, у которого <code>root</code> указывает на каталог <code>public</code> проекта, рядом с location, который передаёт <code>.php</code> в PHP-FPM. Проверьте командой <code>nginx -t</code> и перезагрузите nginx."
+        ],
+        [
+          "Можно ли править строки между BEGIN Shopware и END Shopware?",
+          "На Apache можно, но обновление рецепта (<code>composer recipes:update</code>) вернёт их обратно. На nginx вопрос не стоит: файл не читается, а ваши правила живут в конфиге nginx."
+        ],
+        [
+          "Почему файлы темы отдают 404, а не магазин?",
+          "Папки статики намеренно исключены из единой точки входа. 404 там значит, что файла нет: соберите тему командой <code>bin/console theme:compile</code> и установите ресурсы командой <code>bin/console assets:install</code>."
+        ],
+        [
+          "Как переводится переменная SHOPWARE_STATIC_HTML?",
+          "Apache задаёт переменную в правиле перезаписи, а потом по ней добавляет заголовок CSP к HTML-файлам в медиа. Точный вариант повторяет это переменными nginx: правило перезаписи задаёт переменную, а <code>add_header</code> отправляет заголовок, только когда она не пустая. Короткий конфиг добавляет тот же заголовок вложенным location."
+        ],
+        [
+          "Нужны ли отдельные правила для админки /admin и API /api?",
+          "Это обычные адреса единой точки входа. <code>try_files … /index.php</code> отправляет их в Shopware, как любую другую страницу, отдельный location не нужен."
+        ]
+      ]
+    }
+  }
+}

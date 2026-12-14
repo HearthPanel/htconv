@@ -1,0 +1,98 @@
+{
+  "id": "grav",
+  "name": "Grav",
+  "order": 70,
+  "source": {
+    "label": "getgrav/grav: .htaccess",
+    "url": "https://github.com/getgrav/grav/blob/2.2.44/.htaccess",
+    "version": "2.2.44",
+    "license": "MIT"
+  },
+  "short": "index index.php index.html;\n\nlocation / {\n    try_files $uri $uri/ /index.php?$query_string;\n}\n\nlocation ~* ^/(?:\\.git|cache|bin|logs|backup|tmp|webserver-configs|tests)/ {\n    return 403;\n}\nlocation ~* ^/user/(?:env/[^/]+/)?accounts/[^/]+/[^/]+\\.(?:jpe?g|png|gif|webp|avif|bmp|ico)$ {\n    try_files $uri =404;\n}\nlocation ~* ^/user/(?:env/[^/]+/)?(?:config|accounts)/ {\n    return 403;\n}\nlocation ~* ^/user/(?:env/[^/]+/)?data/.*\\.(?:jpe?g|png|gif|webp|avif|bmp|ico|mp4|webm|ogg|ogv|mov|mp3|wav|m4a|flac|pdf|woff2?|ttf|otf|eot|css|js)$ {\n    try_files $uri =404;\n}\nlocation ~* ^/user/(?:env/[^/]+/)?data/ {\n    return 403;\n}\nlocation ~* ^/(?:images|assets)/.*\\.(?:php\\d?|phar|phtml|pht|phtm|phps|pl|py|cgi|sh|bat)$ {\n    return 403;\n}\nlocation ~* ^/(?:system|vendor)/.*\\.(?:txt|xml|md|html?|shtml?|json|ya?ml|php\\d?|phar|phtml|pl|py|cgi|twig|sh|bat)$ {\n    return 403;\n}\nlocation ~* ^/user/.*\\.(?:txt|md|json|ya?ml|php\\d?|phar|phtml|pl|py|cgi|twig|sh|bat)$ {\n    return 403;\n}\nlocation ~* ^/(?:LICENSE\\.txt|composer\\.(?:lock|json))$ {\n    return 403;\n}\nlocation ~ /\\.(?!well-known(?:/|$)) {\n    return 403;\n}\nlocation ~* \\.md$ {\n    if (-f $request_filename) { return 403; }\n    try_files $uri /index.php?$query_string;\n}\n",
+  "text": {
+    "en": {
+      "title": "Grav .htaccess to nginx: exact rules and a short config | htconv",
+      "desc": "Grav's .htaccess translated to nginx: the exact result with notes, a short config that keeps the protection of user/, system/ and cache/, and what it leaves out.",
+      "h1": "Grav .htaccess to nginx",
+      "lead": "The <code>.htaccess</code> that ships in the root of every Grav site, translated to nginx: the exact result from the converter and a short config built from the same rules and Grav's own <code>webserver-configs/nginx.conf</code>.",
+      "points": [
+        "Requests that are not an existing file or directory go to <code>index.php</code>; Grav reads the page route from the address. The rest of the file is protection: without it nginx would serve <code>.yaml</code> settings, <code>.md</code> pages and <code>.twig</code> templates as plain files.",
+        "Closed completely: <code>cache</code>, <code>logs</code>, <code>backup</code>, <code>tmp</code>, <code>bin</code>, <code>tests</code>, <code>.git</code> and <code>user/config</code>. <code>user/accounts</code> holds password hashes and stays closed except avatar images; in <code>user/data</code> only media, fonts, CSS and JS are served.",
+        "In <code>system/</code>, <code>vendor/</code> and <code>user/</code> source and data files (<code>.yaml</code>, <code>.twig</code>, <code>.md</code>, <code>.php</code>, <code>.json</code> and others) are refused, scripts in <code>images/</code> and <code>assets/</code> are refused, and any existing <code>.md</code> file and any dot file except <code>.well-known</code> gets a 403.",
+        "In nginx the first matching regex location wins: put the deny rules above your PHP location, otherwise <code>/user/plugins/x/file.php</code> reaches PHP before it is refused.",
+        "<code>RewriteBase /</code> is commented out, so the rules assume Grav in the site root. In a subdirectory use <code>location /sub/</code>, <code>/sub/index.php?$query_string</code> and the same prefix in every deny rule.",
+        "Commented out in the original: the <code>X-Forwarded-Proto</code> block for SSL on a proxy and the rule that serves page media only through the page route (it needs <code>pages.media_route_urls: true</code> first). They are not in the output either.",
+        "The rule against <code>file.php/extra</code> uses <code>%{PATH_INFO}</code>, which the converter does not translate. With a plain <code>location ~ \\.php$</code> nginx never runs such addresses as PHP, so nothing is lost."
+      ],
+      "short": "Keeps the front controller, every folder and file-type ban, the avatar and <code>user/data</code> exceptions and the <code>.md</code> rule (a missing <code>/blog/post.md</code> still goes to Grav). It drops the exploit filter for Twig tags, <code>base64_encode</code>, <code>&lt;script&gt;</code>, <code>GLOBALS</code> and <code>_REQUEST</code> in the address (the exact variant keeps it as <code>if</code> rules) and the year-long <code>Cache-Control</code> for <code>/_app/immutable/</code>: add <code>expires 1y;</code> in a location of its own if you use the new Admin.",
+      "faq": [
+        [
+          "Where do I put these nginx rules?",
+          "Inside the <code>server { … }</code> block of the site, above the location that passes <code>.php</code> to PHP-FPM, because nginx takes the first matching regex location. Check with <code>nginx -t</code> and reload nginx."
+        ],
+        [
+          "Does Grav ship its own nginx config?",
+          "Yes, <code>webserver-configs/nginx.conf</code> in the Grav package. It has the same <code>try_files</code> and deny rules in the same spirit. The short config here follows the <code>.htaccess</code> shown above, including the avatar and <code>user/data</code> exceptions."
+        ],
+        [
+          "I get 404 on every page except the home page. Why?",
+          "nginx has no <code>try_files … /index.php?$query_string</code> for the site, so addresses without a file never reach Grav. On Apache the same symptom is fixed by uncommenting <code>RewriteBase</code>; on nginx you need the <code>location /</code> rule."
+        ],
+        [
+          "Is the exploit filter worth keeping?",
+          "It refuses addresses with Twig tags or typical injection strings with a 403. Grav works without it, and it is no substitute for updates, but it costs little: take the <code>if</code> lines from the exact variant if you want it."
+        ],
+        [
+          "Why does the converter warn about Cache-Control?",
+          "On Apache <code>Header set</code> replaces the header; nginx <code>add_header</code> adds one, so a response from PHP with its own <code>Cache-Control</code> would have two. Files in <code>/_app/immutable/</code> are static, so in practice the header comes only from nginx."
+        ],
+        [
+          "Can I convert the .htaccess of my own site?",
+          "Yes: press the button above or paste the file into the converter. It translates your changes together with the standard rules and lists every line it could not translate."
+        ]
+      ]
+    },
+    "ru": {
+      "title": "Grav .htaccess в nginx: точные правила и короткий конфиг | htconv",
+      "desc": "Файл .htaccess Grav в nginx: точный перевод с заметками, короткий конфиг с защитой user/, system/ и cache/ и что в него не вошло.",
+      "h1": "Grav: .htaccess в nginx",
+      "lead": "<code>.htaccess</code> из корня каждого сайта на Grav в переводе на nginx: точный результат конвертера и короткий конфиг по тем же правилам и по родному <code>webserver-configs/nginx.conf</code> из Grav.",
+      "points": [
+        "Запросы, для которых нет такого файла или каталога, уходят в <code>index.php</code>; маршрут страницы Grav берёт из адреса. Остальное в файле — защита: без неё nginx отдаст настройки <code>.yaml</code>, страницы <code>.md</code> и шаблоны <code>.twig</code> как обычные файлы.",
+        "Полностью закрыты <code>cache</code>, <code>logs</code>, <code>backup</code>, <code>tmp</code>, <code>bin</code>, <code>tests</code>, <code>.git</code> и <code>user/config</code>. В <code>user/accounts</code> лежат хеши паролей — открыты только аватары; из <code>user/data</code> отдаются лишь медиафайлы, шрифты, CSS и JS.",
+        "В <code>system/</code>, <code>vendor/</code> и <code>user/</code> не отдаются исходники и данные (<code>.yaml</code>, <code>.twig</code>, <code>.md</code>, <code>.php</code>, <code>.json</code> и другие), в <code>images/</code> и <code>assets/</code> — скрипты; на любой существующий <code>.md</code> и файлы с точкой, кроме <code>.well-known</code>, — 403.",
+        "В nginx срабатывает первый подходящий location с регулярным выражением: ставьте запреты выше PHP-location, иначе <code>/user/plugins/x/file.php</code> попадёт в PHP раньше, чем в запрет.",
+        "<code>RewriteBase /</code> закомментирован, то есть правила рассчитаны на Grav в корне сайта. Для подкаталога нужны <code>location /sub/</code>, <code>/sub/index.php?$query_string</code> и тот же префикс во всех запретах.",
+        "В оригинале закомментированы блок <code>X-Forwarded-Proto</code> (SSL на прокси) и правило, которое отдаёт медиафайлы страниц только через маршрут страницы (сначала нужно включить <code>pages.media_route_urls: true</code>). В результат они тоже не попадают.",
+        "Правило против адресов вида <code>file.php/хвост</code> опирается на <code>%{PATH_INFO}</code>, а его конвертер не переводит. С обычным <code>location ~ \\.php$</code> nginx такие адреса как PHP не запускает, так что ничего не теряется."
+      ],
+      "short": "Сохраняет единую точку входа, все запреты папок и типов файлов, исключения для аватаров и <code>user/data</code> и правило для <code>.md</code> (несуществующий <code>/blog/post.md</code> по-прежнему уходит в Grav). Выпадают фильтр вредных адресов — теги Twig, <code>base64_encode</code>, <code>&lt;script&gt;</code>, <code>GLOBALS</code> и <code>_REQUEST</code> (в точном варианте он есть в виде правил <code>if</code>), — и годовой <code>Cache-Control</code> для <code>/_app/immutable/</code>: с новой админкой добавьте <code>expires 1y;</code> в отдельный location.",
+      "faq": [
+        [
+          "Куда вставлять эти правила nginx?",
+          "В блок <code>server { … }</code> сайта, выше location, который передаёт <code>.php</code> в PHP-FPM: nginx берёт первый подходящий location с регулярным выражением. Проверьте командой <code>nginx -t</code> и перезагрузите nginx."
+        ],
+        [
+          "Есть ли у Grav свой конфиг для nginx?",
+          "Да, <code>webserver-configs/nginx.conf</code> в пакете Grav. В нём тот же <code>try_files</code> и запреты в том же духе. Короткий конфиг здесь следует <code>.htaccess</code>, показанному выше, — вместе с исключениями для аватаров и <code>user/data</code>."
+        ],
+        [
+          "Все страницы, кроме главной, отдают 404. Почему?",
+          "Для сайта нет <code>try_files … /index.php?$query_string</code>, и адреса без файла до Grav не доходят. На Apache то же самое лечат, раскомментировав <code>RewriteBase</code>, а на nginx нужно правило <code>location /</code>."
+        ],
+        [
+          "Стоит ли оставлять фильтр вредных адресов?",
+          "Он отвечает 403 на адреса с тегами Twig и типичными строками для инъекций. Grav работает и без него, а обновлений он не заменяет, но и почти ничего не стоит: если он нужен, возьмите строки <code>if</code> из точного варианта."
+        ],
+        [
+          "Почему конвертер предупреждает о Cache-Control?",
+          "На Apache <code>Header set</code> заменяет заголовок, а <code>add_header</code> в nginx добавляет ещё один, и у ответа PHP со своим <code>Cache-Control</code> их было бы два. Файлы в <code>/_app/immutable/</code> статические, так что на деле заголовок ставит только nginx."
+        ],
+        [
+          "Можно ли перевести .htaccess моего сайта?",
+          "Да: нажмите кнопку выше или вставьте файл в конвертер. Он переведёт ваши правки вместе со стандартными правилами и покажет каждую строку, которую перевести не смог."
+        ]
+      ]
+    }
+  }
+}

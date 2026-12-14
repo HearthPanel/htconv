@@ -1,0 +1,98 @@
+{
+  "id": "joomla",
+  "name": "Joomla",
+  "order": 20,
+  "source": {
+    "label": "joomla/joomla-cms: htaccess.txt",
+    "url": "https://github.com/joomla/joomla-cms/blob/6.2.2/htaccess.txt",
+    "version": "6.2.2",
+    "license": "GPL-2.0-or-later"
+  },
+  "short": "location / {\n    try_files $uri $uri/ /index.php?$args;\n}\n\nlocation /api/ {\n    try_files $uri $uri/ /api/index.php?$args;\n}\n\nlocation ~* ^/(?:images|cache|media|logs|tmp)/.*\\.(?:php|pl|py|jsp|asp|sh|cgi)$ {\n    deny all;\n}\n\nlocation ~ /\\.ht {\n    deny all;\n}\n",
+  "text": {
+    "en": {
+      "title": "Joomla .htaccess to nginx: exact rules and a short config | htconv",
+      "desc": "Joomla's htaccess.txt translated to nginx: the exact result with notes, a short config for SEF URLs and the API, and what the exploit filter and gzip rules become.",
+      "h1": "Joomla .htaccess to nginx",
+      "lead": "The <code>htaccess.txt</code> that ships with Joomla, translated to nginx: the exact result from the converter, with the exploit filter, the SEF and API rules and the headers, and a short config for everyday use.",
+      "points": [
+        "Joomla ships the file as <code>htaccess.txt</code>: on Apache you rename it to <code>.htaccess</code>. nginx reads neither, so on nginx there is nothing to rename, but the rules have to go into the server config.",
+        "Search engine friendly URLs need the <strong>Use URL Rewriting</strong> option in Global Configuration → Site → SEO. Without it Joomla builds links with <code>/index.php/</code> in them, and the rewrite rules are not used.",
+        "The SEF section sends every request that is not an existing file or directory to <code>index.php</code>, and requests under <code>/api/</code> to <code>api/index.php</code>, the Web Services API. On nginx that is two <code>try_files</code>, one per location.",
+        "The exploit block answers 403 to query strings with <code>base64_encode(…)</code>, a <code>&lt;script&gt;</code> tag, <code>GLOBALS</code> or <code>_REQUEST</code>. The exact variant turns it into <code>if ($args …) { return 403; }</code>; the short one drops it.",
+        "The headers become <code>add_header</code>: <code>X-Content-Type-Options: nosniff</code> for every response and <code>Content-Security-Policy: script-src 'none'</code> for SVG files. nginx adds a header rather than replacing it, so a PHP response that sets the same header gets it twice.",
+        "The GZIP &amp; BROTLI section serves ready-made <code>.css.gz</code> and <code>.js.gz</code> files. The <code>[T=…]</code> type becomes a separate location with <code>default_type</code>; the <code>no-gzip</code> variables have no nginx equivalent. On nginx the usual replacement for the whole section is <code>gzip_static on;</code>.",
+        "Some blocks do nothing as shipped: the <code>Cross-Origin-Resource-Policy</code> and <code>Cross-Origin-Embedder-Policy</code> headers and <code>RewriteBase</code> are commented out, the custom redirects section is empty, and the <code>RedirectMatch</code> fallback only applies on Apache without mod_rewrite."
+      ],
+      "short": "The short config follows the nginx page of the Joomla documentation: <code>try_files</code> for the site and for <code>/api/</code>, a ban on scripts in writable folders such as <code>images</code> and <code>tmp</code>, and a ban on <code>.ht*</code> files. It drops the exploit filter, the security headers and the gzip rules: add them yourself if you need them, or take the exact variant. The <code>Authorization</code> line is not needed, nginx passes the header to PHP itself.",
+      "faq": [
+        [
+          "Do I need to rename htaccess.txt to .htaccess on nginx?",
+          "No. nginx never reads <code>.htaccess</code>, so renaming changes nothing. What matters is that the rules from this page are in the nginx config of the site."
+        ],
+        [
+          "Why do my Joomla links contain /index.php/?",
+          "The <strong>Use URL Rewriting</strong> option is off. Turn it on in System → Global Configuration → Site → SEO Settings after the nginx rules are in place; with <strong>Search Engine Friendly URLs</strong> alone, Joomla keeps <code>index.php</code> in the address."
+        ],
+        [
+          "Where do I put these nginx rules?",
+          "Inside the <code>server { … }</code> block of the site, before the location that passes <code>.php</code> to PHP-FPM: of several regex locations nginx uses the first that matches. Check with <code>nginx -t</code> and reload nginx."
+        ],
+        [
+          "Should I keep the exploit-blocking rules?",
+          "They are a coarse filter in front of Joomla and cost almost nothing. If you want them, take the lines with <code>if ($args …)</code> from the exact variant and put them at the server level. If an extension passes such strings in its URLs on purpose, they will get a 403."
+        ],
+        [
+          "Why does the Joomla API need its own location?",
+          "The Web Services API lives in <code>api/index.php</code>, not in the main <code>index.php</code>. Without <code>location /api/</code> addresses like <code>/api/v1/content/articles</code> end up in the site's <code>index.php</code>, and the client gets the site's 404 page instead of an API answer."
+        ],
+        [
+          "Can I convert the .htaccess of my own site?",
+          "Yes: press the button above or paste the file into the converter. It translates your redirects and the rules of extensions together with the standard ones and lists every line it could not translate."
+        ]
+      ]
+    },
+    "ru": {
+      "title": "Joomla .htaccess в nginx: точные правила и короткий конфиг | htconv",
+      "desc": "htaccess.txt Joomla в nginx: точный перевод с заметками, короткий конфиг для ЧПУ и API и во что превращаются фильтр атак и правила gzip.",
+      "h1": "Joomla: .htaccess в nginx",
+      "lead": "<code>htaccess.txt</code> из дистрибутива Joomla в переводе на nginx: точный результат конвертера — с фильтром атак, правилами ЧПУ и API и заголовками — и короткий конфиг на каждый день.",
+      "points": [
+        "Joomla поставляет файл под именем <code>htaccess.txt</code>: на Apache его переименовывают в <code>.htaccess</code>. nginx не читает ни тот, ни другой, так что переименовывать нечего — правила нужно перенести в конфиг сервера.",
+        "Для ЧПУ нужна настройка <strong>Перенаправление URL</strong> (Use URL Rewriting) в Общих настройках → Сайт → SEO. Без неё Joomla строит ссылки с <code>/index.php/</code>, и правила перезаписи не используются.",
+        "Раздел SEF отправляет в <code>index.php</code> каждый запрос, для которого нет такого файла или каталога, а запросы под <code>/api/</code> — в <code>api/index.php</code>, веб-сервисы Joomla. В nginx это два <code>try_files</code>, по одному на location.",
+        "Блок защиты от атак отвечает 403 на строки запроса с <code>base64_encode(…)</code>, тегом <code>&lt;script&gt;</code>, <code>GLOBALS</code> или <code>_REQUEST</code>. Точный вариант превращает его в <code>if ($args …) { return 403; }</code>, короткий — опускает.",
+        "Заголовки становятся <code>add_header</code>: <code>X-Content-Type-Options: nosniff</code> — для всех ответов, <code>Content-Security-Policy: script-src 'none'</code> — для SVG. nginx заголовок добавляет, а не заменяет: если PHP пришлёт такой же, в ответе их будет два.",
+        "Раздел GZIP &amp; BROTLI отдаёт готовые файлы <code>.css.gz</code> и <code>.js.gz</code>. Тип <code>[T=…]</code> переводится отдельным location с <code>default_type</code>, у переменных <code>no-gzip</code> аналога в nginx нет; обычная замена всему разделу — <code>gzip_static on;</code>.",
+        "Часть блоков в исходном виде ничего не делает: заголовки <code>Cross-Origin-Resource-Policy</code> и <code>Cross-Origin-Embedder-Policy</code> и <code>RewriteBase</code> закомментированы, раздел своих редиректов пуст, а запасной <code>RedirectMatch</code> работает только на Apache без mod_rewrite."
+      ],
+      "short": "Короткий конфиг следует странице про nginx из документации Joomla: <code>try_files</code> для сайта и для <code>/api/</code>, запрет скриптов в папках, куда пишет Joomla (<code>images</code>, <code>tmp</code> и другие), и запрет файлов <code>.ht*</code>. Фильтра атак, заголовков безопасности и правил gzip в нём нет: добавьте их сами, если они нужны, или возьмите точный вариант. Строка с <code>Authorization</code> не нужна — nginx сам передаёт этот заголовок в PHP.",
+      "faq": [
+        [
+          "Нужно ли на nginx переименовывать htaccess.txt в .htaccess?",
+          "Нет. nginx никогда не читает <code>.htaccess</code>, так что переименование ничего не меняет. Важно другое: правила с этой страницы должны быть в конфиге nginx сайта."
+        ],
+        [
+          "Почему в ссылках Joomla остаётся /index.php/?",
+          "Выключена настройка <strong>Перенаправление URL</strong>. Включите её в Система → Общие настройки → Сайт → Настройки SEO, когда правила nginx уже на месте; с одной только настройкой <strong>Включить SEF (ЧПУ)</strong> Joomla оставляет <code>index.php</code> в адресе."
+        ],
+        [
+          "Куда вставлять эти правила nginx?",
+          "В блок <code>server { … }</code> сайта, перед location, который передаёт <code>.php</code> в PHP-FPM: из нескольких location с регулярками nginx берёт первый подходящий. Проверьте командой <code>nginx -t</code> и перезагрузите nginx."
+        ],
+        [
+          "Стоит ли оставлять правила защиты от атак?",
+          "Это грубый фильтр перед Joomla, и обходится он почти даром. Если он нужен, возьмите строки с <code>if ($args …)</code> из точного варианта и поставьте их на уровне server. Расширение, которое намеренно передаёт такие строки в адресах, получит 403."
+        ],
+        [
+          "Зачем API Joomla отдельный location?",
+          "Веб-сервисы Joomla живут в <code>api/index.php</code>, а не в основном <code>index.php</code>. Без <code>location /api/</code> адреса вида <code>/api/v1/content/articles</code> попадают в <code>index.php</code> сайта, и клиент вместо ответа API получает страницу 404."
+        ],
+        [
+          "Можно ли перевести .htaccess моего сайта?",
+          "Да: нажмите кнопку выше или вставьте файл в конвертер. Он переведёт ваши редиректы и правила расширений вместе со стандартными и покажет каждую строку, которую перевести не смог."
+        ]
+      ]
+    }
+  }
+}

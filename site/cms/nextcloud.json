@@ -1,0 +1,98 @@
+{
+  "id": "nextcloud",
+  "name": "Nextcloud",
+  "order": 80,
+  "source": {
+    "label": "nextcloud/server: .htaccess",
+    "url": "https://github.com/nextcloud/server/blob/v35.0.4/.htaccess",
+    "version": "35.0.4",
+    "license": "AGPL-3.0-or-later"
+  },
+  "short": "add_header Referrer-Policy \"no-referrer\" always;\nadd_header X-Content-Type-Options \"nosniff\" always;\nadd_header X-Frame-Options \"SAMEORIGIN\" always;\nadd_header X-Permitted-Cross-Domain-Policies \"none\" always;\nadd_header X-Robots-Tag \"noindex, nofollow\" always;\n\ninclude mime.types;\ntypes {\n    text/javascript mjs;\n}\n\nindex index.php index.html /index.php$request_uri;\n\nlocation = / {\n    if ($http_user_agent ~ ^DavClnt) {\n        return 302 /remote.php/webdav/$is_args$args;\n    }\n}\n\nlocation ^~ /.well-known {\n    location = /.well-known/carddav { return 301 /remote.php/dav/; }\n    location = /.well-known/caldav { return 301 /remote.php/dav/; }\n    location /.well-known/acme-challenge { try_files $uri $uri/ =404; }\n    location /.well-known/pki-validation { try_files $uri $uri/ =404; }\n    return 301 /index.php$request_uri;\n}\n\nlocation ~ ^/(?:build|tests|config|lib|3rdparty|templates|data)(?:$|/) {\n    return 404;\n}\nlocation ~ ^/(?:\\.|autotest|occ|issue|indie|db_|console) {\n    return 404;\n}\n\nlocation ~ \\.php(?:$|/) {\n    rewrite ^/(?!index|remote|public|cron|core\\/ajax\\/update|status|ocs\\/v[12]|updater\\/.+|ocs-provider\\/.+|.+\\/richdocumentscode(_arm64)?\\/proxy) /index.php$request_uri;\n    fastcgi_split_path_info ^(.+?\\.php)(/.*)$;\n    set $path_info $fastcgi_path_info;\n    try_files $fastcgi_script_name =404;\n    include fastcgi_params;\n    fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;\n    fastcgi_param PATH_INFO $path_info;\n    fastcgi_param modHeadersAvailable true;\n    fastcgi_param front_controller_active true;\n    fastcgi_request_buffering off;\n    # fastcgi_pass: your PHP-FPM socket\n}\n\nlocation ~ \\.(?:css|js|mjs|svg|gif|ico|jpg|png|webp|wasm|tflite|map|ogg|flac)$ {\n    try_files $uri /index.php$request_uri;\n    expires 6M;\n}\nlocation ~ \\.(?:otf|woff2?)$ {\n    try_files $uri /index.php$request_uri;\n    expires 7d;\n}\n\nlocation /remote {\n    return 301 /remote.php$request_uri;\n}\n\nlocation / {\n    try_files $uri $uri/ /index.php$request_uri;\n}\n",
+  "text": {
+    "en": {
+      "title": "Nextcloud .htaccess to nginx: exact rules and the official config | htconv",
+      "desc": "Nextcloud's .htaccess translated to nginx: the exact result with notes, a short config after the official Nextcloud nginx docs, .well-known, headers, pretty URLs.",
+      "h1": "Nextcloud .htaccess to nginx",
+      "lead": "The <code>.htaccess</code> in the root of Nextcloud server, translated to nginx: the exact result from the converter and a short config that follows the nginx configuration from the Nextcloud admin manual, which is what Nextcloud itself recommends for nginx.",
+      "points": [
+        "Most of the file is not rewriting: security headers, cache lifetimes, MIME types, PHP settings and workarounds for Apache with FastCGI. The rewrite part is a dozen rules for <code>.well-known</code>, <code>/remote</code>, <code>ocm-provider</code> and hidden folders.",
+        "The headers (<code>Referrer-Policy</code>, <code>X-Content-Type-Options</code>, <code>X-Frame-Options</code>, <code>X-Permitted-Cross-Domain-Policies</code>, <code>X-Robots-Tag</code>) are set with <code>Header always set</code> after <code>onsuccess unset</code>, so they are never doubled. The exact variant does the same with <code>fastcgi_hide_header</code> and <code>add_header … always</code>; the <code>same-origin</code> exception for <code>/login</code> stays only in the exact variant.",
+        "<code>/.well-known/carddav</code> and <code>caldav</code> get a 301 to <code>/remote.php/dav/</code>, so calendar and contact apps find the server; other <code>.well-known</code> addresses go to <code>index.php</code>, except <code>acme-challenge</code> and <code>pki-validation</code>, so certificate checks keep working. Windows <code>DavClnt</code> asking for <code>/</code> gets a 302 to <code>/remote.php/webdav/</code>.",
+        "<code>build</code>, <code>tests</code>, <code>config</code>, <code>lib</code>, <code>3rdparty</code>, <code>templates</code>, dot files, <code>occ</code>, <code>console</code> and a few others answer 404. The data folder is not in this file: Nextcloud protects it on Apache with a <code>.htaccess</code> of its own, so on nginx add <code>data</code> to the 404 rule, as the short config does, or keep it outside the web root.",
+        "<code>SetEnv modHeadersAvailable true</code> tells Nextcloud that the web server sends the headers. The converter does not translate <code>SetEnv</code>; on nginx the same is <code>fastcgi_param modHeadersAvailable true</code>. The <code>Authorization</code>, <code>proxy-sendcl</code> and <code>ap_trust_cgilike_cl</code> lines fix Apache problems and have no counterpart in the official nginx config.",
+        "Pretty URLs without <code>index.php</code>: on Apache you set <code>htaccess.RewriteBase</code> in <code>config.php</code> and <code>occ maintenance:update:htaccess</code> appends front controller rules to this file. On nginx they are not needed: <code>fastcgi_param front_controller_active true</code> and the <code>/index.php$request_uri</code> fallback do the job.",
+        "<code>.mjs</code> must be served as <code>text/javascript</code>, or the interface does not load; the converter adds the <code>types</code> block after <code>include mime.types</code>. The <code>php_value</code> lines (<code>output_buffering 0</code>, <code>default_charset</code>) work only with mod_php: under nginx they belong in the PHP-FPM settings."
+      ],
+      "short": "A reduced version of the official config: the same headers, <code>.mjs</code> type, <code>index</code> with the <code>/index.php$request_uri</code> fallback, the <code>DavClnt</code> redirect, the <code>.well-known</code> block, the 404 rules (with <code>data</code>), the PHP location with the entry point list, <code>PATH_INFO</code> and the two parameters, and <code>/remote</code>. Add <code>fastcgi_pass</code> for your PHP-FPM. It drops the <code>immutable</code> flag for files requested with <code>?v=</code> (<code>expires</code> sends six months for all of them) and the <code>/login</code> referrer exception; upload size, timeouts and gzip are left to the full config in the Nextcloud docs.",
+      "faq": [
+        [
+          "Does Nextcloud have an official nginx config?",
+          "Yes, in the admin manual (Installation → NGINX configuration), for Nextcloud in the web root and in a subdirectory. Start from it: the Nextcloud team maintains it, and it covers upload size, timeouts and compression too. The exact result here is useful for seeing what your own <code>.htaccess</code> does."
+        ],
+        [
+          "The admin overview says /.well-known/caldav and carddav are not resolved. How do I fix it?",
+          "The redirects to <code>/remote.php/dav/</code> are missing or another location catches the address first. Keep the <code>location ^~ /.well-known</code> block from the short config: <code>^~</code> stops regex locations, such as the dot-file ban, from taking these addresses. Behind a proxy the redirect must also keep the right host and scheme."
+        ],
+        [
+          "How do I remove index.php from Nextcloud URLs on nginx?",
+          "Pass <code>fastcgi_param front_controller_active true</code> to PHP and keep <code>/index.php$request_uri</code> as the last fallback in <code>try_files</code> and <code>index</code>. <code>htaccess.RewriteBase</code> and <code>occ maintenance:update:htaccess</code> only change the <code>.htaccess</code> and do nothing on nginx."
+        ],
+        [
+          "Why does the admin overview warn about security headers?",
+          "Usually a header is missing or sent twice. In nginx an <code>add_header</code> inside a location cancels all <code>add_header</code> lines of the server block for that location, so either repeat the headers there or use <code>expires</code> for caching, as the short config does."
+        ],
+        [
+          "Why do config, data and occ return 404 and not 403?",
+          "That is how the original rules work (<code>R=404</code>): a 404 does not even confirm that the folder exists. Either code protects the files; what matters is that the rule is there."
+        ],
+        [
+          "Can I convert the .htaccess of my own server?",
+          "Yes: press the button above or paste the file into the converter. If <code>occ</code> has added the front controller block, it is translated too, and every line that could not be translated is listed with its number."
+        ]
+      ]
+    },
+    "ru": {
+      "title": "Nextcloud .htaccess в nginx: точные правила и официальный конфиг | htconv",
+      "desc": "Файл .htaccess Nextcloud в nginx: точный перевод с заметками, короткий конфиг по официальной инструкции Nextcloud, .well-known, заголовки, адреса без index.php.",
+      "h1": "Nextcloud: .htaccess в nginx",
+      "lead": "<code>.htaccess</code> из корня сервера Nextcloud в переводе на nginx: точный результат конвертера и короткий конфиг по образцу из руководства администратора Nextcloud — для nginx сам Nextcloud советует именно его.",
+      "points": [
+        "Большая часть файла — не перезапись адресов: защитные заголовки, сроки кэширования, типы MIME, настройки PHP и обходные пути для Apache с FastCGI. Перезаписи — с десяток правил для <code>.well-known</code>, <code>/remote</code>, <code>ocm-provider</code> и закрытых папок.",
+        "Заголовки (<code>Referrer-Policy</code>, <code>X-Content-Type-Options</code>, <code>X-Frame-Options</code>, <code>X-Permitted-Cross-Domain-Policies</code>, <code>X-Robots-Tag</code>) ставятся через <code>Header always set</code> после <code>onsuccess unset</code>, чтобы не дублироваться. В точном варианте то же делают <code>fastcgi_hide_header</code> и <code>add_header … always</code>; исключение <code>same-origin</code> для <code>/login</code> есть только в нём.",
+        "<code>/.well-known/carddav</code> и <code>caldav</code> получают 301 на <code>/remote.php/dav/</code> — так приложения календаря и контактов находят сервер; остальные адреса <code>.well-known</code> уходят в <code>index.php</code>, кроме <code>acme-challenge</code> и <code>pki-validation</code>, чтобы проверка сертификатов не ломалась. Клиент Windows <code>DavClnt</code>, запросивший <code>/</code>, получает 302 на <code>/remote.php/webdav/</code>.",
+        "На <code>build</code>, <code>tests</code>, <code>config</code>, <code>lib</code>, <code>3rdparty</code>, <code>templates</code>, файлы с точкой, <code>occ</code>, <code>console</code> и ещё несколько имён — 404. Папки с данными в этом файле нет: на Apache Nextcloud закрывает её собственным <code>.htaccess</code>, поэтому на nginx добавьте <code>data</code> в правило с 404, как в коротком конфиге, или вынесите её из корня сайта.",
+        "<code>SetEnv modHeadersAvailable true</code> сообщает Nextcloud, что заголовки отправляет веб-сервер. <code>SetEnv</code> конвертер не переводит; в nginx то же самое — <code>fastcgi_param modHeadersAvailable true</code>. Строки с <code>Authorization</code>, <code>proxy-sendcl</code> и <code>ap_trust_cgilike_cl</code> решают проблемы Apache, и в официальном конфиге nginx аналогов у них нет.",
+        "Адреса без <code>index.php</code>: на Apache в <code>config.php</code> задают <code>htaccess.RewriteBase</code>, и <code>occ maintenance:update:htaccess</code> дописывает в этот файл правила единой точки входа. На nginx они не нужны: хватает <code>fastcgi_param front_controller_active true</code> и запасного варианта <code>/index.php$request_uri</code>.",
+        "<code>.mjs</code> нужно отдавать с типом <code>text/javascript</code>, иначе интерфейс не загрузится; конвертер добавляет блок <code>types</code> после <code>include mime.types</code>. Строки <code>php_value</code> (<code>output_buffering 0</code>, <code>default_charset</code>) работают только с mod_php — под nginx их место в настройках PHP-FPM."
+      ],
+      "short": "Сокращённый официальный конфиг: те же заголовки, тип для <code>.mjs</code>, <code>index</code> с запасным <code>/index.php$request_uri</code>, редирект для <code>DavClnt</code>, блок <code>.well-known</code>, правила с 404 (вместе с <code>data</code>), PHP-location со списком точек входа, <code>PATH_INFO</code> и двумя параметрами, а также <code>/remote</code>. Допишите <code>fastcgi_pass</code> своего PHP-FPM. Выпадают признак <code>immutable</code> для файлов, запрошенных с <code>?v=</code> (<code>expires</code> даёт всем полгода), и исключение для <code>/login</code>; размер загрузок, тайм-ауты и gzip — в полном конфиге из документации Nextcloud.",
+      "faq": [
+        [
+          "Есть ли у Nextcloud официальный конфиг для nginx?",
+          "Да, в руководстве администратора (Installation → NGINX configuration) — для Nextcloud в корне сайта и в подкаталоге. Начинайте с него: его ведёт команда Nextcloud, и в нём есть размер загрузок, тайм-ауты и сжатие. Точный результат здесь полезен, чтобы увидеть, что делает ваш собственный <code>.htaccess</code>."
+        ],
+        [
+          "В «Обзоре» пишет, что /.well-known/caldav и carddav не разрешаются. Как исправить?",
+          "Нет редиректов на <code>/remote.php/dav/</code>, или адрес раньше перехватывает другой location. Оставьте блок <code>location ^~ /.well-known</code> из короткого конфига: <code>^~</code> не даёт location с регулярными выражениями — например, запрету файлов с точкой — забрать эти адреса. За прокси редирект ещё должен сохранять правильные хост и схему."
+        ],
+        [
+          "Как убрать index.php из адресов Nextcloud на nginx?",
+          "Передайте в PHP <code>fastcgi_param front_controller_active true</code> и оставьте <code>/index.php$request_uri</code> последним вариантом в <code>try_files</code> и <code>index</code>. <code>htaccess.RewriteBase</code> и <code>occ maintenance:update:htaccess</code> меняют только <code>.htaccess</code> и на nginx ни на что не влияют."
+        ],
+        [
+          "Почему «Обзор» ругается на защитные заголовки?",
+          "Обычно заголовка нет или он приходит дважды. В nginx <code>add_header</code> внутри location отменяет для этого location все <code>add_header</code> блока server — либо повторите заголовки там, либо задавайте кэширование через <code>expires</code>, как в коротком конфиге."
+        ],
+        [
+          "Почему config, data и occ отвечают 404, а не 403?",
+          "Так устроены исходные правила (<code>R=404</code>): ответ 404 даже не подтверждает, что папка существует. Файлы защищает любой из кодов — важно, чтобы правило было."
+        ],
+        [
+          "Можно ли перевести .htaccess моего сервера?",
+          "Да: нажмите кнопку выше или вставьте файл в конвертер. Если <code>occ</code> уже дописал блок единой точки входа, он тоже будет переведён, а каждая строка, которую перевести не удалось, будет показана с номером."
+        ]
+      ]
+    }
+  }
+}

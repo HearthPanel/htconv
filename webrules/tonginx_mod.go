@@ -1,0 +1,910 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package webrules
+
+import (
+	"fmt"
+	"maps"
+	"regexp"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+)
+
+// Translation of Apache module directives that have an nginx counterpart: mod_expires → expires, AddDefaultCharset →
+// charset, FileETag None → etag off, Options +Indexes → autoindex, <Limit> / <LimitExcept> → a $request_method check.
+
+// limits writes <Limit> / <LimitExcept> denying everyone: it is Apache authz, so it is output with the access denials.
+func (g *gen) limits() {
+	for _, d := range g.dirs {
+		for _, l := range d.Limits {
+			var conds []ncond
+			if d.Path != "/" {
+				conds = append(conds, reCond("$uri", regionPattern(d.Path), false, false))
+			}
+			conds = append(conds, reCond("$request_method", "^(?:"+strings.Join(l.Methods, "|")+")$", l.Except, false))
+			g.from(d.File, l.Line)
+			g.gate("lm", conds, "return 403;")
+		}
+	}
+}
+
+// extras writes server-level directives after the headers.
+func (g *gen) extras() {
+	g.expires()
+	for _, d := range g.dirs {
+		root := d.Path == "/"
+		if !root {
+			if d.Charset != "" {
+				g.note(d.File, d.CharsetAt, "AddDefaultCharset в подкаталоге %s: у nginx charset — на location; перенесите вручную", d.Path)
+			}
+			for _, m := range d.Charsets {
+				g.note(d.File, m.Line, "AddCharset в подкаталоге %s: у nginx charset — на location; перенесите вручную", d.Path)
+			}
+			for _, m := range d.Types {
+				g.note(d.File, m.Line, "AddType в подкаталоге %s: у nginx types — на location; перенесите вручную", d.Path)
+			}
+			for _, m := range d.Encodings {
+				g.note(d.File, m.Line, "AddEncoding в подкаталоге %s: перенесите вручную (add_header Content-Encoding в location)", d.Path)
+			}
+			for _, m := range d.Deflate {
+				dir := "AddOutputFilterByType"
+				if slices.Contains(m.Exts, "*") {
+					dir = "SetOutputFilter"
+				}
+				g.note(d.File, m.Line, "%s DEFLATE в подкаталоге %s: у nginx gzip — на location; перенесите вручную", dir, d.Path)
+			}
+		} else {
+			g.mimeTypes(d)
+			g.charset(d)
+			g.deflate(d)
+			g.encodings(d)
+		}
+		if d.ETagOff > 0 {
+			if root {
+				g.from(d.File, d.ETagOff)
+				g.line("etag off;")
+			} else {
+				g.note(d.File, d.ETagOff, "FileETag None в подкаталоге %s: у nginx etag — на location; перенесите вручную", d.Path)
+			}
+		}
+		if d.Indexes > 0 {
+			if root {
+				g.from(d.File, d.Indexes)
+				g.line("autoindex on;")
+			} else {
+				g.note(d.File, d.Indexes, "Options +Indexes в подкаталоге %s: список файлов у nginx включается в location; перенесите вручную", d.Path)
+			}
+		}
+	}
+}
+
+// expiresActive reports whether ExpiresActive On applies to the directory (inherited from the nearest; Off by default).
+func (g *gen) expiresActive(d *Dir) bool {
+	for x := d; x != nil; x = g.parent(x, func(*Dir) bool { return true }) {
+		if x.ExpiresOn != 0 {
+			return x.ExpiresOn > 0
+		}
+	}
+	return false
+}
+
+// expCfg is the effective mod_expires setup of a directory: Apache merges .htaccess from the root down, taking the
+// nearest ExpiresActive and ExpiresDefault, while ExpiresByType entries add up (a subdirectory's override the parent's).
+type expCfg struct {
+	active bool
+	def    *dirExp
+	types  []dirExp
+}
+
+// dirExp is an expiry directive and the directory whose .htaccess contains it.
+type dirExp struct {
+	d *Dir
+	Expire
+}
+
+func (g *gen) expCfg(d *Dir) expCfg {
+	var chain []*Dir
+	for x := d; x != nil; x = g.parent(x, func(*Dir) bool { return true }) {
+		chain = append([]*Dir{x}, chain...)
+	}
+	var c expCfg
+	for _, x := range chain {
+		if x.ExpiresOn != 0 {
+			c.active = x.ExpiresOn > 0
+		}
+		for i := range x.Expires {
+			e := dirExp{x, x.Expires[i]}
+			if e.Type == "" {
+				c.def = &e
+				continue
+			}
+			kept := c.types[:0:0]
+			for _, t := range c.types {
+				if t.Type != e.Type {
+					kept = append(kept, t)
+				}
+			}
+			c.types = append(kept, e)
+		}
+	}
+	return c
+}
+
+// filesExp returns <Files> sections with ExpiresDefault from directory d and its parents (they apply to subdirectories).
+func (g *gen) filesExp(d *Dir) []struct {
+	d *Dir
+	f FilesOff
+} {
+	var out []struct {
+		d *Dir
+		f FilesOff
+	}
+	for _, x := range g.dirs {
+		if strings.HasPrefix(d.Path, x.Path) {
+			for _, f := range x.ExpiresOff {
+				if f.Default {
+					out = append(out, struct {
+						d *Dir
+						f FilesOff
+					}{x, f})
+				}
+			}
+		}
+	}
+	return out
+}
+
+func expVal(sec int64, mod bool) string {
+	v := fmt.Sprintf("%ds", sec)
+	if mod {
+		v = "modified " + v
+	}
+	return v
+}
+
+// expires writes mod_expires via the $hp_exp variable and "expires $hp_exp". For each directory with its own directives
+// its full effective setup is written (default lifetime, ExpiresDefault of <Files> sections, then types, since a type
+// beats the default lifetime); directories go from general to specific, so a subdirectory overrides its parent.
+// ExpiresActive Off of <Files> sections comes last: Apache merges <Files> after all directories. nginx infers the file
+// type from the extension.
+func (g *gen) expires() {
+	var rel []*Dir
+	for _, d := range g.dirs {
+		if d.ExpiresOn != 0 || len(d.Expires) > 0 || len(d.ExpiresOff) > 0 {
+			rel = append(rel, d)
+		}
+	}
+	if len(rel) == 0 {
+		if len(g.ccExp) > 0 {
+			g.line("set $hp_exp off;")
+			g.ccGates()
+			g.line("expires $hp_exp;")
+		}
+		return
+	}
+	// A lifetime not enabled by ExpiresActive On anywhere (neither in the directory nor in subdirectories) has no effect.
+	activeUnder := func(x *Dir) bool {
+		for _, d := range rel {
+			if strings.HasPrefix(d.Path, x.Path) && g.expCfg(d).active {
+				return true
+			}
+		}
+		return false
+	}
+	noted := map[string]bool{}
+	once := func(d *Dir, line int, format string, a ...any) {
+		k := fmt.Sprintf("%s:%d", d.File, line)
+		if !noted[k] {
+			noted[k] = true
+			g.note(d.File, line, format, a...)
+		}
+	}
+	for _, d := range rel {
+		if !activeUnder(d) {
+			for _, e := range d.Expires {
+				once(d, e.Line, "срок кэша без ExpiresActive On не действует — не переведён")
+			}
+			for _, f := range d.ExpiresOff {
+				if f.Default {
+					once(d, f.Line, "срок кэша без ExpiresActive On не действует — не переведён")
+				}
+			}
+		}
+	}
+	sub := &gen{o: g.o, dirs: g.dirs, m: g.m}
+	// Lifetime for redirects ($hp_exr): Apache mod_expires sets it on 3xx responses too (the error page filter only
+	// skips 4xx/5xx), and such a response has type text/html. nginx "expires" applies to 301–308 as well, but
+	// "return" and "rewrite … redirect" stop the set below, so the value is computed before the rewrite rules.
+	rd := &gen{o: g.o, dirs: g.dirs}
+	rdUsed := false
+	for _, d := range rel {
+		var region []ncond
+		if d.Path != "/" {
+			region = append(region, reCond("$uri", regionPattern(d.Path), false, false))
+		}
+		c := g.expCfg(d)
+		if !c.active {
+			if d.Path != "/" && activeUnder(g.root(d)) {
+				sub.from(d.File, d.ExpiresAt)
+				sub.gate("ex", region, "set $hp_exp off;")
+				rd.gate("exr", region, "set $hp_exr off;")
+			}
+			continue
+		}
+		at := d.ExpiresAt
+		if at == 0 && len(d.Expires) > 0 {
+			at = d.Expires[0].Line
+		}
+		if at == 0 && len(d.ExpiresOff) > 0 {
+			at = d.ExpiresOff[0].Line
+		}
+		sub.from(d.File, at)
+		if c.def != nil {
+			dd := c.def.d
+			once(dd, c.def.Line, "ExpiresDefault: nginx ставит срок и ответам PHP, даже если приложение задало свой Expires — проверьте страницы")
+			v := q(expVal(c.def.Seconds, c.def.Modified))
+			sub.gate("ex", region, "set $hp_exp "+v+";")
+			rd.gate("exr", region, "set $hp_exr "+v+";")
+			rdUsed = true
+		} else if d.Path != "/" {
+			sub.gate("ex", region, "set $hp_exp off;")
+			rd.gate("exr", region, "set $hp_exr off;")
+		}
+		for _, x := range g.filesExp(d) {
+			sub.from(x.d.File, x.f.Line)
+			conds := region
+			if x.d == d {
+				conds = nil // the section pattern is already limited to the directory
+			}
+			conds = append(append([]ncond(nil), conds...), reCond("$uri", filesPattern(x.d.Path, x.f.Files, x.f.Regex), false, false))
+			v := q(expVal(x.f.Seconds, x.f.Modified))
+			sub.gate("ex", conds, "set $hp_exp "+v+";")
+			rd.gate("exr", conds, "set $hp_exr "+v+";")
+			rdUsed = true
+		}
+		for _, e := range c.types {
+			dd := e.d
+			ext, ok := g.typeExt(e.Type)
+			if !ok {
+				once(dd, e.Line, "ExpiresByType %s: расширения файлов этого типа неизвестны — не переведено", e.Type)
+				continue
+			}
+			v := q(expVal(e.Seconds, e.Modified))
+			if e.Type == "text/html" {
+				// In Apache a PHP page is a text/html response: otherwise nginx would give it ExpiresDefault (h5bp: a year).
+				ext += "|php"
+				once(dd, e.Line, "ExpiresByType text/html: у nginx срок ставится файлам .html/.htm и .php по прямому адресу, страницам за фронт-контроллером (rewrite на index.php) — нет")
+				rd.gate("exr", region, "set $hp_exr "+v+";")
+				rdUsed = true
+			}
+			sub.from(dd.File, e.Line)
+			sub.gate("ex", append(append([]ncond(nil), region...), reCond("$uri", `\.(?:`+ext+`)$`, false, true)), "set $hp_exp "+v+";")
+		}
+	}
+	// Apache merges <Files> after all directories: their ExpiresActive Off comes last, for subdirectories too.
+	for _, d := range g.dirs {
+		for _, f := range d.ExpiresOff {
+			if f.Default {
+				continue
+			}
+			sub.from(d.File, f.Line)
+			sub.gate("ex", []ncond{reCond("$uri", filesPattern(d.Path, f.Files, f.Regex), false, false)}, "set $hp_exp off;")
+			rd.gate("exr", []ncond{reCond("$uri", filesPattern(d.Path, f.Files, f.Regex), false, false)}, "set $hp_exr off;")
+		}
+	}
+	// nginx reads «modified» only as a separate word of the directive (expires modified $v), not from the variable's
+	// value: «modified 60s» in $hp_exp gave no header at all. One directive cannot mix both bases, so with lifetimes
+	// from both «modification» goes from the access time (a note). A redirect has no file: Apache sets no header for a
+	// «modification» lifetime there, while nginx would count from the access time — off.
+	body, exr := sub.b.String(), rd.b.String()
+	exr = regexp.MustCompile(`"modified [0-9]+s"`).ReplaceAllString(exr, "off")
+	directive := "expires $hp_exp;"
+	if strings.Contains(body, `"modified `) {
+		body = strings.ReplaceAll(body, `"modified `, `"`)
+		if regexp.MustCompile(`set \$hp_exp "[0-9]+s"`).MatchString(sub.b.String()) {
+			mixed := map[string]bool{}
+			for _, d := range rel {
+				for _, e := range d.Expires {
+					if k := fmt.Sprintf("%s:%d", d.File, e.Line); e.Modified && !mixed[k] {
+						mixed[k] = true
+						g.note(d.File, e.Line, "срок от изменения файла вместе со сроками от времени запроса: у nginx основа срока одна на весь server (expires modified) — этот срок переведён от времени запроса")
+					}
+				}
+			}
+			for _, d := range rel {
+				for _, f := range d.ExpiresOff {
+					if k := fmt.Sprintf("%s:%d", d.File, f.Line); f.Default && f.Modified && !mixed[k] {
+						mixed[k] = true
+						g.note(d.File, f.Line, "срок от изменения файла вместе со сроками от времени запроса: у nginx основа срока одна на весь server (expires modified) — этот срок переведён от времени запроса")
+					}
+				}
+			}
+		} else {
+			directive = "expires modified $hp_exp;"
+		}
+	}
+	if rdUsed {
+		g.exr = "# срок кэша для редиректов (у Apache — по типу text/html), до правил rewrite\n" +
+			"set $hp_exr off;\n" + exr + "set $hp_exp $hp_exr;\n"
+	}
+	g.m = sub.m
+	if sub.b.Len() == 0 && len(g.ccExp) == 0 {
+		return
+	}
+	g.line("set $hp_exp off;")
+	g.b.WriteString(body)
+	g.ccGates()
+	for _, d := range g.dirs {
+		for _, e := range d.IfExpOff {
+			conds, ok := g.ifConds(d, e.Line, e.If)
+			if !ok {
+				continue
+			}
+			if d.Path != "/" {
+				conds = append(conds, reCond("$uri", regionPattern(d.Path), false, false))
+			}
+			g.from(d.File, e.Line)
+			g.gate("ex", conds, "set $hp_exp off;")
+		}
+	}
+	g.line("%s", directive)
+}
+
+// ccGates writes the expiry changes from Header: Header set Cache-Control that replaces mod_expires' header (off), and
+// the pairs «Header set Cache-Control max-age=N» + «Header unset Expires» (ToApache's translation of a location's
+// expires: N seconds) and «Header unset Expires» + «Header unset Cache-Control» (expires off).
+func (g *gen) ccGates() {
+	for _, c := range g.ccOff {
+		// In Apache, Header set Cache-Control replaces mod_expires' Cache-Control; nginx needs no second header.
+		g.line("# Header set Cache-Control вместо срока кэша")
+		g.gate("ex", c, "set $hp_exp off;")
+	}
+	for _, e := range g.ccExp {
+		g.from(e.file, e.line)
+		g.gate("ex", e.c, "set $hp_exp "+e.v+";")
+	}
+}
+
+// root returns the root directory of the set (the topmost ancestor).
+func (g *gen) root(d *Dir) *Dir {
+	for p := g.parent(d, func(*Dir) bool { return true }); p != nil; p = g.parent(p, func(*Dir) bool { return true }) {
+		d = p
+	}
+	return d
+}
+
+// mimeTypes maps types to file extensions, as in the nginx and Apache mime.types (the types sites use most).
+var mimeTypes = map[string][]string{
+	"text/html":                     {"html", "htm"},
+	"text/css":                      {"css"},
+	"text/plain":                    {"txt"},
+	"text/markdown":                 {"md", "markdown"},
+	"text/calendar":                 {"ics", "ifb"},
+	"text/cache-manifest":           {"appcache", "manifest"},
+	"text/x-component":              {"htc"},
+	"image/apng":                    {"apng"},
+	"image/jxl":                     {"jxl"},
+	"text/xml":                      {"xml"},
+	"text/csv":                      {"csv"},
+	"text/javascript":               {"js", "mjs"},
+	"application/javascript":        {"js", "mjs"},
+	"application/x-javascript":      {"js"},
+	"application/json":              {"json"},
+	"application/ld+json":           {"jsonld"},
+	"application/manifest+json":     {"webmanifest"},
+	"application/xml":               {"xml"},
+	"application/rss+xml":           {"rss"},
+	"application/atom+xml":          {"atom"},
+	"application/pdf":               {"pdf"},
+	"application/zip":               {"zip"},
+	"application/x-shockwave-flash": {"swf"},
+	"application/wasm":              {"wasm"},
+	"application/vnd.ms-fontobject": {"eot"},
+	"application/font-woff":         {"woff"},
+	"application/x-font-woff":       {"woff"},
+	"application/font-woff2":        {"woff2"},
+	"application/x-font-ttf":        {"ttf"},
+	"application/x-font-otf":        {"otf"},
+	"font/woff":                     {"woff"},
+	"font/woff2":                    {"woff2"},
+	"font/ttf":                      {"ttf"},
+	"font/otf":                      {"otf"},
+	"font/opentype":                 {"otf"},
+	"font/collection":               {"ttc"},
+	"image/jpeg":                    {"jpg", "jpeg", "jpe"},
+	"image/jpg":                     {"jpg", "jpeg"},
+	"image/pjpeg":                   {"jpg", "jpeg"},
+	"image/png":                     {"png"},
+	"image/gif":                     {"gif"},
+	"image/webp":                    {"webp"},
+	"image/avif":                    {"avif"},
+	"image/svg+xml":                 {"svg", "svgz"},
+	"image/x-icon":                  {"ico"},
+	"image/vnd.microsoft.icon":      {"ico"},
+	"image/bmp":                     {"bmp"},
+	"image/tiff":                    {"tif", "tiff"},
+	"audio/mpeg":                    {"mp3"},
+	"audio/ogg":                     {"ogg", "oga"},
+	"audio/wav":                     {"wav"},
+	"audio/webm":                    {"weba"},
+	"audio/mp4":                     {"m4a"},
+	"video/mp4":                     {"mp4", "m4v"},
+	"video/webm":                    {"webm"},
+	"video/ogg":                     {"ogv"},
+	"video/mpeg":                    {"mpeg", "mpg"},
+	"video/quicktime":               {"mov"},
+	"video/x-flv":                   {"flv"},
+}
+
+// mimeExt returns extensions for ExpiresByType: an exact type or a group like "image/" (Apache 2.4 has no wildcards,
+// but people write them anyway; then it is an unknown type).
+// typeExt is mimeExt with the root's AddType applied: extensions AddType gave to another type are out, its own are in.
+func (g *gen) typeExt(t string) (string, bool) {
+	var own, other []string
+	for _, m := range g.rootTypes() {
+		if m.Value == t {
+			own = append(own, m.Exts...)
+		} else {
+			other = append(other, m.Exts...)
+		}
+	}
+	var out []string
+	for _, e := range own {
+		if !slices.Contains(out, regexp.QuoteMeta(e)) {
+			out = append(out, regexp.QuoteMeta(e))
+		}
+	}
+	for _, e := range mimeTypes[t] {
+		if !slices.Contains(other, e) && !slices.Contains(own, e) {
+			out = append(out, regexp.QuoteMeta(e))
+		}
+	}
+	return strings.Join(out, "|"), len(out) > 0
+}
+
+// rootTypes returns AddType of the site root.
+func (g *gen) rootTypes() []ExtMap {
+	for _, d := range g.dirs {
+		if d.Path == "/" {
+			return d.Types
+		}
+	}
+	return nil
+}
+
+// extType returns the nginx type of a file with extension ext after translating AddType ("" if unknown).
+func (g *gen) extType(ext string) string {
+	t := nginxMime[ext]
+	for _, m := range g.rootTypes() {
+		if slices.Contains(m.Exts, ext) {
+			t = m.Value
+		}
+	}
+	return t
+}
+
+// mimeTypes turns the root's AddType into a server-level types {}. A types block in server replaces the whole http table,
+// so it is preceded by include mime.types (the nginx table) and only the differences go into the block; nginx -t warns
+// about a repeated extension (duplicate extension), and the last one wins.
+func (g *gen) mimeTypes(d *Dir) {
+	type tl struct {
+		t    string
+		exts []string
+	}
+	var out []tl
+	last := map[string]string{}
+	for _, m := range d.Types {
+		for _, e := range m.Exts {
+			last[e] = m.Value
+		}
+	}
+	seen := map[string]bool{}
+	for _, m := range d.Types {
+		var exts, same []string
+		for _, e := range m.Exts {
+			if last[e] == m.Value && !seen[e] && nginxMime[e] == m.Value {
+				seen[e] = true
+				same = append(same, "."+e)
+				continue
+			}
+			if last[e] != m.Value || seen[e] || !extRe.MatchString(e) {
+				continue
+			}
+			seen[e] = true
+			exts = append(exts, e)
+		}
+		// the same AddType next to ExpiresByType of that type keeps Apache's lifetime independent of the distro's
+		// mime.types (ToApache writes it so): no note
+		if len(same) > 0 && !slices.ContainsFunc(d.Expires, func(e Expire) bool { return e.Type == m.Value }) {
+			g.note(d.File, m.Line, "AddType %s %s: уже есть в mime.types nginx — строка не нужна", m.Value, strings.Join(same, " "))
+		}
+		if len(exts) > 0 {
+			if i := slices.IndexFunc(out, func(x tl) bool { return x.t == m.Value }); i >= 0 {
+				out[i].exts = append(out[i].exts, exts...)
+			} else {
+				out = append(out, tl{m.Value, exts})
+			}
+		}
+	}
+	if len(out) == 0 {
+		return
+	}
+	g.from(d.File, d.Types[0].Line)
+	g.line("include mime.types;")
+	var b strings.Builder
+	for _, x := range out {
+		fmt.Fprintf(&b, " %s %s;", x.t, strings.Join(x.exts, " "))
+	}
+	g.line("types {%s }", b.String())
+	g.note(d.File, d.Types[0].Line, "AddType → types {} уровня server: блок заменяет таблицу типов nginx, поэтому перед ним include mime.types (путь от каталога nginx.conf); о расширениях с другим типом nginx -t пишет «duplicate extension» — действует тип из .htaccess")
+}
+
+// ctypeCond translates a %{CONTENT_TYPE} condition (Header … expr=, <If>): nginx doesn't know the response type before
+// sending, so the condition uses the URL extension: extensions whose type (nginx table and AddType, with charset) matches
+// the expression; if text/html matches, also .php and URLs without an extension (pages).
+func (g *gen) ctypeCond(d *Dir, line int, c IfCond) ncond {
+	re, err := regexp.Compile(map[bool]string{true: "(?i)", false: ""}[c.NC] + c.Re)
+	exts := map[string]bool{}
+	for e := range nginxMime {
+		exts[e] = true
+	}
+	for _, m := range g.rootTypes() {
+		for _, e := range m.Exts {
+			exts[e] = extRe.MatchString(e)
+		}
+	}
+	cs, csTypes := g.charsetInfo()
+	full := func(t string) string {
+		if cs != "" && (t == "text/html" || slices.Contains(csTypes, t)) {
+			return t + "; charset=" + cs
+		}
+		return t
+	}
+	var hit []string
+	page := false
+	if err == nil {
+		for _, e := range slices.Sorted(maps.Keys(exts)) {
+			if t := g.extType(e); exts[e] && t != "" && re.MatchString(full(t)) {
+				hit = append(hit, regexp.QuoteMeta(e))
+			}
+		}
+		page = re.MatchString(full("text/html"))
+	}
+	if page {
+		hit = append(hit, "php")
+	}
+	pat := `\.(?:` + strings.Join(hit, "|") + `)$`
+	switch {
+	case len(hit) == 0:
+		pat = `^\b$` // no type matches
+	case page:
+		pat = `(?:\.(?:` + strings.Join(hit, "|") + `)|/[^./]*)$`
+	}
+	if g.ctPat == nil {
+		g.ctPat = map[string]bool{}
+	}
+	g.ctPat[q(pat)] = page
+	g.note(d.File, line, "условие %%{CONTENT_TYPE}: тип ответа nginx заранее не знает — проверяется расширение файла в адресе по таблице типов; страницы .php и адреса без расширения считаются text/html")
+	return reCond("$uri", pat, c.Neg, true)
+}
+
+// charsetInfo returns the root's charset and the types it is added to (without text/html), as in charset.
+func (g *gen) charsetInfo() (string, []string) {
+	for _, d := range g.dirs {
+		if d.Path != "/" {
+			continue
+		}
+		cs := d.Charset
+		var types []string
+		if cs != "" {
+			types = append(types, "text/plain")
+		}
+		for _, m := range d.Charsets {
+			if cs == "" {
+				cs = m.Value
+			}
+			if !strings.EqualFold(m.Value, cs) {
+				continue
+			}
+			for _, e := range m.Exts {
+				if t := g.extType(e); t != "" && t != "text/html" && !slices.Contains(types, t) {
+					types = append(types, t)
+				}
+			}
+		}
+		return cs, types
+	}
+	return "", nil
+}
+
+var extRe = regexp.MustCompile(`^[a-z0-9_+-]+$`)
+
+// charset turns the root's AddDefaultCharset and AddCharset into charset and charset_types. In Apache AddDefaultCharset
+// is only for text/plain and text/html, AddCharset goes by file extension; nginx adds the charset by response type.
+func (g *gen) charset(d *Dir) {
+	cs, at := d.Charset, d.CharsetAt
+	var types []string
+	if cs != "" {
+		types = append(types, "text/plain")
+	}
+	html := cs != ""
+	for _, m := range d.Charsets {
+		if cs == "" {
+			cs, at = m.Value, m.Line
+		}
+		if !strings.EqualFold(m.Value, cs) {
+			g.note(d.File, m.Line, "AddCharset %s: у nginx одна кодировка на server (%s) — не переведено", m.Value, cs)
+			continue
+		}
+		for _, e := range m.Exts {
+			t := g.extType(e)
+			if t == "" {
+				g.note(d.File, m.Line, "AddCharset %s .%s: тип файлов .%s nginx неизвестен — добавьте его в types", m.Value, e, e)
+				continue
+			}
+			if t == "text/html" {
+				html = true
+			} else if !slices.Contains(types, t) {
+				types = append(types, t)
+			}
+		}
+	}
+	if cs == "" {
+		return
+	}
+	g.from(d.File, at)
+	g.line("charset %s;", cs)
+	if len(types) > 0 {
+		g.line("charset_types %s;", strings.Join(types, " "))
+	} else {
+		g.line("charset_types text/html;")
+	}
+	g.note(d.File, at, "charset %s — директива уровня server: если в server сайта уже есть charset (FASTPANEL ставит charset utf-8), nginx не примет второй — оставьте один", cs)
+	if !html {
+		g.note(d.File, at, "charset %s: nginx добавляет кодировку и к text/html (у Apache — только к перечисленным расширениям)", cs)
+	}
+}
+
+// deflate turns the root's AddOutputFilterByType DEFLATE (SetOutputFilter DEFLATE: every type) into server-level gzip; Vary: Accept-Encoding becomes gzip_vary.
+func (g *gen) deflate(d *Dir) {
+	if len(d.Deflate) == 0 {
+		return
+	}
+	var types []string
+	html := false
+	for _, m := range d.Deflate {
+		for _, t := range m.Exts {
+			if t == "*" {
+				// SetOutputFilter DEFLATE: every type
+				html, types = true, []string{"*"}
+			} else if slices.Contains(types, "*") {
+				continue
+			} else if t == "text/html" {
+				html = true
+			} else if !slices.Contains(types, t) && !strings.ContainsAny(t, "\"{};$ ") {
+				types = append(types, t)
+			}
+		}
+	}
+	g.from(d.File, d.Deflate[0].Line)
+	g.line("gzip on;")
+	g.line("gzip_vary on;")
+	if len(types) > 0 {
+		g.line("gzip_types %s;", strings.Join(types, " "))
+	}
+	if d.DeflateLvl > 0 {
+		g.line("gzip_comp_level %d;", d.DeflateLvl)
+	}
+	// mod_deflate doesn't compress a response shorter than 69 bytes and doesn't set Vary on it (checked on Apache 2.4)
+	g.line("gzip_min_length 69;")
+	g.note(d.File, d.Deflate[0].Line, "DEFLATE → gzip уровня server: если в server сайта уже есть gzip_types или gzip_vary, nginx не примет второй — оставьте один")
+	if !html {
+		g.note(d.File, d.Deflate[0].Line, "AddOutputFilterByType DEFLATE: nginx сжимает text/html всегда, когда gzip включён")
+	}
+}
+
+// encodings translates the root's AddEncoding: Content-Encoding by extension (as in mod_mime, any extension of the file
+// name); nginx doesn't compress already encoded content again.
+func (g *gen) encodings(d *Dir) {
+	for _, m := range d.Encodings {
+		var exts []string
+		for _, e := range m.Exts {
+			if extRe.MatchString(e) {
+				exts = append(exts, regexp.QuoteMeta(e))
+			}
+		}
+		if len(exts) == 0 || !extRe.MatchString(m.Value) {
+			g.note(d.File, m.Line, "AddEncoding %s не переводится", m.Value)
+			continue
+		}
+		// a map, not set/if: it is read when the header goes out, so it follows $uri after a server-level «rewrite …
+		// last» (h5bp's precompressed file.js → file.js.gz), which skips the rest of the server's set directives
+		v := g.nextVar("ce")
+		g.mapBlocks = append(g.mapBlocks, fmt.Sprintf("# %s:%d: AddEncoding %s\nmap $uri $%s {\n    %s %s;\n    default \"\";\n}\n",
+			d.File, m.Line, m.Value, v, q(`~*/[^/]*\.(?:`+strings.Join(exts, "|")+`)(?:\.[^/]*)?$`), q(m.Value)))
+		g.from(d.File, m.Line)
+		g.line("add_header Content-Encoding $%s;", v)
+	}
+}
+
+func mimeExt(t string) (string, bool) {
+	ext, ok := mimeTypes[t]
+	if !ok {
+		return "", false
+	}
+	out := make([]string, 0, len(ext))
+	for _, e := range ext {
+		out = append(out, regexp.QuoteMeta(e))
+	}
+	return strings.Join(out, "|"), true
+}
+
+var headerFmt = regexp.MustCompile(`%(?:%|\{([^}]*)\}([ie])|[a-zA-Z])`)
+
+// headerValue converts a Header value to an nginx string: %{Name}i → ${http_name}, %% → %; other formats (%t, %D,
+// %{VAR}e) give false and a reason.
+func headerValue(v string) (string, bool, string) {
+	bad := ""
+	out := headerFmt.ReplaceAllStringFunc(v, func(m string) string {
+		if m == "%%" {
+			return "%"
+		}
+		s := headerFmt.FindStringSubmatch(m)
+		if s[2] == "i" && s[1] != "" {
+			return "${http_" + strings.ToLower(strings.ReplaceAll(s[1], "-", "_")) + "}"
+		}
+		if s[2] == "e" && strings.EqualFold(s[1], "HTTPS") {
+			return "${https}"
+		}
+		bad = m
+		return m
+	})
+	if bad != "" {
+		return "", false, fmt.Sprintf("формат %s в значении не переводится", bad)
+	}
+	return out, true, ""
+}
+
+// bodyLimits — LimitRequestBody: nginx has client_max_body_size only for server and location (not inside if, and
+// a second one at server level next to the site's own is a configuration error), hence a Content-Length check. The
+// nearest directory and the last <If> win, as Apache merges them; 0 lifts the limit.
+func (g *gen) bodyLimits() {
+	type lim struct {
+		d     *Dir
+		l     BodyLimit
+		conds []ncond
+	}
+	var ls []lim
+	for _, d := range g.dirs {
+		for _, l := range d.BodyLimits {
+			conds, ok := g.ifConds(d, l.Line, l.If)
+			if !ok {
+				continue
+			}
+			if d.Path != "/" {
+				conds = append([]ncond{reCond("$uri", regionPattern(d.Path), false, false)}, conds...)
+			}
+			ls = append(ls, lim{d, l, conds})
+		}
+	}
+	// without <If> first (directories from the root down), then <If> sections: Apache applies them after directories
+	sort.SliceStable(ls, func(i, j int) bool { return len(ls[i].l.If) == 0 && len(ls[j].l.If) > 0 })
+	var alts []string
+	for i, x := range ls {
+		if x.l.N > 0 {
+			alts = append(alts, fmt.Sprintf("%d:%s", i+1, gtRegex(x.l.N)))
+		}
+	}
+	if len(alts) == 0 {
+		return
+	}
+	g.line("set $hp_lb 0;")
+	for i, x := range ls {
+		g.from(x.d.File, x.l.Line)
+		id := i + 1
+		if x.l.N == 0 {
+			id = 0
+		}
+		if len(x.conds) == 0 {
+			g.line("set $hp_lb %d;", id)
+		} else {
+			g.gate("lb", x.conds, fmt.Sprintf("set $hp_lb %d;", id))
+		}
+	}
+	g.line(`set $hp_lbk "${hp_lb}:${content_length}";`)
+	g.line("if ($hp_lbk ~ %s) { return 413; }", q("^(?:"+strings.Join(alts, "|")+")$"))
+	g.note(ls[0].d.File, ls[0].l.Line, "LimitRequestBody → проверка заголовка Content-Length: тело без него (Transfer-Encoding: chunked) ограничивает только client_max_body_size сервера")
+}
+
+// gtRegex matches decimal numbers greater than n.
+func gtRegex(n int64) string {
+	s := strconv.FormatInt(n, 10)
+	alts := []string{fmt.Sprintf(`[1-9]\d{%d,}`, len(s))}
+	for i := 0; i < len(s); i++ {
+		if s[i] == '9' {
+			continue
+		}
+		lo := s[i] + 1
+		r := string(lo)
+		if lo < '9' {
+			r = "[" + string(lo) + "-9]"
+		}
+		alt := s[:i] + r
+		if rest := len(s) - i - 1; rest > 0 {
+			alt += fmt.Sprintf(`\d{%d}`, rest)
+		}
+		alts = append(alts, alt)
+	}
+	return "0*(?:" + strings.Join(alts, "|") + ")"
+}
+
+// indexLocs — Options ±Indexes inside <If> and in a subdirectory: autoindex is allowed only in server and location,
+// hence a regex location for directory URLs («/» at the end) where the conditions hold (lookaheads: all of them at
+// once). Such a location does not take PHP scripts or other files. The last <If> wins: listed first.
+func (g *gen) indexLocs() string {
+	type ent struct {
+		d  *Dir
+		o  IfOpt
+		re string
+	}
+	var es []ent
+	on := false
+	for _, d := range g.dirs {
+		if d.Indexes > 0 && d.Path != "/" {
+			g.notes = slices.DeleteFunc(g.notes, func(n Note) bool {
+				return n.File == d.File && n.Line == d.Indexes && strings.HasPrefix(n.Text, "Options +Indexes в подкаталоге")
+			})
+			es = append(es, ent{d, IfOpt{Line: d.Indexes, On: true}, ""})
+		}
+		for _, o := range d.IfIndexes {
+			es = append(es, ent{d, o, ""})
+		}
+		on = on || d.Indexes > 0
+	}
+	var b strings.Builder
+	for i := len(es) - 1; i >= 0; i-- {
+		e := es[i]
+		on = on || e.o.On
+		re := "^"
+		if e.d.Path != "/" {
+			re += "(?=" + strings.TrimPrefix(regionPattern(e.d.Path), "^") + ")"
+		}
+		ok := true
+		for _, c := range e.o.If {
+			if !strings.EqualFold(c.Var, "REQUEST_URI") {
+				g.note(e.d.File, e.o.Line, "Options внутри <If>: условие по %%{%s} не переводится — у nginx autoindex только в location по адресу", c.Var)
+				ok = false
+				break
+			}
+			x := c.Re
+			if c.NC {
+				x = "(?i:" + x + ")"
+			}
+			op := "(?="
+			if c.Neg {
+				op = "(?!"
+			}
+			re += op + ".*?(?:" + x + "))"
+		}
+		if !ok {
+			continue
+		}
+		es[i].re = re + ".*/$"
+	}
+	if !on {
+		return ""
+	}
+	for i := len(es) - 1; i >= 0; i-- {
+		if es[i].re == "" {
+			continue
+		}
+		v := "off"
+		if es[i].o.On {
+			v = "on"
+		}
+		fmt.Fprintf(&b, "# %s:%d: Options %sIndexes — список файлов каталога\nlocation ~ %s { autoindex %s; }\n", es[i].d.File, es[i].o.Line, map[bool]string{true: "+", false: "-"}[es[i].o.On], q(es[i].re), v)
+	}
+	return b.String()
+}

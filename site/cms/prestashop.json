@@ -1,0 +1,99 @@
+{
+  "id": "prestashop",
+  "name": "PrestaShop",
+  "order": 47,
+  "source": {
+    "label": "PrestaShop/PrestaShop: classes/Tools.php, Tools::generateHtaccess()",
+    "url": "https://github.com/PrestaShop/PrestaShop/blob/9.2.1/classes/Tools.php#L2584",
+    "version": "9.2.1",
+    "license": "OSL-3.0",
+    "generated": "one shop at example.com in the site root, one language, friendly URLs on, Apache optimization on (default)"
+  },
+  "short": "rewrite \"^/api(?:/(.*))?$\" /webservice/dispatcher.php?url=$1 last;\nrewrite \"^/upload/.+$\" /index.php last;\n\nrewrite \"^/((\\d)(?:-[\\w-]*)?)/.+(\\.(?:jpe?g|webp|png|avif))$\" /img/p/$2/$1$3 last;\nrewrite \"^/((\\d)(\\d)(?:-[\\w-]*)?)/.+(\\.(?:jpe?g|webp|png|avif))$\" /img/p/$2/$3/$1$4 last;\nrewrite \"^/((\\d)(\\d)(\\d)(?:-[\\w-]*)?)/.+(\\.(?:jpe?g|webp|png|avif))$\" /img/p/$2/$3/$4/$1$5 last;\nrewrite \"^/((\\d)(\\d)(\\d)(\\d)(?:-[\\w-]*)?)/.+(\\.(?:jpe?g|webp|png|avif))$\" /img/p/$2/$3/$4/$5/$1$6 last;\nrewrite \"^/((\\d)(\\d)(\\d)(\\d)(\\d)(?:-[\\w-]*)?)/.+(\\.(?:jpe?g|webp|png|avif))$\" /img/p/$2/$3/$4/$5/$6/$1$7 last;\nrewrite \"^/((\\d)(\\d)(\\d)(\\d)(\\d)(\\d)(?:-[\\w-]*)?)/.+(\\.(?:jpe?g|webp|png|avif))$\" /img/p/$2/$3/$4/$5/$6/$7/$1$8 last;\nrewrite \"^/((\\d)(\\d)(\\d)(\\d)(\\d)(\\d)(\\d)(?:-[\\w-]*)?)/.+(\\.(?:jpe?g|webp|png|avif))$\" /img/p/$2/$3/$4/$5/$6/$7/$8/$1$9 last;\nrewrite \"^/c/(\\d+)(_thumb)?(-[.*\\w-]*)/.+(\\.(?:jpe?g|webp|png|avif))$\" /img/c/$1$2$3$4 last;\nrewrite \"^/c/([a-zA-Z_-]+)(_thumb)?(-\\d+)?/.+(\\.(?:jpe?g|webp|png|avif))$\" /img/c/$1$2$3$4 last;\nrewrite \"^/images_ie/?([^/]+)\\.(jpe?g|png|gif)$\" /js/jquery/plugins/fancybox/images/$1.$2 last;\n\nerror_page 404 /index.php?controller=404;\n\nlocation / {\n    try_files $uri $uri/ /index.php$is_args$args;\n}\n\nlocation ~ /(?:composer\\.lock|\\.git[^/]*|\\.env[^/]*)$ {\n    deny all;\n}\n\nlocation ~* \\.(?:ttf|ttc|otf|eot|woff2?|svg)$ {\n    add_header Access-Control-Allow-Origin \"*\";\n    expires 1y;\n}\n\nlocation ~* \\.(?:jpe?g|png|gif|webp|avif)$ {\n    expires 30d;\n}\n\nlocation ~* \\.(?:css|m?js)$ {\n    expires 7d;\n}\n\nlocation ~* \\.ico$ {\n    expires 1y;\n}\n",
+  "text": {
+    "en": {
+      "title": "PrestaShop .htaccess to nginx: friendly URLs, images, short config | htconv",
+      "desc": "The .htaccess PrestaShop 9 writes, translated to nginx: the exact result with notes, a short config for friendly URLs, product images and the API, and what each keeps.",
+      "h1": "PrestaShop .htaccess to nginx",
+      "lead": "PrestaShop does not ship a ready <code>.htaccess</code>: it writes the file itself from the shop settings. Here is the file of a typical shop translated to nginx: the exact result from the converter and a short config that does the same job.",
+      "points": [
+        "The file depends on the shop: PrestaShop rewrites it when you change <strong>Friendly URL</strong>, <strong>Apache optimization</strong> or the multiviews and mod_security options (<em>Shop Parameters → Traffic &amp; SEO</em>), add a shop domain or turn on multistore. The one here is for one shop at <code>example.com</code> in the site root, with friendly URLs on and the default Apache optimization.",
+        "Your own file is <code>.htaccess</code> in the root directory of the shop. Paste it into the converter: it translates your domains, subdirectories and the lines that modules and you have added outside the <code>~~start~~</code> … <code>~~end~~</code> markers.",
+        "Languages do not change the file: language prefixes such as <code>/en/</code> are resolved by PHP. Every address that is not an existing file, directory or symbolic link goes to <code>index.php</code> with the original query string kept.",
+        "Product image addresses such as <code>/12-home_default/name.jpg</code> are rewritten to <code>img/p/1/2/12-home_default.jpg</code>, one rule per number of digits in the image ID (up to seven), plus two rules for category images under <code>/c/</code>. Each of these rules has <code>RewriteCond %{HTTP_HOST} ^example.com$</code>: the shop domain is written into the file even with multistore off, so after a domain change the images stop working until PrestaShop writes the file again. The short config drops the condition.",
+        "<code>api/</code> goes to <code>webservice/dispatcher.php?url=…</code> for the webservice, and the Authorization header is copied for it. nginx passes that header to PHP itself, so that rule needs no translation.",
+        "<code>SetEnv HTTP_MOD_REWRITE On</code> tells PrestaShop that URL rewriting works. On nginx the back office may warn that it is not available or keep the Friendly URL switch locked: add <code>fastcgi_param HTTP_MOD_REWRITE On;</code> to the location that passes <code>.php</code> to PHP-FPM.",
+        "The <strong>Apache optimization</strong> block sets cache lifetimes, removes <code>ETag</code> and compresses text and fonts. Expiry translates to <code>expires</code>, compression to server-level <code>gzip</code>; the font types without a known file extension are listed in the notes and are not converted."
+      ],
+      "short": "A config written by hand: the rewrites go at the <code>server</code> level before the locations, <code>try_files</code> replaces the dispatch to <code>index.php</code> (nginx appends the original query string itself, as <code>QSA</code> does), and the locations repeat the closed files, the font CORS header and the cache lifetimes. It has no host condition on image rules, gives a plain 404 for a missing image instead of the shop page, and leaves compression and <code>ETag</code> to the server settings. <code>.php</code> paths do not fall into these locations, so PHP responses are not changed.",
+      "faq": [
+        [
+          "Where is the .htaccess of my PrestaShop shop?",
+          "In the root directory of the shop, next to <code>index.php</code>. PrestaShop writes it at install time and every time you save the friendly URL or Apache settings. On nginx it is not read, but it is still the best source for the rules."
+        ],
+        [
+          "Friendly URLs give 404 on nginx. What is wrong?",
+          "Usually the <code>location /</code> of the site does not fall back to <code>index.php</code>, or the image rewrites are missing and product images break. Check that the rewrites stand before the locations and that the request reaches PHP."
+        ],
+        [
+          "Product images do not load after a domain change. Why?",
+          "On Apache the image rules carry <code>RewriteCond %{HTTP_HOST}</code> with the old domain until PrestaShop writes the file again: save <em>Traffic &amp; SEO</em> once. The short nginx config has no host condition, so it does not depend on the domain."
+        ],
+        [
+          "Where do I put these nginx rules?",
+          "Inside the <code>server { … }</code> block of the shop, next to the location that passes <code>.php</code> to PHP-FPM. Check with <code>nginx -t</code> and reload nginx. On a hosting panel, use its field for extra nginx directives."
+        ],
+        [
+          "The shop lives in a subdirectory. What changes?",
+          "PrestaShop writes the subdirectory into <code>RewriteBase</code> and every rule target. In nginx add the prefix to each pattern and target, such as <code>^/shop/api…</code> and <code>/shop/webservice/dispatcher.php</code>, and use <code>location /shop/</code>. Converting your own file does this for you."
+        ],
+        [
+          "I have multistore with several domains. Will this page do?",
+          "Not as it is: with multistore PrestaShop writes a block of rules for each domain and shop URL. Paste your own <code>.htaccess</code> into the converter: the host conditions are kept, so each domain gets its own rules."
+        ]
+      ]
+    },
+    "ru": {
+      "title": "PrestaShop .htaccess в nginx: ЧПУ, картинки и короткий конфиг | htconv",
+      "desc": ".htaccess, который пишет PrestaShop 9, в nginx: точный перевод с заметками, короткий конфиг для ЧПУ, картинок товаров и API и что сохраняет каждый вариант.",
+      "h1": "PrestaShop: .htaccess в nginx",
+      "lead": "Готового <code>.htaccess</code> в PrestaShop нет: файл магазин пишет сам по своим настройкам. Здесь файл типичного магазина в переводе на nginx: точный результат конвертера и короткий конфиг, который делает то же самое.",
+      "points": [
+        "Файл зависит от магазина: PrestaShop переписывает его, когда меняются <strong>ЧПУ</strong>, <strong>оптимизация Apache</strong>, параметры MultiViews и mod_security (<em>Параметры магазина → Трафик и SEO</em>), добавляется домен магазина или включается мультимагазин. Здесь — один магазин на <code>example.com</code> в корне сайта, ЧПУ включены, оптимизация Apache по умолчанию.",
+        "Свой файл — <code>.htaccess</code> в корневом каталоге магазина. Вставьте его в конвертер: он переведёт ваши домены, подкаталоги и строки, которые модули и вы добавили вне меток <code>~~start~~</code> … <code>~~end~~</code>.",
+        "Языки на файл не влияют: префиксы вроде <code>/en/</code> разбирает PHP. Любой адрес, для которого нет такого файла, каталога или символической ссылки, уходит в <code>index.php</code> с сохранением строки запроса.",
+        "Адреса картинок товаров вида <code>/12-home_default/name.jpg</code> перезаписываются в <code>img/p/1/2/12-home_default.jpg</code> — по правилу на каждое число цифр в номере картинки (до семи), и ещё два правила — для картинок категорий в <code>/c/</code>. У каждого из них есть <code>RewriteCond %{HTTP_HOST} ^example.com$</code>: домен магазина попадает в файл даже без мультимагазина, поэтому после смены домена картинки перестают открываться, пока PrestaShop не перепишет файл. В коротком конфиге этого условия нет.",
+        "<code>api/</code> уходит в <code>webservice/dispatcher.php?url=…</code> для веб-сервиса, и для него же копируется заголовок Authorization. nginx сам передаёт этот заголовок в PHP, так что это правило переводить не нужно.",
+        "<code>SetEnv HTTP_MOD_REWRITE On</code> сообщает PrestaShop, что перезапись адресов работает. На nginx админка может предупреждать, что её нет, или не давать включить ЧПУ: добавьте <code>fastcgi_param HTTP_MOD_REWRITE On;</code> в location, который передаёт <code>.php</code> в PHP-FPM.",
+        "Блок <strong>оптимизации Apache</strong> задаёт срок кэша, убирает <code>ETag</code> и сжимает текст и шрифты. Сроки переводятся в <code>expires</code>, сжатие — в <code>gzip</code> на уровне server; типы шрифтов без известного расширения файла перечислены в заметках и не переводятся."
+      ],
+      "short": "Конфиг, написанный вручную: перезаписи стоят на уровне <code>server</code> до location, <code>try_files</code> заменяет передачу в <code>index.php</code> (исходную строку запроса nginx добавляет сам, как <code>QSA</code>), а location повторяют закрытые файлы, заголовок CORS для шрифтов и сроки кэша. В нём нет условия на домен у правил картинок, на отсутствующую картинку он отдаёт обычный 404 вместо страницы магазина, а сжатие и <code>ETag</code> оставляет настройкам сервера. Пути <code>.php</code> под эти location не попадают, так что ответы PHP не меняются.",
+      "faq": [
+        [
+          "Где лежит .htaccess моего магазина PrestaShop?",
+          "В корневом каталоге магазина, рядом с <code>index.php</code>. PrestaShop пишет его при установке и каждый раз, когда сохраняются настройки ЧПУ или Apache. nginx его не читает, но это лучший источник правил."
+        ],
+        [
+          "На nginx ЧПУ отдают 404. В чём дело?",
+          "Обычно <code>location /</code> сайта не уходит в <code>index.php</code> или нет перезаписей картинок, и ломаются фото товаров. Проверьте, что перезаписи стоят до location и запрос доходит до PHP."
+        ],
+        [
+          "После смены домена не открываются картинки товаров. Почему?",
+          "На Apache у правил картинок остаётся <code>RewriteCond %{HTTP_HOST}</code> со старым доменом, пока PrestaShop не перепишет файл: сохраните один раз <em>Трафик и SEO</em>. В коротком конфиге для nginx условия на домен нет, и от домена он не зависит."
+        ],
+        [
+          "Куда вставлять эти правила nginx?",
+          "В блок <code>server { … }</code> магазина, рядом с location, который передаёт <code>.php</code> в PHP-FPM. Проверьте командой <code>nginx -t</code> и перезагрузите nginx. В панели хостинга — в её поле для дополнительных директив nginx."
+        ],
+        [
+          "Магазин стоит в подкаталоге. Что меняется?",
+          "PrestaShop пишет подкаталог в <code>RewriteBase</code> и в цель каждого правила. В nginx добавьте префикс в каждый шаблон и цель, например <code>^/shop/api…</code> и <code>/shop/webservice/dispatcher.php</code>, и используйте <code>location /shop/</code>. Если перевести свой файл, конвертер сделает это сам."
+        ],
+        [
+          "У меня мультимагазин с несколькими доменами. Подойдёт эта страница?",
+          "Как есть — нет: в мультимагазине PrestaShop пишет блок правил на каждый домен и адрес магазина. Вставьте свой <code>.htaccess</code> в конвертер: условия на домен сохранятся, и у каждого домена будут свои правила."
+        ]
+      ]
+    }
+  }
+}

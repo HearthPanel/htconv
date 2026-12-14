@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<!--@head-->
+<title data-i18n="meta.title.converter"></title>
+<link rel="stylesheet" href="/src/styles.css">
+</head>
+<body data-page="converter">
+<!--@header-->
+<main id="main" class="wide">
+  <h1 class="conv-title" data-i18n-html="conv.title"></h1>
+  <p class="lead" data-i18n-html="conv.lead"></p>
+
+  <div class="toolbar">
+    <fieldset class="seg" id="direction">
+      <legend class="visually-hidden" data-i18n="conv.direction"></legend>
+      <label><input type="radio" name="direction" value="apache2nginx" checked> <span data-i18n="conv.dir.apache2nginx"></span></label>
+      <label><input type="radio" name="direction" value="nginx2apache"> <span data-i18n="conv.dir.nginx2apache"></span></label>
+    </fieldset>
+    <button type="button" id="swap" class="icon-btn" data-i18n-attr="aria-label:conv.swap;title:conv.swap">
+      <svg aria-hidden="true" viewBox="0 0 24 24" width="20" height="20"><path d="M7 7h12l-3-3M17 17H5l3 3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    </button>
+    <label class="visually-hidden" for="examples" data-i18n="conv.examples"></label>
+    <select id="examples"><option value="" data-i18n="conv.examples.pick"></option></select>
+  </div>
+
+  <div class="options" role="group" data-i18n-attr="aria-label:conv.options">
+    <div class="opt opt-select opt-mode" data-for="apache2nginx"><span aria-hidden="true" data-i18n="conv.mode"></span>
+      <fieldset class="seg seg-sm" id="mode" aria-describedby="hint-mode">
+        <legend class="visually-hidden" data-i18n="conv.mode"></legend>
+        <label><input type="radio" name="mode" value="single" checked> <span data-i18n="conv.mode.single"></span></label>
+        <label><input type="radio" name="mode" value="multi"> <span data-i18n="conv.mode.multi"></span></label>
+      </fieldset></div>
+    <p class="hint" id="hint-mode" data-for="apache2nginx" data-i18n-html="conv.mode.hint"></p>
+    <div class="opt opt-select" data-for="apache2nginx"><label for="opt-nginx" data-i18n="conv.opt.nginx"></label>
+      <select id="opt-nginx" aria-describedby="hint-ngx">
+        <option value="merge" data-i18n="conv.opt.nginx.merge"></option>
+        <option value="headers-more" data-i18n="conv.opt.nginx.headersMore"></option>
+        <option value="plain" data-i18n="conv.opt.nginx.plain"></option>
+      </select></div>
+    <p class="hint" id="hint-ngx" data-for="apache2nginx" data-i18n-html="conv.opt.nginx.hint"></p>
+    <div class="opt opt-select opt-php" data-for="apache2nginx"><label for="opt-php" data-i18n="conv.opt.php"></label>
+      <input type="text" id="opt-php" spellcheck="false" autocomplete="off" autocapitalize="off" maxlength="260" aria-describedby="hint-php" data-i18n-attr="placeholder:conv.opt.php.placeholder">
+      <span class="opt-err" id="php-err" role="status" hidden data-i18n="conv.opt.php.invalid"></span></div>
+    <p class="hint" id="hint-php" data-for="apache2nginx" data-i18n-html="conv.opt.php.hint"></p>
+    <label class="opt" data-for="nginx2apache" hidden><input type="checkbox" id="opt-inherit" aria-describedby="hint-inh"> <span data-i18n-html="conv.opt.inherit"></span></label>
+    <p class="hint" id="hint-inh" data-for="nginx2apache" hidden data-i18n-html="conv.opt.inherit.hint"></p>
+  </div>
+
+  <div class="panes">
+    <section class="pane">
+      <div class="pane-head">
+        <label for="input" id="input-label" data-i18n="conv.input.apache2nginx"></label>
+        <button type="button" id="clear" class="btn-link" data-i18n="conv.clear"></button>
+      </div>
+      <div class="editor" id="input-editor">
+        <div class="gutter" aria-hidden="true"></div>
+        <div class="code">
+          <div class="backdrop" aria-hidden="true"></div>
+          <textarea id="input" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off" data-i18n-attr="placeholder:conv.input.placeholder.apache2nginx"></textarea>
+        </div>
+      </div>
+      <div class="files-wrap" id="files-wrap" hidden>
+        <ol class="files" id="files"></ol>
+        <div class="files-actions">
+          <button type="button" id="file-add" class="btn" data-i18n="conv.file.add"></button>
+          <button type="button" id="folder-open" class="btn" data-i18n="conv.file.folder"></button>
+          <input type="file" id="folder-input" webkitdirectory multiple hidden>
+        </div>
+        <p class="hint files-status" id="folder-status" role="status" aria-live="polite"></p>
+      </div>
+      <div class="maps" id="maps" data-for="apache2nginx" role="group" aria-labelledby="maps-title" aria-describedby="maps-hint">
+        <div class="maps-head">
+          <span class="maps-title" id="maps-title" data-i18n="conv.maps.title"></span>
+          <button type="button" id="map-add" class="btn btn-sm" data-i18n="conv.maps.load"></button>
+          <input type="file" id="map-input" multiple hidden accept=".txt,.map,.dbm,.db,.conf,.list,text/plain">
+        </div>
+        <p class="hint" id="maps-hint" data-i18n-html="conv.maps.hint"></p>
+        <ul class="maps-list" id="maps-list"></ul>
+        <div class="maps-missing" id="maps-missing" hidden></div>
+        <p class="hint files-status" id="maps-status" role="status" aria-live="polite"></p>
+      </div>
+    </section>
+    <section class="pane">
+      <div class="pane-head">
+        <label for="output" id="output-label" data-i18n="conv.output.apache2nginx"></label>
+        <span class="actions">
+          <button type="button" id="copy" class="btn" disabled data-i18n="conv.copy"></button>
+          <button type="button" id="download" class="btn" disabled data-i18n="conv.download"></button>
+        </span>
+      </div>
+      <div class="editor" id="output-editor">
+        <div class="gutter" aria-hidden="true"></div>
+        <div class="code">
+          <textarea id="output" readonly spellcheck="false" wrap="off"></textarea>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <section class="report" aria-labelledby="report-title">
+    <h2 id="report-title" class="visually-hidden" data-i18n="report.title"></h2>
+    <p id="status" class="status" role="status" aria-live="polite" data-i18n="conv.loading"></p>
+    <!--@support:report-->
+    <ol id="notes" class="notes"></ol>
+    <p class="fb-cta" id="fb-cta"><span data-i18n="fb.cta.text"></span> <button type="button" class="btn-link" id="fb-open" data-i18n="fb.cta.button"></button></p>
+    <details class="howto" id="howto">
+      <summary data-i18n="report.howto"></summary>
+      <div data-for="apache2nginx">
+        <p data-i18n-html="report.howto.apache2nginx"></p>
+        <p data-i18n-html="report.howto.apache2nginx.long"></p>
+        <p data-i18n-html="report.howto.apache2nginx.headers"></p>
+      </div>
+      <div data-for="nginx2apache" hidden>
+        <p data-i18n-html="report.howto.nginx2apache"></p>
+        <p data-i18n-html="report.howto.nginx2apache.long"></p>
+      </div>
+    </details>
+  </section>
+
+  <section class="faq" aria-labelledby="faq-title">
+    <h2 id="faq-title" data-i18n="faq.title"></h2>
+    <div class="faq-col">
+    <details class="faq-item"><summary><h3 data-i18n="faq.q1"></h3></summary><p data-i18n-html="faq.a1"></p></details>
+    <details class="faq-item"><summary><h3 data-i18n="faq.q2"></h3></summary><p data-i18n-html="faq.a2"></p></details>
+    <details class="faq-item"><summary><h3 data-i18n="faq.q3"></h3></summary><p data-i18n-html="faq.a3"></p></details>
+    <details class="faq-item"><summary><h3 data-i18n="faq.q4"></h3></summary><p data-i18n-html="faq.a4"></p></details>
+    </div>
+    <div class="faq-col">
+    <details class="faq-item"><summary><h3 data-i18n="faq.q5"></h3></summary><p data-i18n-html="faq.a5"></p></details>
+    <details class="faq-item"><summary><h3 data-i18n="faq.q6"></h3></summary><p data-i18n-html="faq.a6"></p></details>
+    <details class="faq-item"><summary><h3 data-i18n="faq.q7"></h3></summary><p data-i18n-html="faq.a7"></p></details>
+    <details class="faq-item"><summary><h3 data-i18n="faq.q8"></h3></summary><p data-i18n-html="faq.a8"></p></details>
+    </div>
+  </section>
+
+  <dialog id="fb" class="fb" aria-labelledby="fb-title">
+    <form id="fb-form" method="dialog" novalidate>
+      <header class="fb-head">
+        <h2 id="fb-title" data-i18n="fb.title"></h2>
+        <button type="button" class="icon-btn" id="fb-close" data-i18n-attr="aria-label:fb.close;title:fb.close">✕</button>
+      </header>
+      <p class="fb-lead" data-i18n="fb.lead"></p>
+
+      <label class="fb-field"><span data-i18n="fb.input"></span>
+        <textarea id="fb-input" rows="8" spellcheck="false" wrap="off" required></textarea>
+      </label>
+      <fieldset class="fb-group fb-files" aria-describedby="fb-files-hint">
+        <legend data-i18n="fb.files.title"></legend>
+        <p class="fb-small" id="fb-files-hint" data-i18n="fb.files.hint"></p>
+        <label class="opt fb-opt" id="fb-conv-wrap" hidden><input type="checkbox" id="fb-conv"> <span id="fb-conv-label"></span></label>
+        <ul class="fb-file-list" id="fb-file-list"></ul>
+        <div><button type="button" class="btn btn-sm" id="fb-attach" data-i18n="fb.files.add"></button></div>
+        <input type="file" id="fb-file-input" multiple hidden accept=".htaccess,.txt,.conf,.map,.dbm,.list,text/plain">
+        <p class="fb-small files-status" id="fb-files-status" role="status" aria-live="polite"></p>
+      </fieldset>
+      <div class="fb-sens" id="fb-sens" hidden>
+        <p><strong data-i18n="fb.sens.title"></strong> <span data-i18n="fb.sens.hint"></span></p>
+        <ul id="fb-sens-list"></ul>
+        <button type="button" class="btn" id="fb-mask" data-i18n="fb.sens.mask"></button>
+      </div>
+      <p class="fb-small" id="fb-edited" hidden data-i18n="fb.edited"></p>
+
+      <label class="fb-field"><span data-i18n="fb.comment"></span>
+        <textarea id="fb-comment" rows="3" maxlength="4000" data-i18n-attr="placeholder:fb.comment.ph"></textarea>
+      </label>
+      <label class="fb-field"><span data-i18n="fb.expected"></span>
+        <textarea id="fb-expected" rows="3" maxlength="4000" spellcheck="false" data-i18n-attr="placeholder:fb.expected.ph"></textarea>
+      </label>
+
+      <fieldset class="fb-group">
+        <legend data-i18n="fb.site.legend"></legend>
+        <label class="fb-field"><span data-i18n="fb.site"></span>
+          <input type="url" id="fb-site" maxlength="2000" inputmode="url" autocomplete="url" placeholder="https://">
+        </label>
+        <label class="opt fb-opt"><input type="checkbox" id="fb-site-check"> <span data-i18n="fb.site.check"></span></label>
+      </fieldset>
+
+      <label class="fb-field"><span data-i18n="fb.email"></span>
+        <input type="email" id="fb-email" maxlength="254" autocomplete="email">
+        <small data-i18n="fb.email.hint"></small>
+      </label>
+
+      <div class="fb-trap" aria-hidden="true">
+        <label>Website <input type="text" id="fb-website" name="website" tabindex="-1" autocomplete="off"></label>
+      </div>
+
+      <details class="fb-preview">
+        <summary data-i18n="fb.preview"></summary>
+        <pre id="fb-preview"></pre>
+      </details>
+
+      <label class="opt fb-opt fb-consent"><input type="checkbox" id="fb-consent" required> <span data-i18n-html="fb.consent"></span></label>
+
+      <p id="fb-status" class="status" role="status" aria-live="polite"></p>
+      <footer class="fb-actions">
+        <button type="button" class="btn" id="fb-cancel" data-i18n="fb.cancel"></button>
+        <button type="submit" class="btn btn-primary" id="fb-send" data-i18n="fb.send"></button>
+      </footer>
+    </form>
+    <div id="fb-done" class="fb-done" hidden tabindex="-1" role="group" aria-labelledby="fb-done-title" aria-describedby="fb-done-text">
+      <svg class="fb-done-icon" viewBox="0 0 52 52" aria-hidden="true"><circle cx="26" cy="26" r="24"/><path d="M15 27l8 8 15-17"/></svg>
+      <h2 id="fb-done-title" data-i18n="fb.done.title"></h2>
+      <p id="fb-done-text"></p>
+      <p id="fb-done-timer" class="fb-small"></p>
+      <button type="button" class="btn btn-primary" id="fb-done-close" data-i18n="fb.close"></button>
+    </div>
+  </dialog>
+</main>
+<!--@footer-->
+<script type="module" src="/src/converter.ts"></script>
+</body>
+</html>

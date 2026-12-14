@@ -1,0 +1,98 @@
+{
+  "id": "magento",
+  "name": "Magento (Mage-OS)",
+  "order": 40,
+  "source": {
+    "label": "mage-os/mageos-magento2: pub/.htaccess",
+    "url": "https://github.com/mage-os/mageos-magento2/blob/4.1.0/pub/.htaccess",
+    "version": "4.1.0",
+    "license": "OSL-3.0"
+  },
+  "short": "location / {\n    try_files $uri $uri/ /index.php$is_args$args;\n}\n\nlocation /static/ {\n    location ~ ^/static/version\\d+/ {\n        rewrite ^/static/version\\d+/(.*)$ /static/$1 last;\n    }\n    try_files $uri @static;\n}\n\nlocation @static {\n    rewrite ^/static/(.*)$ /static.php?resource=$1 last;\n}\n\nlocation /media/ {\n    location ~ ^/media/(?:customer|downloadable|import|custom_options)/ {\n        deny all;\n    }\n    try_files $uri $uri/ /get.php$is_args$args;\n}\n\nlocation ~* ^/(?:media|static)/.*\\.(?:php\\d?|phtml|phar)$ {\n    deny all;\n}\n\nlocation ~ /\\.(?!well-known/) {\n    deny all;\n}\n\nlocation = /cron.php {\n    deny all;\n}\n",
+  "text": {
+    "en": {
+      "title": "Magento .htaccess to nginx: exact rules and a short config | htconv",
+      "desc": "Magento's pub/.htaccess (Mage-OS) translated to nginx: the exact result with notes, a short config for the storefront, static files and media, and what it drops.",
+      "h1": "Magento (Mage-OS) .htaccess to nginx",
+      "lead": "The <code>pub/.htaccess</code> of Magento Open Source in the Mage-OS distribution, translated to nginx: the exact result from the converter and a short config that also covers the <code>static</code> and <code>media</code> folders.",
+      "points": [
+        "The site root must be the <code>pub</code> folder of the project. <code>app/</code>, <code>var/</code>, <code>vendor/</code> and <code>setup/</code> then lie above it and cannot be reached from the web; install and upgrade with <code>bin/magento setup:install</code> and <code>bin/magento setup:upgrade</code>.",
+        "Requests that are not an existing file, directory or link go to <code>index.php</code>, the storefront and admin front controller. The <code>Authorization</code> line is not needed on nginx, it passes the header to PHP itself.",
+        "<code>pub/static</code> and <code>pub/media</code> have their own <code>.htaccess</code> files that are not part of this one: static addresses lose the <code>version…/</code> prefix and missing files go to <code>static.php?resource=…</code>; missing media files, such as resized product images, go to <code>get.php</code>. nginx ignores those files too, so the short config includes their rules.",
+        "The file closes <code>RELEASE_NOTES.txt</code>, <code>.htaccess</code>, <code>.user.ini</code> and <code>cron.php</code>, and answers 405 to TRACE and TRACK. Run cron with <code>bin/magento cron:run</code> from the system crontab, not over HTTP. nginx refuses TRACE by itself.",
+        "The <code>php_value</code> and <code>php_flag</code> lines (<code>memory_limit 756M</code>, <code>max_execution_time 18000</code>, <code>session.auto_start off</code> and others) only work with mod_php and are not in the nginx result. Set them in the PHP-FPM pool or in <code>php.ini</code>.",
+        "Some lines do nothing as shipped: <code>SetEnv MAGE_MODE</code>, the CGI and hosting-specific handlers, the mobile redirect and the whole <code>mod_deflate</code> block are commented out, and <code>ExpiresDefault</code> has no effect without <code>ExpiresActive On</code>, so the converter skips it.",
+        "<code>ErrorDocument</code> becomes <code>error_page 404</code> and <code>error_page 403</code> with <code>/errors/404.php</code>. The <code>X-Frame-Options: SAMEORIGIN</code> and <code>X-UA-Compatible</code> headers become <code>add_header</code>; removing <code>X-UA-Compatible</code> from static files is not translated. <code>AddType 'text/html; charset=UTF-8' html</code> becomes <code>charset utf-8;</code> for HTML responses: nginx already knows the type."
+      ],
+      "short": "The short config follows the main locations of <code>nginx.conf.sample</code> from the Magento repository: the front controller, <code>static</code> with <code>static.php</code>, <code>media</code> with <code>get.php</code> and closed customer and import folders, no PHP in <code>media</code> and <code>static</code>, closed dot files and <code>cron.php</code>. It drops the TRACE/TRACK rule, the error pages and the headers. The sample has more: an allowlist of PHP entry points, gzip and cache lifetimes for static files; use it for a production store.",
+      "faq": [
+        [
+          "Where do I put these nginx rules?",
+          "Inside the <code>server { … }</code> block of the store, whose <code>root</code> points to the <code>pub</code> folder, before the location that passes <code>.php</code> to PHP-FPM: of several regex locations nginx uses the first that matches. Check with <code>nginx -t</code> and reload nginx."
+        ],
+        [
+          "Why are CSS, JS and images missing after moving to nginx?",
+          "Usually the rules of <code>pub/static/.htaccess</code> and <code>pub/media/.htaccess</code> are missing: addresses with <code>/static/version…/</code> find no file, and missing files never reach <code>static.php</code> or <code>get.php</code>. Add the <code>/static/</code> and <code>/media/</code> locations; in production mode also run <code>bin/magento setup:static-content:deploy</code>."
+        ],
+        [
+          "Does Magento ship its own nginx config?",
+          "Yes: <code>nginx.conf.sample</code> in the project root. It expects a <code>$MAGE_ROOT</code> variable and an upstream named <code>fastcgi_backend</code> and is meant to be included into the <code>server</code> block. The short config on this page is its minimum."
+        ],
+        [
+          "What about setup/ and the Web Setup Wizard?",
+          "With <code>pub</code> as the root, <code>setup/</code> is outside the site and cannot be opened in a browser. Install, upgrade and switch modes from the command line with <code>bin/magento</code>."
+        ],
+        [
+          "Why do I get 502 Bad Gateway on some pages?",
+          "Magento sends long response headers (cookies, cache tags, CSP), which do not fit into the default FastCGI buffers. In the PHP location set <code>fastcgi_buffers 16 16k;</code> and <code>fastcgi_buffer_size 32k;</code>, as in <code>nginx.conf.sample</code>."
+        ],
+        [
+          "Can I convert the .htaccess of my own store?",
+          "Yes: press the button above or paste the file into the converter. It also translates <code>pub/static/.htaccess</code>, <code>pub/media/.htaccess</code> and your own additions, and lists every line it could not translate."
+        ]
+      ]
+    },
+    "ru": {
+      "title": "Magento .htaccess в nginx: точные правила и короткий конфиг | htconv",
+      "desc": "pub/.htaccess Magento (Mage-OS) в nginx: точный перевод с заметками, короткий конфиг для витрины, статики и медиа и что в нём опущено.",
+      "h1": "Magento (Mage-OS): .htaccess в nginx",
+      "lead": "<code>pub/.htaccess</code> Magento Open Source в сборке Mage-OS в переводе на nginx: точный результат конвертера и короткий конфиг, который заодно закрывает папки <code>static</code> и <code>media</code>.",
+      "points": [
+        "Корнем сайта должна быть папка <code>pub</code> проекта. Тогда <code>app/</code>, <code>var/</code>, <code>vendor/</code> и <code>setup/</code> лежат выше и из интернета недоступны; устанавливают и обновляют магазин командами <code>bin/magento setup:install</code> и <code>bin/magento setup:upgrade</code>.",
+        "Запросы, для которых нет такого файла, каталога или ссылки, уходят в <code>index.php</code> — точку входа витрины и админки. Строка с <code>Authorization</code> на nginx не нужна: он сам передаёт этот заголовок в PHP.",
+        "У <code>pub/static</code> и <code>pub/media</code> свои <code>.htaccess</code>, и в этот файл они не входят: в адресах статики отбрасывается префикс <code>version…/</code>, а отсутствующие файлы уходят в <code>static.php?resource=…</code>; отсутствующие медиафайлы, например уменьшенные фото товаров, — в <code>get.php</code>. nginx не читает и их, поэтому их правила есть в коротком конфиге.",
+        "Файл закрывает <code>RELEASE_NOTES.txt</code>, <code>.htaccess</code>, <code>.user.ini</code> и <code>cron.php</code> и отвечает 405 на TRACE и TRACK. Задачи по расписанию запускайте командой <code>bin/magento cron:run</code> из системного crontab, а не по HTTP. TRACE nginx отклоняет сам.",
+        "Строки <code>php_value</code> и <code>php_flag</code> (<code>memory_limit 756M</code>, <code>max_execution_time 18000</code>, <code>session.auto_start off</code> и другие) работают только с mod_php, в результат для nginx они не попадают. Задайте их в пуле PHP-FPM или в <code>php.ini</code>.",
+        "Часть строк в исходном виде ничего не делает: <code>SetEnv MAGE_MODE</code>, обработчики для CGI и отдельных хостингов, редирект для мобильных и весь блок <code>mod_deflate</code> закомментированы, а <code>ExpiresDefault</code> без <code>ExpiresActive On</code> не действует — конвертер его пропускает.",
+        "<code>ErrorDocument</code> превращается в <code>error_page 404</code> и <code>error_page 403</code> со страницей <code>/errors/404.php</code>. Заголовки <code>X-Frame-Options: SAMEORIGIN</code> и <code>X-UA-Compatible</code> становятся <code>add_header</code>; снятие <code>X-UA-Compatible</code> со статики не переводится. <code>AddType 'text/html; charset=UTF-8' html</code> становится <code>charset utf-8;</code> для ответов HTML: сам тип nginx и так знает."
+      ],
+      "short": "Короткий конфиг повторяет основные location из <code>nginx.conf.sample</code> репозитория Magento: точку входа, <code>static</code> со <code>static.php</code>, <code>media</code> с <code>get.php</code> и закрытыми папками покупателей и импорта, запрет PHP в <code>media</code> и <code>static</code>, закрытые файлы с точкой и <code>cron.php</code>. Правила TRACE/TRACK, страниц ошибок и заголовков в нём нет. В образце есть и больше — белый список точек входа PHP, gzip и сроки кэша для статики; для рабочего магазина берите его.",
+      "faq": [
+        [
+          "Куда вставлять эти правила nginx?",
+          "В блок <code>server { … }</code> магазина, у которого <code>root</code> указывает на папку <code>pub</code>, перед location, который передаёт <code>.php</code> в PHP-FPM: из нескольких location с регулярками nginx берёт первый подходящий. Проверьте командой <code>nginx -t</code> и перезагрузите nginx."
+        ],
+        [
+          "Почему после переезда на nginx пропали стили, скрипты и картинки?",
+          "Обычно не хватает правил из <code>pub/static/.htaccess</code> и <code>pub/media/.htaccess</code>: адреса с <code>/static/version…/</code> не находят файл, а запросы к отсутствующим файлам не доходят до <code>static.php</code> и <code>get.php</code>. Добавьте location <code>/static/</code> и <code>/media/</code>; в режиме production выполните ещё <code>bin/magento setup:static-content:deploy</code>."
+        ],
+        [
+          "Есть ли у Magento свой конфиг nginx?",
+          "Да: <code>nginx.conf.sample</code> в корне проекта. Он рассчитан на переменную <code>$MAGE_ROOT</code> и upstream с именем <code>fastcgi_backend</code> и подключается внутрь блока <code>server</code>. Короткий конфиг на этой странице — его минимум."
+        ],
+        [
+          "А setup/ и веб-мастер установки?",
+          "Когда корень — <code>pub</code>, папка <code>setup/</code> лежит вне сайта, и открыть её в браузере нельзя. Установка, обновление и смена режима — из командной строки, через <code>bin/magento</code>."
+        ],
+        [
+          "Почему на некоторых страницах 502 Bad Gateway?",
+          "Magento отправляет длинные заголовки ответа (cookie, теги кэша, CSP), и они не помещаются в буферы FastCGI по умолчанию. В PHP-location задайте <code>fastcgi_buffers 16 16k;</code> и <code>fastcgi_buffer_size 32k;</code>, как в <code>nginx.conf.sample</code>."
+        ],
+        [
+          "Можно ли перевести .htaccess моего магазина?",
+          "Да: нажмите кнопку выше или вставьте файл в конвертер. Он переведёт и <code>pub/static/.htaccess</code>, <code>pub/media/.htaccess</code>, и ваши дополнения и покажет каждую строку, которую перевести не смог."
+        ]
+      ]
+    }
+  }
+}

@@ -1,0 +1,24 @@
+{
+  "name": "htconv",
+  "private": true,
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "wasm": "./build-wasm.sh",
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "dates": "tsc --noEmit && HTCONV_DATES=update vite build",
+    "offline": "./tools/build-offline.sh",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "e2e": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.2",
+    "@types/node": "^24.0.0",
+    "typescript": "~7.0.2",
+    "vite": "^8.3.6",
+    "vitest": "5.1.2"
+  }
+}

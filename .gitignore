@@ -1,0 +1,9 @@
+/dist/
+/htconv
+/htconv.exe
+site/node_modules/
+site/dist/
+site/dist-offline/
+site/src/wasm/
+site/test-results/
+site/playwright-report/

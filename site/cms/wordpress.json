@@ -1,0 +1,96 @@
+{
+  "id": "wordpress",
+  "name": "WordPress",
+  "order": 10,
+  "source": {
+    "label": "WordPress/wordpress-develop: src/wp-includes/class-wp-rewrite.php",
+    "url": "https://github.com/WordPress/wordpress-develop/blob/7.2/src/wp-includes/class-wp-rewrite.php",
+    "version": "7.2",
+    "license": "GPL-2.0-or-later"
+  },
+  "short": "location / {\n    try_files $uri $uri/ /index.php?$args;\n}\n\nlocation ~ /\\.ht {\n    deny all;\n}\n",
+  "text": {
+    "en": {
+      "title": "WordPress .htaccess to nginx: exact rules and a short config | htconv",
+      "desc": "The standard WordPress .htaccess (permalinks) translated to nginx: the exact result with notes, the usual short try_files config and what differs between them.",
+      "h1": "WordPress .htaccess to nginx",
+      "lead": "The rules WordPress writes to <code>.htaccess</code> when pretty permalinks are on, translated to nginx: the exact result from the converter and the short config most guides use.",
+      "points": [
+        "The rules send every request that is not an existing file or directory to <code>index.php</code>; WordPress then reads the original address from <code>REQUEST_URI</code>.",
+        "Keep <code>?$args</code> in <code>try_files</code>: without it nginx drops the query string, and links like <code>/?s=word</code> or <code>?p=123</code> stop working.",
+        "<code>RewriteBase /</code> means WordPress lives in the site root. In a subdirectory (for example <code>/blog/</code>) WordPress writes <code>RewriteBase /blog/</code> and <code>/blog/index.php</code>: use <code>location /blog/</code> and <code>/blog/index.php?$args</code>.",
+        "Multisite writes different rules (with <code>wp-admin</code> and <code>wp-content</code> for subsites); paste your own <code>.htaccess</code> into the converter for them.",
+        "Caching and security plugins add their own blocks to <code>.htaccess</code>. nginx ignores that file, so convert those blocks too or use the plugin's nginx instructions.",
+        "Requests for <code>.php</code> files still need your server's PHP location (<code>fastcgi_pass</code> or <code>proxy_pass</code>): it depends on how PHP runs, so neither variant includes it."
+      ],
+      "short": "The usual config from guides and the WordPress documentation: <code>try_files</code> does the same job as the three rules. It does not reproduce Apache's redirect from a directory address without a trailing slash to one with it (mod_dir): nginx handles such addresses its own way. The <code>Authorization</code> line is not needed, nginx passes the header to PHP itself.",
+      "faq": [
+        [
+          "Where do I put these nginx rules?",
+          "Inside the <code>server { … }</code> block of the site, next to the location that passes <code>.php</code> to PHP. Then check the config with <code>nginx -t</code> and reload nginx. On a hosting panel, use its field for extra nginx directives."
+        ],
+        [
+          "Does WordPress work on nginx without .htaccess?",
+          "Yes. nginx never reads <code>.htaccess</code>, so the rewrite has to be in the nginx config. WordPress may still create or update <code>.htaccess</code> when you save permalinks: the file does nothing on nginx and can stay."
+        ],
+        [
+          "Why is the exact result so long?",
+          "It reproduces Apache to the detail: the order of checks, the redirect that adds a slash to directory addresses and the default ban on <code>.ht*</code> files. For a normal WordPress site the short variant is enough; the exact one is for when behaviour has to match Apache exactly."
+        ],
+        [
+          "What about the HTTP_AUTHORIZATION line?",
+          "On Apache it hands the <code>Authorization</code> header to PHP for application passwords and the REST API. nginx passes all request headers to PHP itself, so the line has no nginx equivalent and is not needed."
+        ],
+        [
+          "My permalinks are “Plain”. Do I need these rules?",
+          "No. With plain links (<code>?p=123</code>) WordPress needs no rewrite at all. The rules are needed for every other permalink structure."
+        ],
+        [
+          "Can I convert the .htaccess of my own site?",
+          "Yes: press the button above or paste the file into the converter. It translates the WordPress block together with whatever plugins and you have added, and lists every line it could not translate."
+        ]
+      ]
+    },
+    "ru": {
+      "title": "WordPress .htaccess в nginx: точные правила и короткий конфиг | htconv",
+      "desc": "Стандартный .htaccess WordPress (ЧПУ) в nginx: точный перевод с заметками, привычный короткий конфиг с try_files и чем они различаются.",
+      "h1": "WordPress: .htaccess в nginx",
+      "lead": "Правила, которые WordPress пишет в <code>.htaccess</code>, когда включены постоянные ссылки (ЧПУ), в переводе на nginx: точный результат конвертера и короткий конфиг из большинства руководств.",
+      "points": [
+        "Правила отправляют в <code>index.php</code> каждый запрос, для которого нет такого файла или каталога; исходный адрес WordPress берёт из <code>REQUEST_URI</code>.",
+        "Оставьте <code>?$args</code> в <code>try_files</code>: без него nginx теряет строку запроса, и ссылки вида <code>/?s=слово</code> или <code>?p=123</code> перестают работать.",
+        "<code>RewriteBase /</code> значит, что WordPress стоит в корне сайта. В подкаталоге (например, <code>/blog/</code>) WordPress пишет <code>RewriteBase /blog/</code> и <code>/blog/index.php</code>: тогда нужны <code>location /blog/</code> и <code>/blog/index.php?$args</code>.",
+        "Для сети сайтов (Multisite) WordPress пишет другие правила — с <code>wp-admin</code> и <code>wp-content</code> для подсайтов; вставьте в конвертер свой <code>.htaccess</code>.",
+        "Плагины кеширования и защиты дописывают в <code>.htaccess</code> свои блоки. nginx этот файл не читает, поэтому переведите и их или возьмите у плагина инструкцию для nginx.",
+        "Запросам к <code>.php</code> по-прежнему нужен PHP-location вашего сервера (<code>fastcgi_pass</code> или <code>proxy_pass</code>): он зависит от того, как запущен PHP, поэтому его нет ни в одном варианте."
+      ],
+      "short": "Привычный конфиг из руководств и документации WordPress: <code>try_files</code> делает то же, что три правила. Он не повторяет редирект Apache с адреса каталога без косой черты в конце на адрес с ней (mod_dir): такие адреса nginx обрабатывает по-своему. Строка с <code>Authorization</code> не нужна — nginx сам передаёт этот заголовок в PHP.",
+      "faq": [
+        [
+          "Куда вставлять эти правила nginx?",
+          "В блок <code>server { … }</code> сайта, рядом с location, который передаёт <code>.php</code> в PHP. Затем проверьте конфиг командой <code>nginx -t</code> и перезагрузите nginx. В панели хостинга — в её поле для дополнительных директив nginx."
+        ],
+        [
+          "Работает ли WordPress на nginx без .htaccess?",
+          "Да. nginx никогда не читает <code>.htaccess</code>, поэтому перезапись нужна в конфиге nginx. WordPress может по-прежнему создавать и обновлять <code>.htaccess</code> при сохранении постоянных ссылок: на nginx файл ни на что не влияет, его можно оставить."
+        ],
+        [
+          "Почему точный результат такой длинный?",
+          "Он повторяет Apache в деталях: порядок проверок, редирект, добавляющий косую черту к адресам каталогов, и запрет на файлы <code>.ht*</code> по умолчанию. Обычному сайту на WordPress хватает короткого варианта; точный — когда поведение должно совпадать с Apache полностью."
+        ],
+        [
+          "А строка с HTTP_AUTHORIZATION?",
+          "На Apache она передаёт в PHP заголовок <code>Authorization</code> — для паролей приложений и REST API. nginx сам передаёт в PHP все заголовки запроса, поэтому у строки нет аналога в nginx, и она не нужна."
+        ],
+        [
+          "У меня простые ссылки («Простые»). Нужны ли правила?",
+          "Нет. С простыми ссылками (<code>?p=123</code>) WordPress перезапись не нужна. Правила нужны для любой другой структуры постоянных ссылок."
+        ],
+        [
+          "Можно ли перевести .htaccess моего сайта?",
+          "Да: нажмите кнопку выше или вставьте файл в конвертер. Он переведёт блок WordPress вместе со всем, что добавили плагины и вы сами, и покажет каждую строку, которую перевести не смог."
+        ]
+      ]
+    }
+  }
+}

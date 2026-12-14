@@ -1,0 +1,76 @@
+// SPDX-License-Identifier: Apache-2.0
+import { describe, expect, it } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { loadDict, loadSupport, renderHtml, supportHtml } from '../html-plugin'
+
+const cfg = {
+  donate: [
+    { name: 'Ko-fi', url: 'https://ko-fi.com/example', lang: 'en' },
+    { name: 'Boosty', url: 'https://boosty.to/example', lang: 'ru' },
+  ],
+  panel: 'https://example.org/hearth',
+}
+
+describe('support links', () => {
+  it('puts the link for the page language first', () => {
+    const en = supportHtml('footer', 'en', loadDict('en'), cfg)
+    const ru = supportHtml('footer', 'ru', loadDict('ru'), cfg)
+    expect(en.indexOf('Ko-fi')).toBeLessThan(en.indexOf('Boosty'))
+    expect(ru.indexOf('Boosty')).toBeLessThan(ru.indexOf('Ko-fi'))
+    expect(ru).toContain('Угостите кофе')
+  })
+
+  it('opens links safely and hides the report line until used', () => {
+    const html = supportHtml('report', 'en', loadDict('en'), cfg)
+    expect(html).toMatch(/^<p id="support" class="support-line" hidden>/)
+    expect(html).toContain('rel="noopener noreferrer"')
+    expect(supportHtml('panel', 'en', loadDict('en'), cfg)).toContain('<a href="https://example.org/hearth"')
+  })
+
+  it('renders nothing without links', () => {
+    const empty = { donate: [{ name: 'Ko-fi', url: '', lang: 'en' }], panel: '' }
+    for (const kind of ['footer', 'report', 'panel']) expect(supportHtml(kind, 'en', loadDict('en'), empty)).toBe('')
+  })
+
+  it('support.json is valid', () => {
+    const s = loadSupport()
+    expect(Array.isArray(s.donate)).toBe(true)
+    expect(typeof s.panel).toBe('string')
+    for (const d of s.donate) if (d.url) expect(d.url, d.name).toMatch(/^https:\/\/[^?#]+$/)
+  })
+
+  it('a link without lang keeps the file order on every language', () => {
+    const s = { donate: [
+      { name: 'Ko-fi', url: 'https://ko-fi.com/example', lang: 'en' },
+      { name: 'PayPal', url: 'https://paypal.me/example', lang: '' },
+      { name: 'Boosty', url: '', lang: 'ru' },
+    ], panel: '' }
+    const en = supportHtml('footer', 'en', loadDict('en'), s)
+    const ru = supportHtml('footer', 'ru', loadDict('ru'), s)
+    for (const html of [en, ru]) {
+      expect(html.indexOf('Ko-fi')).toBeLessThan(html.indexOf('PayPal'))
+      expect(html).not.toContain('Boosty')
+    }
+  })
+
+  it('source link only when the repository address is set', () => {
+    const none = supportHtml('source', 'ru', loadDict('ru'), { ...cfg, source: '' })
+    expect(none).toBe('<span>Исходный код: скоро</span>')
+    expect(none).not.toContain('<a')
+    const set = supportHtml('source', 'en', loadDict('en'), { ...cfg, source: 'https://github.com/HearthPanel/htconv' })
+    expect(set).toContain('Source code: <a href="https://github.com/HearthPanel/htconv" target="_blank" rel="noopener noreferrer">GitHub</a>')
+    expect(typeof (loadSupport().source ?? '')).toBe('string')
+  })
+})
+
+describe('offline build', () => {
+  const page = readFileSync(new URL('../index.html', import.meta.url), 'utf8')
+  it('drops the report form only offline', () => {
+    const online = renderHtml(page, 'en', { base: '/', index: false })
+    const offline = renderHtml(page, 'en', { base: '/', index: false, offline: true })
+    expect(online).toContain('id="fb-cta"')
+    expect(online).toContain('<dialog id="fb"')
+    expect(offline).not.toMatch(/id="fb|fb-cta/)
+    expect(offline).toContain('id="output"')
+  })
+})

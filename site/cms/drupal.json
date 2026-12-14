@@ -1,0 +1,106 @@
+{
+  "id": "drupal",
+  "name": "Drupal",
+  "order": 30,
+  "source": {
+    "label": "drupal/drupal: core/assets/scaffold/files/htaccess",
+    "url": "https://git.drupalcode.org/project/drupal/-/blob/11.5.0/core/assets/scaffold/files/htaccess",
+    "version": "11.5.0",
+    "license": "GPL-2.0-or-later"
+  },
+  "short": "location / {\n    try_files $uri /index.php?$query_string;\n}\n\nlocation ~ /\\.(?!well-known/) {\n    deny all;\n}\n\nlocation ~ \\.(?:engine|inc|install|make|module|profile|po|sh|.*sql|theme|twig|tpl(?:\\.php)?|xtmpl|yml)(?:~|\\.sw[op]|\\.bak|\\.orig|\\.save)?$|/(?:composer\\.(?:json|lock)|web\\.config|yarn\\.lock|package(?:-lock)?\\.json)$ {\n    deny all;\n}\n\nlocation ~ ^/(?:autoload|(?!core/[^/]*\\.php$).+/.*)\\.php(?:$|/) {\n    deny all;\n}\n\nlocation ~ ^/(?:sites/[^/]+/(?:files/)?)?private/ {\n    deny all;\n}\n",
+  "text": {
+    "en": {
+      "title": "Drupal .htaccess to nginx: exact rules and a short config | htconv",
+      "desc": "Drupal's .htaccess translated to nginx: the exact result with notes, a short config for clean URLs, protected files, PHP and private files, and what it leaves out.",
+      "h1": "Drupal .htaccess to nginx",
+      "lead": "The <code>.htaccess</code> that Drupal places in the web root, translated to nginx: the exact result from the converter, with clean URLs, the file protection, the PHP ban and the caching rules, and a short config for everyday use.",
+      "points": [
+        "Clean URLs: every request that is not an existing file or directory, except <code>/favicon.ico</code>, goes to <code>index.php</code>, and Drupal reads the path from <code>REQUEST_URI</code>. On nginx that is <code>try_files $uri /index.php?$query_string</code>, as in the nginx recipe for Drupal.",
+        "The <code>FilesMatch</code> block closes source files (<code>.module</code>, <code>.inc</code>, <code>.install</code>, <code>.theme</code>, <code>.twig</code>, <code>.yml</code>, <code>.sql</code>…), their editor and backup copies, <code>composer.json</code>, <code>package.json</code> and dot files except <code>.well-known</code>. The exact variant checks the same regex and answers 403.",
+        "PHP files in subfolders get a 403, except those directly in <code>core/</code> (such as <code>core/install.php</code>); so does <code>autoload.php</code> in the root. <code>index.php</code> and <code>update.php</code> stay reachable. Without this rule on nginx any <code>.php</code> file in modules or uploads can be called directly.",
+        "<code>sites/default/files</code> and the private files folder are protected by separate <code>.htaccess</code> files that Drupal writes there itself: no PHP in public files, no access at all to private ones. They are not part of this file and nginx ignores them, so the short config has rules for both; better still, keep private files outside the web root.",
+        "<code>install.php</code> and <code>rebuild.php</code> in the root redirect to <code>core/</code>, and <code>core/install.php</code> is rewritten with <code>?rewrite=ok</code> so the installer can see that rewriting works. On nginx open <code>/core/install.php</code> directly.",
+        "Files get <code>Expires</code> one year ahead, PHP does not; ready-made <code>.gz</code> and <code>.br</code> copies of aggregated CSS and JS are served when they exist. The <code>[T=…]</code> types become separate locations with <code>default_type</code>; the <code>no-gzip</code> variables have no nginx equivalent. On nginx use <code>gzip_static on;</code> and, with the ngx_brotli module, <code>brotli_static on;</code>.",
+        "The <code>www.</code> redirects and <code>RewriteBase</code> are commented out as shipped; the <code>protossl</code> variable they rely on is not translated. On nginx do such redirects with a separate <code>server</code> block and <code>return 301</code>."
+      ],
+      "short": "The short config keeps the core of the file: clean URLs through <code>try_files</code>, the ban on source files and dot files, the PHP ban with the <code>core/*.php</code> exception, and a closed private folder, which the root <code>.htaccess</code> does not cover. It drops the redirects for <code>install.php</code> and <code>rebuild.php</code>, the <code>Expires</code> headers, the precompressed CSS and JS and the <code>nosniff</code> header (Drupal also sends it from PHP). The <code>Authorization</code> line is not needed, nginx passes the header to PHP itself.",
+      "faq": [
+        [
+          "Where do I put these nginx rules?",
+          "Inside the <code>server { … }</code> block of the site, before the location that passes <code>.php</code> to PHP-FPM: of several regex locations nginx uses the first that matches. With a Composer install the <code>root</code> is the <code>web</code> folder of the project. Check with <code>nginx -t</code> and reload nginx."
+        ],
+        [
+          "Why does update.php show a 404 on nginx?",
+          "Drupal opens addresses like <code>/update.php/selection</code>, with the path after the file name. A PHP location written as <code>location ~ \\.php$</code> does not match them. Use <code>location ~ \\.php(/|$)</code> with <code>fastcgi_split_path_info</code> and pass <code>PATH_INFO</code> to PHP."
+        ],
+        [
+          "Why are image styles not generated after moving to nginx?",
+          "Images in <code>sites/default/files/styles/</code> are created by Drupal on the first request, so a missing file has to reach <code>index.php</code>. If you added a location for images with <code>try_files $uri =404</code>, end it with <code>/index.php?$query_string</code> instead."
+        ],
+        [
+          "Drupal still writes .htaccess into sites/default/files. Is that a problem?",
+          "No. On nginx those files do nothing and can stay. Their job, no PHP in uploads and no access to private files, is done by the deny locations of the nginx config."
+        ],
+        [
+          "What about the notes on RequestHeader and protossl?",
+          "<code>RequestHeader unset Proxy</code> protects against httpoxy; on nginx add <code>fastcgi_param HTTP_PROXY \"\";</code> to the PHP location. <code>protossl</code> only feeds the commented-out <code>www.</code> redirects; nginx has <code>$scheme</code> for that."
+        ],
+        [
+          "Does this work for Drupal Commerce?",
+          "Yes. Drupal Commerce, including Commerce Kickstart, is a set of Drupal modules: the web root gets the same <code>.htaccess</code> from Drupal core scaffolding, so the same nginx rules apply. Payment providers that call back your site need no extra rules."
+        ],
+        [
+          "Can I convert the .htaccess of my own site?",
+          "Yes: press the button above or paste the file into the converter. It translates your changes together with the standard rules and lists every line it could not translate."
+        ]
+      ]
+    },
+    "ru": {
+      "title": "Drupal .htaccess в nginx: точные правила и короткий конфиг | htconv",
+      "desc": "Корневой .htaccess Drupal в nginx: точный перевод с заметками, короткий конфиг для ЧПУ, защиты файлов, PHP и личных файлов и что в нём опущено.",
+      "h1": "Drupal: .htaccess в nginx",
+      "lead": "<code>.htaccess</code>, который Drupal кладёт в корень сайта, в переводе на nginx: точный результат конвертера — с ЧПУ, защитой файлов, запретом PHP и правилами кэширования — и короткий конфиг на каждый день.",
+      "points": [
+        "Чистые адреса: каждый запрос, для которого нет такого файла или каталога, кроме <code>/favicon.ico</code>, уходит в <code>index.php</code>, а путь Drupal берёт из <code>REQUEST_URI</code>. В nginx это <code>try_files $uri /index.php?$query_string</code>, как в рецепте nginx для Drupal.",
+        "Блок <code>FilesMatch</code> закрывает исходники (<code>.module</code>, <code>.inc</code>, <code>.install</code>, <code>.theme</code>, <code>.twig</code>, <code>.yml</code>, <code>.sql</code>…), их копии от редакторов и резервные копии, <code>composer.json</code>, <code>package.json</code> и файлы с точкой, кроме <code>.well-known</code>. Точный вариант проверяет ту же регулярку и отвечает 403.",
+        "PHP-файлы в подпапках получают 403, кроме лежащих прямо в <code>core/</code> (например, <code>core/install.php</code>); то же — <code>autoload.php</code> в корне. <code>index.php</code> и <code>update.php</code> остаются доступны. Без этого правила на nginx любой <code>.php</code> в модулях или загрузках можно вызвать напрямую.",
+        "<code>sites/default/files</code> и папку личных файлов защищают отдельные <code>.htaccess</code>, которые Drupal пишет туда сам: в публичных файлах PHP не выполняется, к личным доступа нет совсем. В этот файл они не входят, а nginx их не читает, поэтому в коротком конфиге есть правила для обоих случаев; а лучше держать личные файлы вне корня сайта.",
+        "<code>install.php</code> и <code>rebuild.php</code> в корне перенаправляются в <code>core/</code>, а <code>core/install.php</code> перезаписывается с <code>?rewrite=ok</code> — так установщик видит, что перезапись работает. На nginx открывайте <code>/core/install.php</code> напрямую.",
+        "Файлам ставится <code>Expires</code> на год вперёд, ответам PHP — нет; если рядом лежат готовые <code>.gz</code> и <code>.br</code> копии собранных CSS и JS, отдаются они. Типы <code>[T=…]</code> переводятся отдельными location с <code>default_type</code>, у переменных <code>no-gzip</code> аналога в nginx нет; на nginx используйте <code>gzip_static on;</code>, а с модулем ngx_brotli — <code>brotli_static on;</code>.",
+        "Редиректы на <code>www.</code> и обратно и <code>RewriteBase</code> в исходном виде закомментированы; переменная <code>protossl</code>, на которую они опираются, не переводится. На nginx такие редиректы делают отдельным блоком <code>server</code> с <code>return 301</code>."
+      ],
+      "short": "Короткий конфиг сохраняет главное: чистые адреса через <code>try_files</code>, запрет исходников и файлов с точкой, запрет PHP с исключением для <code>core/*.php</code> и закрытую папку личных файлов, которой корневой <code>.htaccess</code> не касается. В нём нет редиректов для <code>install.php</code> и <code>rebuild.php</code>, заголовков <code>Expires</code>, готовых сжатых CSS и JS и заголовка <code>nosniff</code> (Drupal отправляет его и из PHP). Строка с <code>Authorization</code> не нужна — nginx сам передаёт этот заголовок в PHP.",
+      "faq": [
+        [
+          "Куда вставлять эти правила nginx?",
+          "В блок <code>server { … }</code> сайта, перед location, который передаёт <code>.php</code> в PHP-FPM: из нескольких location с регулярками nginx берёт первый подходящий. При установке через Composer <code>root</code> — папка <code>web</code> проекта. Проверьте командой <code>nginx -t</code> и перезагрузите nginx."
+        ],
+        [
+          "Почему update.php на nginx отдаёт 404?",
+          "Drupal открывает адреса вида <code>/update.php/selection</code> — с путём после имени файла. PHP-location в виде <code>location ~ \\.php$</code> их не ловит. Нужен <code>location ~ \\.php(/|$)</code> с <code>fastcgi_split_path_info</code> и передачей <code>PATH_INFO</code> в PHP."
+        ],
+        [
+          "Почему после переезда на nginx не создаются стили изображений?",
+          "Картинки в <code>sites/default/files/styles/</code> Drupal создаёт при первом запросе, поэтому запрос к несуществующему файлу должен дойти до <code>index.php</code>. Если вы добавили location для картинок с <code>try_files $uri =404</code>, замените <code>=404</code> на <code>/index.php?$query_string</code>."
+        ],
+        [
+          "Drupal по-прежнему пишет .htaccess в sites/default/files. Это проблема?",
+          "Нет. На nginx эти файлы ни на что не влияют, их можно оставить. Их работу — запрет PHP в загрузках и доступа к личным файлам — делают запрещающие location в конфиге nginx."
+        ],
+        [
+          "А заметки про RequestHeader и protossl?",
+          "<code>RequestHeader unset Proxy</code> защищает от httpoxy; на nginx добавьте в PHP-location <code>fastcgi_param HTTP_PROXY \"\";</code>. <code>protossl</code> нужна только закомментированным редиректам на <code>www.</code>; в nginx для этого есть <code>$scheme</code>."
+        ],
+        [
+          "Подходит ли это для Drupal Commerce?",
+          "Да. Drupal Commerce, в том числе Commerce Kickstart, — это набор модулей Drupal: в корень сайта попадает тот же <code>.htaccess</code> из ядра Drupal, поэтому подходят те же правила nginx. Обратным вызовам платёжных систем отдельные правила не нужны."
+        ],
+        [
+          "Можно ли перевести .htaccess моего сайта?",
+          "Да: нажмите кнопку выше или вставьте файл в конвертер. Он переведёт ваши изменения вместе со стандартными правилами и покажет каждую строку, которую перевести не смог."
+        ]
+      ]
+    }
+  }
+}
