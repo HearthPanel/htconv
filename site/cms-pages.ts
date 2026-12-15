@@ -10,7 +10,6 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { startEngine, type ConvertResult, type Engine } from './src/core/engine.ts'
-import { coreMessages } from './src/core/messages.ts'
 
 const root = import.meta.dirname
 const dir = resolve(root, 'cms')
@@ -129,14 +128,19 @@ export function cmsEngine(): Promise<Engine> {
   return engine
 }
 
-/** Exact translations of all pages with the converter's default options. */
-export async function convertCms(pages: CmsPage[]): Promise<Map<string, ConvertResult>> {
+/** Exact translations of all pages with the converter's default options, in every language (notes and comments
+ *  translated by the core): page id → language → result. */
+export async function convertCms(pages: CmsPage[], langs: readonly string[]): Promise<Map<string, Record<string, ConvertResult>>> {
   const e = await cmsEngine()
-  const out = new Map<string, ConvertResult>()
+  const out = new Map<string, Record<string, ConvertResult>>()
   for (const p of pages) {
-    const r = e.convert('apache2nginx', cmsRules(p.id))
-    if (r.error) throw new Error(`cms: ${p.id}.htaccess: line ${r.error.line}: ${r.error.message}`)
-    out.set(p.id, r)
+    const byLang: Record<string, ConvertResult> = {}
+    for (const lang of langs) {
+      const r = e.convert('apache2nginx', cmsRules(p.id), { lang })
+      if (r.error) throw new Error(`cms: ${p.id}.htaccess: line ${r.error.line}: ${r.error.message}`)
+      byLang[lang] = r
+    }
+    out.set(p.id, byLang)
   }
   return out
 }
@@ -172,13 +176,13 @@ export function cmsListHtml(pages: CmsPage[], lang: string): string {
   return listHtml(pages, lang)
 }
 
-/** Content of a CMS page (inside <main>). */
+/** Content of a CMS page (inside <main>); conv is the conversion in the page's language. */
 export function cmsPageHtml(p: CmsPage, lang: string, need: Need, conv: ConvertResult, pages: CmsPage[]): string {
   const t = cmsText(p, lang)
-  const output = coreMessages.translateOutput(conv.output, lang).trimEnd()
+  const output = conv.output.trimEnd()
   const notes = conv.notes.length
     ? `<ul class="cms-notes">\n${conv.notes
-        .map((n) => `<li>${n.line ? `<span class="cms-line">${esc(need('cms.line').replace('{n}', String(n.line)))}</span> ` : ''}${esc(coreMessages.translate(n.text, lang).text)}</li>`)
+        .map((n) => `<li>${n.line ? `<span class="cms-line">${esc(need('cms.line').replace('{n}', String(n.line)))}</span> ` : ''}${esc(n.text)}</li>`)
         .join('\n')}\n</ul>`
     : `<p>${esc(need('cms.notes.none'))}</p>`
   const parts = [

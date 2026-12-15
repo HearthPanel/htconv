@@ -1,10 +1,10 @@
 {
-  "_comment": "Ссылки «на кофе» и на HearthPanel. Пустой url — ссылка не выводится; нет ни одной — блок не выводится. lang — для какой языковой версии ссылка идёт первой; пустой lang — для всех, в порядке файла. source — адрес репозитория (https://github.com/HearthPanel/htconv, когда он будет опубликован); пусто — «Исходный код: скоро».",
+  "_comment": "Ссылки «на кофе» и на HearthPanel. Пустой url — ссылка не выводится; нет ни одной — блок не выводится. lang — для какой языковой версии ссылка идёт первой; пустой lang — для всех, в порядке файла. source — адрес репозитория; пусто — «Исходный код: скоро».",
   "donate": [
     { "name": "Ko-fi", "url": "https://ko-fi.com/coderanton", "lang": "en" },
     { "name": "PayPal", "url": "https://paypal.me/AntonCosencov", "lang": "" },
     { "name": "Boosty", "url": "", "lang": "ru" }
   ],
   "panel": "",
-  "source": ""
+  "source": "https://github.com/HearthPanel/htconv"
 }

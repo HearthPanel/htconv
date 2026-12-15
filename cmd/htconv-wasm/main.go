@@ -7,17 +7,21 @@
 //
 // It exposes one function on the global object: htconvConvert(direction, text, options) → object
 //
-//	{ output: string, notes: [{line: number, text: string}], error: string, errorLine: number }
+//	{ output: string, notes: [{line, text, src, untranslated}], error: string, errorSrc: string, errorLine: number }
 //
-// direction is "apache2nginx" or "nginx2apache"; options is an object {nginxTarget, headersMore, headerInheritMerge, phpPass} (may be absent);
+// direction is "apache2nginx" or "nginx2apache"; options is an object {lang, nginxTarget, headersMore, headerInheritMerge, phpPass} (may be absent);
+// lang is the language of notes, errors and output comments (webrules.LocalizeResult, dictionaries webrules/i18n/<lang>.json):
+// "ru" or empty — the core's own text, an unknown language — English. src is the note's original (Russian) text,
+// untranslated is true when part of it had no translation; errorSrc is the error's original text.
 // nginxTarget is "merge" (default), "headers-more" or "plain", see webrules.Options.NginxTarget;
 // phpPass is the site's PHP fastcgi_pass value (webrules.Options.PHPPass); a value that does not look like an address counts as empty.
 // options.maps is an array of RewriteMap tables [{name, kind: "txt"|"dbm", file, text}] for ${name:key} (webrules.Options.Maps,
-// as htconv convert --map); a table that does not parse is skipped — htconvParseMap(kind, file, text) → {entries, error} checks it.
+// as htconv convert --map); a table that does not parse is skipped — htconvParseMap(kind, file, text, lang) → {entries, error} checks it.
 // The second function is htconvConvertFiles(files, options): several .htaccess files of one site, files is an array
 // [{dir: "/", text}, {dir: "/blog/", text}, …], dir is the file's directory from the site root. The result is the same; notes and the error
 // carry file — "/blog/.htaccess" (errorFile for the error). Directories work as in htconv convert: one nginx config for the server.
-// No encoding/json: it adds hundreds of KB to the wasm.
+// htconvTranslate(text, lang) → {text, complete} and htconvTranslateOutput(output, lang) → string translate a core message
+// and the comments of converted output (webrules.TranslateText / TranslateOutput).
 // The rules text is sent nowhere: the function works only in the page's memory.
 package main
 
@@ -43,6 +47,27 @@ type Options struct {
 	PHPPass string
 	// Maps are the RewriteMap tables by name (.htaccess → nginx only).
 	Maps map[string]*webrules.Map
+	// Lang is the language of notes, errors and output comments; empty — the core's own (Russian) text.
+	Lang string
+}
+
+// sourceLang is the core's own language: its texts are returned as they are.
+const sourceLang = "ru"
+
+// say picks this command's own message in the language: Russian for "ru" or empty, English otherwise.
+func say(lang, ru, en string) string {
+	if lang == "" || lang == sourceLang {
+		return ru
+	}
+	return en
+}
+
+// translate is webrules.TranslateText; empty lang keeps the source text.
+func translate(s, lang string) (string, bool) {
+	if lang == "" || lang == sourceLang || s == "" {
+		return s, true
+	}
+	return webrules.TranslateText(s, lang)
 }
 
 // maxMaps and maxMapBytes limit the tables taken at once: the page shows the same limits.
@@ -55,12 +80,12 @@ const (
 var mapNameRe = regexp.MustCompile(`^[^\s{}:|$%\\]{1,100}$`)
 
 // parseMap reads one table; kind other than txt/dbm counts as txt.
-func parseMap(kind, file, text string) (*webrules.Map, error) {
+func parseMap(kind, file, text, lang string) (*webrules.Map, error) {
 	if kind != webrules.MapDbm {
 		kind = webrules.MapTxt
 	}
 	if len(text) > maxMapBytes {
-		return nil, fmt.Errorf("таблица %s: больше %d МБ", file, maxMapBytes>>20)
+		return nil, fmt.Errorf(say(lang, "таблица %s: больше %d МБ", "table %s: larger than %d MB"), file, maxMapBytes>>20)
 	}
 	return webrules.ParseMap(file, kind, text)
 }
@@ -70,15 +95,18 @@ func parseMap(kind, file, text string) (*webrules.Map, error) {
 var phpPassRe = regexp.MustCompile(`^(unix:/[A-Za-z0-9/._-]{1,200}|[A-Za-z0-9._-]{1,253}(:[0-9]{1,5})?|\[[0-9A-Fa-f:.]{2,45}\]:[0-9]{1,5})$`)
 
 type note struct {
-	File string
-	Line int
-	Text string
+	File         string
+	Line         int
+	Text         string
+	Src          string
+	Untranslated bool
 }
 
 type result struct {
 	Output    string
 	Notes     []note
 	Error     string
+	ErrorSrc  string
 	ErrorLine int
 	ErrorFile string
 }
@@ -86,9 +114,17 @@ type result struct {
 func (r result) js() js.Value {
 	notes := make([]any, len(r.Notes))
 	for i, n := range r.Notes {
-		notes[i] = map[string]any{"file": n.File, "line": n.Line, "text": n.Text}
+		src := n.Src
+		if src == "" {
+			src = n.Text
+		}
+		notes[i] = map[string]any{"file": n.File, "line": n.Line, "text": n.Text, "src": src, "untranslated": n.Untranslated}
 	}
-	return js.ValueOf(map[string]any{"output": r.Output, "notes": notes, "error": r.Error, "errorLine": r.ErrorLine, "errorFile": r.ErrorFile})
+	errSrc := r.ErrorSrc
+	if errSrc == "" {
+		errSrc = r.Error
+	}
+	return js.ValueOf(map[string]any{"output": r.Output, "notes": notes, "error": r.Error, "errorSrc": errSrc, "errorLine": r.ErrorLine, "errorFile": r.ErrorFile})
 }
 
 // File is one .htaccess for htconvConvertFiles.
@@ -137,36 +173,42 @@ func convertFiles(files []File, o Options) (r result) {
 		return result{}
 	}
 	if len(files) > maxFiles {
-		return result{Error: fmt.Sprintf("больше %d файлов: переводите весь сайт командой htconv convert", maxFiles)}
+		return result{Error: fmt.Sprintf(say(o.Lang, "больше %d файлов: переводите весь сайт командой htconv convert",
+			"more than %d files: convert the whole site with htconv convert"), maxFiles)}
 	}
 	seen := map[string]bool{}
 	dirs := make([]*webrules.Dir, 0, len(files))
 	for _, f := range files {
 		dir, ok := CleanDir(f.Dir)
 		if !ok {
-			return result{Error: "неверный каталог " + strconv.Quote(f.Dir) + ": путь от корня сайта, например /blog/", ErrorFile: f.Dir + ".htaccess"}
+			return result{Error: fmt.Sprintf(say(o.Lang, "неверный каталог %s: путь от корня сайта, например /blog/",
+				"invalid directory %s: a path from the site root, e.g. /blog/"), strconv.Quote(f.Dir)), ErrorFile: f.Dir + ".htaccess"}
 		}
 		name := dir + ".htaccess"
 		if seen[dir] {
-			return result{Error: "каталог " + dir + " указан дважды", ErrorFile: name}
+			return result{Error: fmt.Sprintf(say(o.Lang, "каталог %s указан дважды", "directory %s is given twice"), dir), ErrorFile: name}
 		}
 		seen[dir] = true
 		ds, err := webrules.ParseApache(f.Text)
 		if err != nil {
-			e := parseErr(err)
+			e := parseErr(err, o.Lang)
 			e.ErrorFile = name
 			return e
 		}
 		dirs = append(dirs, webrules.LoadApache(dir, name, ds))
 	}
-	return fromResult(webrules.ToNginx(dirs, webrules.Options{HeadersMore: o.HeadersMore, NginxTarget: o.NginxTarget, PHPPass: o.PHPPass, Maps: o.Maps}))
+	return fromResult(webrules.ToNginx(dirs, webrules.Options{HeadersMore: o.HeadersMore, NginxTarget: o.NginxTarget, PHPPass: o.PHPPass, Maps: o.Maps}), o.Lang)
 }
 
-func fromResult(res webrules.Result) (r result) {
+// fromResult translates a core result into lang (empty — as is) and copies it.
+func fromResult(res webrules.Result, lang string) (r result) {
+	if lang != "" && lang != sourceLang {
+		res = webrules.LocalizeResult(res, lang)
+	}
 	r.Output = res.Text
 	r.Notes = make([]note, 0, len(res.Notes))
 	for _, n := range res.Notes {
-		r.Notes = append(r.Notes, note{File: n.File, Line: n.Line, Text: n.Text})
+		r.Notes = append(r.Notes, note{File: n.File, Line: n.Line, Text: n.Text, Src: n.Src, Untranslated: n.Untranslated})
 	}
 	return r
 }
@@ -185,31 +227,33 @@ func convert(direction, text string, o Options) (r result) {
 	case "apache2nginx":
 		ds, err := webrules.ParseApache(text)
 		if err != nil {
-			return parseErr(err)
+			return parseErr(err, o.Lang)
 		}
 		d := webrules.LoadApache("/", ".htaccess", ds)
 		res = webrules.ToNginx([]*webrules.Dir{d}, webrules.Options{HeadersMore: o.HeadersMore, NginxTarget: o.NginxTarget, PHPPass: o.PHPPass, Maps: o.Maps})
 	case "nginx2apache":
 		ds, err := webrules.ParseNginx(text)
 		if err != nil {
-			return parseErr(err)
+			return parseErr(err, o.Lang)
 		}
 		res = webrules.ToApache(ds, webrules.ApacheOptions{File: "nginx", HeaderInheritMerge: o.HeaderInheritMerge})
 	default:
 		return result{Error: "unknown direction " + strconv.Quote(direction)}
 	}
-	r = fromResult(res)
+	r = fromResult(res, o.Lang)
 	for i := range r.Notes {
 		r.Notes[i].File = "" // one file: no name needed in the notes
 	}
 	return r
 }
 
-func parseErr(err error) result {
-	r := result{Error: err.Error()}
-	if m := errLine.FindStringSubmatch(r.Error); m != nil {
+// parseErr takes the line number from the original text, then translates the error into lang.
+func parseErr(err error, lang string) result {
+	r := result{ErrorSrc: err.Error()}
+	if m := errLine.FindStringSubmatch(r.ErrorSrc); m != nil {
 		r.ErrorLine, _ = strconv.Atoi(m[1])
 	}
+	r.Error, _ = translate(r.ErrorSrc, lang)
 	return r
 }
 
@@ -217,6 +261,7 @@ func options(v js.Value) (o Options) {
 	if v.Type() != js.TypeObject {
 		return o
 	}
+	o.Lang = str(v.Get("lang"))
 	o.HeadersMore = v.Get("headersMore").Truthy()
 	o.HeaderInheritMerge = v.Get("headerInheritMerge").Truthy()
 	if t := v.Get("nginxTarget"); t.Type() == js.TypeString {
@@ -238,7 +283,7 @@ func options(v js.Value) (o Options) {
 			if file == "" {
 				file = name
 			}
-			mp, err := parseMap(kind, file, text)
+			mp, err := parseMap(kind, file, text, o.Lang)
 			if err != nil {
 				continue
 			}
@@ -276,9 +321,13 @@ func main() {
 		if len(args) == 0 || args[0].Type() != js.TypeObject {
 			return result{Error: "files: expected an array"}.js()
 		}
+		var o Options
+		if len(args) > 1 {
+			o = options(args[1])
+		}
 		n := args[0].Length()
 		if n > maxFiles {
-			return convertFiles(make([]File, n), Options{}).js()
+			return convertFiles(make([]File, n), Options{Lang: o.Lang}).js()
 		}
 		files := make([]File, 0, n)
 		for i := 0; i < n; i++ {
@@ -295,10 +344,6 @@ func main() {
 			}
 			files = append(files, x)
 		}
-		var o Options
-		if len(args) > 1 {
-			o = options(args[1])
-		}
 		return convertFiles(files, o).js()
 	}))
 	js.Global().Set("htconvParseMap", js.FuncOf(func(_ js.Value, args []js.Value) any {
@@ -308,11 +353,37 @@ func main() {
 			}
 			return ""
 		}
-		mp, err := parseMap(get(0), get(1), get(2))
+		lang := get(3)
+		mp, err := parseMap(get(0), get(1), get(2), lang)
 		if err != nil {
-			return js.ValueOf(map[string]any{"entries": 0, "error": err.Error()})
+			msg, _ := translate(err.Error(), lang)
+			return js.ValueOf(map[string]any{"entries": 0, "error": msg})
 		}
 		return js.ValueOf(map[string]any{"entries": len(mp.Entries), "error": ""})
+	}))
+	js.Global().Set("htconvTranslate", js.FuncOf(func(_ js.Value, args []js.Value) any {
+		var text, lang string
+		if len(args) > 0 {
+			text = str(args[0])
+		}
+		if len(args) > 1 {
+			lang = str(args[1])
+		}
+		t, ok := translate(text, lang)
+		return js.ValueOf(map[string]any{"text": t, "complete": ok})
+	}))
+	js.Global().Set("htconvTranslateOutput", js.FuncOf(func(_ js.Value, args []js.Value) any {
+		var out, lang string
+		if len(args) > 0 {
+			out = str(args[0])
+		}
+		if len(args) > 1 {
+			lang = str(args[1])
+		}
+		if lang == "" || lang == sourceLang {
+			return out
+		}
+		return webrules.TranslateOutput(out, lang)
 	}))
 	js.Global().Set("htconvReady", true)
 	select {}

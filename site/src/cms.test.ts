@@ -42,9 +42,9 @@ describe('CMS pages', () => {
   })
 
   it('rules convert without errors', async () => {
-    const conv = await convertCms(CMS)
+    const conv = await convertCms(CMS, LANG_CODES)
     for (const p of CMS) {
-      expect(conv.get(p.id)?.output, p.id).toMatch(/\S/)
+      for (const lang of LANG_CODES) expect(conv.get(p.id)?.[lang]?.output, `${p.id} ${lang}`).toMatch(/\S/)
       expect(cmsRules(p.id)).not.toMatch(/\r/)
     }
   })

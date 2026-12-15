@@ -230,6 +230,7 @@ func ToNginx(dirs []*Dir, o Options) Result {
 	}
 	text = g.authAtTarget(text)
 	text = dropAdjacentDup(text)
+	g.encTypeLocs()
 	text = g.varyRefs(g.pathInfoLocs() + strings.Join(g.typeLocs, "") + g.indexLocs() + text)
 	if len(g.mapBlocks) > 0 {
 		h := mapsHeaderGen
@@ -2603,45 +2604,74 @@ func (g *gen) fallbacks() {
 // the site's server already lists its default files.
 func (g *gen) indexes() {
 	has := func(x *Dir) bool { return len(x.Index) > 0 }
+	autoindex := func(d *Dir) bool {
+		return d.Indexes > 0 || g.parent(d, func(x *Dir) bool { return x.Indexes > 0 }) != nil
+	}
+	// <If> sections merge after the directory's own: DirectoryIndex of a block wins where its conditions hold, so its
+	// rewrite goes first
 	for _, d := range g.dirs {
-		if d.Path == "/" || len(d.Index) == 0 {
+		for _, x := range d.IfIdx {
+			if !g.indexNames(d, x.Line, x.Names) {
+				continue
+			}
+			conds, ok := g.ifConds(d, x.Line, x.If)
+			if !ok {
+				continue
+			}
+			if d.Path != "/" {
+				conds = append(conds, reCond("$uri", regionPattern(d.Path), false, false))
+			}
+			g.indexBlock(d, x.Line, x.Names, conds, autoindex(d))
+		}
+	}
+	for _, d := range g.dirs {
+		if d.Path == "/" || len(d.Index) == 0 || !g.indexNames(d, d.IndexAt, d.Index) {
 			continue
 		}
-		if len(d.Index) == 1 && strings.EqualFold(d.Index[0], "disabled") {
-			g.note(d.File, d.IndexAt, "DirectoryIndex disabled в %s: у nginx файлы каталога по умолчанию задаёт index в location; перенесите вручную", d.Path)
-			continue
-		}
-		if slices.ContainsFunc(d.Index, func(n string) bool { return strings.ContainsAny(n, "$?") || strings.EqualFold(n, "disabled") }) {
-			g.note(d.File, d.IndexAt, "DirectoryIndex %s: имена с «$», «?» и disabled в списке не переводятся", strings.Join(d.Index, " "))
-			continue
-		}
-		dir, file := g.nextVar("ix"), g.nextVar("ixf")
 		conds := []ncond{reCond("$uri", "^"+regexp.QuoteMeta(d.Path)+"(?:.*/)?$", false, false)}
 		if sub := g.below(d, has); len(sub) > 0 {
 			conds = append(conds, reCond("$uri", regionPattern(sub...), true, false))
 		}
-		conds = append(conds, ncond{pos: "-d $request_filename", neg: "!-d $request_filename"})
-		g.from(d.File, d.IndexAt)
-		g.line("# DirectoryIndex: первый существующий файл из списка, как у Apache (подзапрос — внутреннее перенаправление)")
-		g.line(`set $%s "";`, dir)
-		g.line(`set $%s "";`, file)
-		g.gate("ixd", conds, fmt.Sprintf("set $%s $uri;", dir))
-		// last listed first: an earlier existing name overwrites the variable. With $dir empty a relative name gives a
-		// value without the leading «/», which the final check skips.
-		for i := len(d.Index) - 1; i >= 0; i-- {
-			n := d.Index[i]
-			if strings.HasPrefix(n, "/") {
-				g.line(`if (-f %s) { set $%s %s; }`, q("$document_root"+n), file, q(n))
-			} else {
-				g.line(`if (-f %s) { set $%s %s; }`, q("$document_root${"+dir+"}"+n), file, q("${"+dir+"}"+n))
-			}
+		g.indexBlock(d, d.IndexAt, d.Index, conds, autoindex(d))
+	}
+}
+
+// indexNames reports whether a DirectoryIndex list translates, with a note when it does not.
+func (g *gen) indexNames(d *Dir, line int, names []string) bool {
+	if len(names) == 1 && strings.EqualFold(names[0], "disabled") {
+		g.note(d.File, line, "DirectoryIndex disabled в %s: у nginx файлы каталога по умолчанию задаёт index в location; перенесите вручную", d.Path)
+		return false
+	}
+	if slices.ContainsFunc(names, func(n string) bool { return strings.ContainsAny(n, "$?") || strings.EqualFold(n, "disabled") }) {
+		g.note(d.File, line, "DirectoryIndex %s: имена с «$», «?» и disabled в списке не переводятся", strings.Join(names, " "))
+		return false
+	}
+	return true
+}
+
+// indexBlock writes the emulation of one DirectoryIndex for directories matching conds.
+func (g *gen) indexBlock(d *Dir, line int, names []string, conds []ncond, autoindex bool) {
+	dir, file := g.nextVar("ix"), g.nextVar("ixf")
+	conds = append(slices.Clone(conds), ncond{pos: "-d $request_filename", neg: "!-d $request_filename"})
+	g.from(d.File, line)
+	g.line("# DirectoryIndex: первый существующий файл из списка, как у Apache (подзапрос — внутреннее перенаправление)")
+	g.line(`set $%s "";`, dir)
+	g.line(`set $%s "";`, file)
+	g.gate("ixd", conds, fmt.Sprintf("set $%s $uri;", dir))
+	// last listed first: an earlier existing name overwrites the variable. With $dir empty a relative name gives a
+	// value without the leading «/», which the final check skips.
+	for i := len(names) - 1; i >= 0; i-- {
+		n := names[i]
+		if strings.HasPrefix(n, "/") {
+			g.line(`if (-f %s) { set $%s %s; }`, q("$document_root"+n), file, q(n))
+		} else {
+			g.line(`if (-f %s) { set $%s %s; }`, q("$document_root${"+dir+"}"+n), file, q("${"+dir+"}"+n))
 		}
-		g.gate("ixr", []ncond{{pos: "$" + dir + ` != ""`, neg: "$" + dir + ` = ""`}, {pos: "$" + file + ` ~ "^/"`, neg: "$" + file + ` !~ "^/"`}},
-			fmt.Sprintf("rewrite ^ $%s last;", file))
-		autoindex := d.Indexes > 0 || g.parent(d, func(x *Dir) bool { return x.Indexes > 0 }) != nil
-		if !autoindex {
-			g.line(`if ($%s != "") { return 403; }`, dir)
-		}
+	}
+	g.gate("ixr", []ncond{{pos: "$" + dir + ` != ""`, neg: "$" + dir + ` = ""`}, {pos: "$" + file + ` ~ "^/"`, neg: "$" + file + ` !~ "^/"`}},
+		fmt.Sprintf("rewrite ^ $%s last;", file))
+	if !autoindex {
+		g.line(`if ($%s != "") { return 403; }`, dir)
 	}
 }
 
@@ -3278,6 +3308,30 @@ func collapseHeaders(hs []Header) ([]Header, bool) {
 	return out, true
 }
 
+// ifDisjoint — two <If> condition lists that never hold together: a %{REQUEST_URI} match in each, and the regexes
+// match different paths (uriDisjoint).
+func ifDisjoint(p, q []IfCond) bool {
+	re := func(c IfCond) (string, bool) {
+		if c.Var != "REQUEST_URI" || c.Neg {
+			return "", false
+		}
+		if c.NC {
+			return "(?i)" + c.Re, true
+		}
+		return c.Re, true
+	}
+	for _, a := range p {
+		for _, b := range q {
+			if ra, ok := re(a); ok {
+				if rb, ok := re(b); ok && uriDisjoint(ra, rb) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
 func (g *gen) headers() {
 	for _, h := range g.onMatch {
 		g.from(h.file, h.line)
@@ -3299,6 +3353,14 @@ func (g *gen) headers() {
 		}
 	}
 	shared := map[string]string{}
+	// Header add of one name under conditions that never hold together (ToApache's form of one nginx variable with
+	// values by path): one variable again, since at most one of them adds the header
+	type addVar struct {
+		v   string
+		ifs [][]IfCond
+	}
+	adds := map[string]*addVar{}
+	addKey := func(h Header) string { return strings.ToLower(h.Name) + fmt.Sprint(h.Always, h.NgxOk) }
 	for _, d := range g.dirs {
 		for hi, h := range d.Headers {
 			if h.Action == "unset" && !h.Always && unsetBeforeAlwaysSet(d.Headers[hi:]) {
@@ -3422,6 +3484,12 @@ func (g *gen) headers() {
 					}
 					continue
 				}
+				addable := h.Action == "add" && !hok && d.Path == "/" && h.Files == "" && h.Env == "" && len(h.If) > 0
+				if a := adds[addKey(h)]; addable && a != nil && !slices.ContainsFunc(a.ifs, func(p []IfCond) bool { return !ifDisjoint(p, h.If) }) {
+					a.ifs = append(a.ifs, h.If)
+					g.gate("hg", conds, fmt.Sprintf("set $%s %s;", a.v, q(h.Value)))
+					continue
+				}
 				v := hv
 				if hok {
 					delete(g.hdrVar, &d.Headers[hi])
@@ -3430,6 +3498,9 @@ func (g *gen) headers() {
 				}
 				if h.Action == "set" {
 					shared[setKey(h)] = v
+				}
+				if addable {
+					adds[addKey(h)] = &addVar{v, [][]IfCond{h.If}}
 				}
 				g.line(`set $%s "";`, v)
 				g.gate("hg", conds, fmt.Sprintf("set $%s %s;", v, q(h.Value)))

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package convcli is the command line of the .htaccess ⇄ nginx rules converter: flags, reading site files and
-// directories, output (text or JSON) and writing .htaccess. Messages are in Russian (RU) or English (EN).
+// directories, output (text or JSON) and writing .htaccess. Messages, notes and output comments are in the language of
+// --lang or the locale (dictionaries in the webrules/i18n package).
 package convcli
 
 import (
@@ -17,111 +18,45 @@ import (
 	"strings"
 
 	"github.com/HearthPanel/htconv/webrules"
+	"github.com/HearthPanel/htconv/webrules/i18n"
 )
 
 // MaxFile: .htaccess files and nginx directives over 4 MB are clearly not rules.
 const MaxFile = 4 << 20
 
-// Lang is the message language: RU or EN.
-type Lang int
+// Lang is a language code: the name of a dictionary i18n/<code>.json of the webrules package ("ru", "en", …).
+type Lang = string
 
 const (
-	RU Lang = iota
-	EN
+	RU Lang = "ru"
+	EN Lang = "en"
 )
 
-type msgs struct {
-	from, to, headersMore, nginx, panelAuth, phpPass, front, merge, builtin, layout, out, json         string
-	needPath, layoutVal, dirs, outOnly, note, tooBig, noFiles, outside, busy, mapFlag, mapVal, mapOnly string
-	lang, langVal, notFound, noAccess, isDir                                                           string
-}
+// msgs gives a command line message of one language (English when that language lacks it).
+type msgs func(key string) string
 
-var text = [...]msgs{
-	RU: {
-		from:        "apache (файл .htaccess или каталог сайта со всеми .htaccess) или nginx (директивы уровня server)",
-		to:          "nginx или apache",
-		headersMore: "в nginx назначения есть headers-more (more_set_headers); то же, что --nginx headers-more",
-		nginx:       "nginx назначения: headers-more (модуль headers-more), merge (nginx.org 1.29.3+, add_header_inherit merge; по умолчанию) или plain (без модуля, до 1.29.3)",
-		panelAuth:   "защиту паролем включают в панели хостинга: AuthType / AuthUserFile только в заметки",
-		phpPass:     "PHP-FPM сайта назначения (значение fastcgi_pass, например unix:/run/php/site.sock): цели «скрипт.php/путь» получают свой location с PATH_INFO",
-		front:       "фронт-контроллер сайта назначения, например /index.php: такой же FallbackResource не переводится",
-		merge:       "в nginx источника add_header_inherit merge: заголовки server действуют и в location",
-		builtin:     "регулярный location сервера-источника вне переводимого текста, например '\\.php$' (можно несколько)",
-		layout:      "nginx → apache: single — один корневой .htaccess (директивы location внутри <If>), dirs — директивы простых location /каталог/ в .htaccess этих каталогов",
-		out:         "каталог сайта, куда записать .htaccess (существующие не перезаписываются); без него — в вывод",
-		json:        "вывод в JSON: {text, files, notes}",
-		needPath:    "нужен один путь (или «-» — стандартный ввод)",
-		layoutVal:   "--layout single или dirs",
-		dirs:        "--from apache --to nginx или --from nginx --to apache",
-		outOnly:     "--out — только для --to apache",
-		note:        "заметка:",
-		tooBig:      "%s: больше %d байт",
-		noFiles:     "%s: файлов .htaccess нет",
-		outside:     "%s: путь вне каталога сайта",
-		busy:        "уже есть %s — не перезаписываю и не сливаю; перенесите правила вручную или выведите их без --out",
-		mapFlag:     "таблица RewriteMap для ${ИМЯ:ключ}: ИМЯ=ФАЙЛ (txt) или ИМЯ=dbm:ФАЙЛ (текстовый исходник для httxt2dbm); можно несколько",
-		mapVal:      "--map %q: нужно ИМЯ=ФАЙЛ или ИМЯ=dbm:ФАЙЛ",
-		mapOnly:     "--map — только для --from apache --to nginx",
-		lang:        "язык сообщений: ru или en (по умолчанию — по LC_ALL, LC_MESSAGES, LANG); заметки ядра пока только на русском",
-		langVal:     "--lang ru или en",
-		notFound:    "%s: нет такого файла или каталога",
-		noAccess:    "%s: нет прав на чтение",
-		isDir:       "%s: это каталог, нужен файл",
-	},
-	EN: {
-		from:        "apache (an .htaccess file, or a site directory with all its .htaccess files) or nginx (server-level directives)",
-		to:          "nginx or apache",
-		headersMore: "the target nginx has headers-more (more_set_headers); same as --nginx headers-more",
-		nginx:       "target nginx: headers-more (headers-more module), merge (nginx.org 1.29.3+, add_header_inherit merge; default) or plain (no module, before 1.29.3)",
-		panelAuth:   "password protection is set up in the hosting panel: AuthType / AuthUserFile go to notes only",
-		phpPass:     "PHP-FPM of the target site (fastcgi_pass value, e.g. unix:/run/php/site.sock): \"script.php/path\" targets get their own location with PATH_INFO",
-		front:       "front controller of the target site, e.g. /index.php: the same FallbackResource is not converted",
-		merge:       "the source nginx has add_header_inherit merge: server-level headers apply inside locations too",
-		builtin:     "a regex location of the source server outside the converted text, e.g. '\\.php$' (repeatable)",
-		layout:      "nginx → apache: single — one root .htaccess (location directives inside <If>), dirs — directives of plain location /dir/ go to that directory's .htaccess",
-		out:         "site directory to write .htaccess files to (existing files are never overwritten); without it — standard output",
-		json:        "JSON output: {text, files, notes}",
-		needPath:    "exactly one path is needed (or \"-\" for standard input)",
-		layoutVal:   "--layout single or dirs",
-		dirs:        "--from apache --to nginx or --from nginx --to apache",
-		outOnly:     "--out works only with --to apache",
-		note:        "note:",
-		tooBig:      "%s: larger than %d bytes",
-		noFiles:     "%s: no .htaccess files",
-		outside:     "%s: path outside the site directory",
-		busy:        "%s already exist(s) — not overwriting or merging; move the rules by hand or print them without --out",
-		mapFlag:     "RewriteMap table for ${NAME:key}: NAME=FILE (txt) or NAME=dbm:FILE (the text source for httxt2dbm); repeatable",
-		mapVal:      "--map %q: expected NAME=FILE or NAME=dbm:FILE",
-		mapOnly:     "--map works only with --from apache --to nginx",
-		lang:        "message language: ru or en (default: from LC_ALL, LC_MESSAGES, LANG); converter notes are in Russian for now",
-		langVal:     "--lang ru or en",
-		notFound:    "%s: no such file or directory",
-		noAccess:    "%s: permission denied",
-		isDir:       "%s: is a directory, a file is needed",
-	},
-}
+func messages(lang Lang) msgs { return func(k string) string { return i18n.CLI(lang, k) } }
 
 // LangFromEnv picks the language like other command line tools: the first set variable of LC_ALL, LC_MESSAGES,
-// LANG; "ru…" gives RU, another locale EN, none (or C / POSIX) gives def.
+// LANG gives the language of its locale ("ru_RU.UTF-8" → ru); C / POSIX or none gives def. A locale language without a
+// dictionary gives English without a warning: --lang warns, a locale does not.
 func LangFromEnv(def Lang, getenv func(string) string) Lang {
 	for _, v := range []string{"LC_ALL", "LC_MESSAGES", "LANG"} {
 		if l := getenv(v); l != "" {
-			return parseLocale(l, def)
+			switch code := i18n.FromLocale(l); {
+			case code == "":
+				return def
+			case i18n.Has(code):
+				return code
+			}
+			return EN
 		}
 	}
 	return def
 }
 
-func parseLocale(l string, def Lang) Lang {
-	l = strings.ToLower(l)
-	switch {
-	case strings.HasPrefix(l, "ru"):
-		return RU
-	case l == "c" || l == "posix" || strings.HasPrefix(l, "c.") || strings.HasPrefix(l, "posix."):
-		return def
-	}
-	return EN
-}
+// Langs lists the available languages for the help: "en, ru".
+func Langs() string { return strings.Join(i18n.Langs(), ", ") }
 
 // langArg finds --lang in args before parsing, so that the flags help and errors are already in that language.
 func langArg(args []string) (string, bool) {
@@ -141,6 +76,21 @@ func langArg(args []string) (string, bool) {
 	return "", false
 }
 
+// PickLang applies --lang from args over the default: a language without a dictionary gives English and one warning
+// line on stderr.
+func PickLang(lang Lang, args []string, stderr io.Writer) Lang {
+	v, ok := langArg(args)
+	if !ok {
+		return lang
+	}
+	if v = strings.ToLower(strings.TrimSpace(v)); i18n.Has(v) {
+		return v
+	}
+	// in the language of the output that follows, not of the locale
+	fmt.Fprintf(stderr, i18n.CLI(EN, "noLang")+"\n", v)
+	return EN
+}
+
 type multiFlag []string
 
 func (m *multiFlag) String() string     { return strings.Join(*m, ",") }
@@ -149,36 +99,27 @@ func (m *multiFlag) Set(v string) error { *m = append(*m, v); return nil }
 // Run parses flags and translates; name is the command name for the flags help ("rules convert", "convert"); lang
 // is the default language, --lang overrides it. Exit codes: 0 done, 1 read, parse or write error, 2 invalid arguments.
 func Run(lang Lang, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
-	if v, ok := langArg(args); ok {
-		switch v {
-		case "ru":
-			lang = RU
-		case "en":
-			lang = EN
-		default:
-			fmt.Fprintln(stderr, text[lang].langVal)
-			return 2
-		}
-	}
-	m := text[lang]
+	lang = PickLang(lang, args, stderr)
+	m := messages(lang)
+	tr := func(s string) string { t, _ := i18n.Text(s, lang); return t }
 	fl := flag.NewFlagSet(name, flag.ContinueOnError)
 	fl.SetOutput(stderr)
-	fl.String("lang", "", m.lang)
-	from := fl.String("from", "", m.from)
-	to := fl.String("to", "", m.to)
-	headersMore := fl.Bool("headers-more", false, m.headersMore)
-	target := fl.String("nginx", "", m.nginx)
-	panelAuth := fl.Bool("panel-auth", false, m.panelAuth)
-	phpPass := fl.String("php-pass", "", m.phpPass)
-	front := fl.String("front", "", m.front)
-	merge := fl.Bool("header-inherit-merge", false, m.merge)
+	fl.String("lang", "", fmt.Sprintf(m("lang"), Langs()))
+	from := fl.String("from", "", m("from"))
+	to := fl.String("to", "", m("to"))
+	headersMore := fl.Bool("headers-more", false, m("headersMore"))
+	target := fl.String("nginx", "", m("nginx"))
+	panelAuth := fl.Bool("panel-auth", false, m("panelAuth"))
+	phpPass := fl.String("php-pass", "", m("phpPass"))
+	front := fl.String("front", "", m("front"))
+	merge := fl.Bool("header-inherit-merge", false, m("merge"))
 	var builtin multiFlag
-	fl.Var(&builtin, "builtin-location", m.builtin)
+	fl.Var(&builtin, "builtin-location", m("builtin"))
 	var mapFiles multiFlag
-	fl.Var(&mapFiles, "map", m.mapFlag)
-	layout := fl.String("layout", "single", m.layout)
-	outDir := fl.String("out", "", m.out)
-	asJSON := fl.Bool("json", false, m.json)
+	fl.Var(&mapFiles, "map", m("mapFlag"))
+	layout := fl.String("layout", "single", m("layout"))
+	outDir := fl.String("out", "", m("out"))
+	asJSON := fl.Bool("json", false, m("json"))
 	if err := fl.Parse(args); err != nil {
 		if err == flag.ErrHelp {
 			return 0
@@ -186,7 +127,7 @@ func Run(lang Lang, name string, args []string, stdin io.Reader, stdout, stderr 
 		return 2
 	}
 	if fl.NArg() != 1 {
-		fmt.Fprintln(stderr, m.needPath)
+		fmt.Fprintln(stderr, m("needPath"))
 		return 2
 	}
 	path := fl.Arg(0)
@@ -195,17 +136,17 @@ func Run(lang Lang, name string, args []string, stdin io.Reader, stdout, stderr 
 	case *from == "apache" && *to == "nginx":
 		dirs, err := loadHtaccess(m, path, stdin)
 		if err != nil {
-			fmt.Fprintln(stderr, err)
+			fmt.Fprintln(stderr, tr(err.Error()))
 			return 1
 		}
-		maps, code := loadMaps(m, mapFiles, stderr)
+		maps, code := loadMaps(m, tr, mapFiles, stderr)
 		if code != 0 {
 			return code
 		}
 		res = webrules.ToNginx(dirs, webrules.Options{FrontController: *front, HeadersMore: *headersMore, NginxTarget: *target, PanelAuth: *panelAuth, PHPPass: *phpPass, Maps: maps})
 	case *from == "nginx" && *to == "apache":
 		if len(mapFiles) > 0 {
-			fmt.Fprintln(stderr, m.mapOnly)
+			fmt.Fprintln(stderr, m("mapOnly"))
 			return 2
 		}
 		text, name, err := readRules(m, path, stdin)
@@ -215,21 +156,22 @@ func Run(lang Lang, name string, args []string, stdin io.Reader, stdout, stderr 
 		}
 		ds, err := webrules.ParseNginx(text)
 		if err != nil {
-			fmt.Fprintf(stderr, "%s: %v\n", name, err)
+			fmt.Fprintf(stderr, "%s: %s\n", name, tr(err.Error()))
 			return 1
 		}
 		if *layout != "single" && *layout != "dirs" {
-			fmt.Fprintln(stderr, m.layoutVal)
+			fmt.Fprintln(stderr, m("layoutVal"))
 			return 2
 		}
 		res = webrules.ToApache(ds, webrules.ApacheOptions{File: name, BuiltinRegex: builtin, HeaderInheritMerge: *merge, Split: *layout == "dirs"})
 	default:
-		fmt.Fprintln(stderr, m.dirs)
+		fmt.Fprintln(stderr, m("dirs"))
 		return 2
 	}
+	res = webrules.LocalizeResult(res, lang)
 	if *outDir != "" {
 		if *to != "apache" {
-			fmt.Fprintln(stderr, m.outOnly)
+			fmt.Fprintln(stderr, m("outOnly"))
 			return 2
 		}
 		if err := writeHtaccess(m, *outDir, res); err != nil {
@@ -237,7 +179,7 @@ func Run(lang Lang, name string, args []string, stdin io.Reader, stdout, stderr 
 			return 1
 		}
 		for _, n := range res.Notes {
-			fmt.Fprintln(stderr, m.note, n)
+			fmt.Fprintln(stderr, m("note"), n)
 		}
 		return 0
 	}
@@ -246,6 +188,8 @@ func Run(lang Lang, name string, args []string, stdin io.Reader, stdout, stderr 
 			File string `json:"file"`
 			Line int    `json:"line"`
 			Text string `json:"text"`
+			// Src is the source (Russian) note when text is a translation.
+			Src string `json:"src,omitempty"`
 		}
 		out := struct {
 			Text  string            `json:"text"`
@@ -253,7 +197,7 @@ func Run(lang Lang, name string, args []string, stdin io.Reader, stdout, stderr 
 			Notes []note            `json:"notes"`
 		}{Text: res.Text, Files: res.Files, Notes: []note{}}
 		for _, n := range res.Notes {
-			out.Notes = append(out.Notes, note{n.File, n.Line, n.Text})
+			out.Notes = append(out.Notes, note{n.File, n.Line, n.Text, n.Src})
 		}
 		enc := json.NewEncoder(stdout)
 		enc.SetIndent("", "  ")
@@ -269,13 +213,13 @@ func Run(lang Lang, name string, args []string, stdin io.Reader, stdout, stderr 
 		fmt.Fprintf(stdout, "\n# ---- %s ----\n%s", f, res.Files[f])
 	}
 	for _, n := range res.Notes {
-		fmt.Fprintln(stderr, m.note, n)
+		fmt.Fprintln(stderr, m("note"), n)
 	}
 	return 0
 }
 
 // loadMaps loads RewriteMap tables from --map NAME=[txt:|dbm:]FILE flags.
-func loadMaps(m msgs, specs []string, stderr io.Writer) (map[string]*webrules.Map, int) {
+func loadMaps(m msgs, tr func(string) string, specs []string, stderr io.Writer) (map[string]*webrules.Map, int) {
 	if len(specs) == 0 {
 		return nil, 0
 	}
@@ -283,7 +227,7 @@ func loadMaps(m msgs, specs []string, stderr io.Writer) (map[string]*webrules.Ma
 	for _, sp := range specs {
 		name, file, ok := strings.Cut(sp, "=")
 		if !ok || name == "" || file == "" || file == "-" {
-			fmt.Fprintf(stderr, m.mapVal+"\n", sp)
+			fmt.Fprintf(stderr, m("mapVal")+"\n", sp)
 			return nil, 2
 		}
 		kind := webrules.MapTxt
@@ -299,7 +243,7 @@ func loadMaps(m msgs, specs []string, stderr io.Writer) (map[string]*webrules.Ma
 		}
 		mp, err := webrules.ParseMap(base, kind, data)
 		if err != nil {
-			fmt.Fprintln(stderr, err)
+			fmt.Fprintln(stderr, tr(err.Error()))
 			return nil, 1
 		}
 		maps[name] = mp
@@ -311,9 +255,9 @@ func loadMaps(m msgs, specs []string, stderr io.Writer) (map[string]*webrules.Ma
 func fileErr(m msgs, path string, err error) error {
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
-		return fmt.Errorf(m.notFound, path)
+		return fmt.Errorf(m("notFound"), path)
 	case errors.Is(err, fs.ErrPermission):
-		return fmt.Errorf(m.noAccess, path)
+		return fmt.Errorf(m("noAccess"), path)
 	}
 	return err
 }
@@ -328,7 +272,7 @@ func readRules(m msgs, path string, stdin io.Reader) (string, string, error) {
 		}
 		defer f.Close()
 		if st, err := f.Stat(); err == nil && st.IsDir() {
-			return "", "", fmt.Errorf(m.isDir, path)
+			return "", "", fmt.Errorf(m("isDir"), path)
 		}
 		r, name = f, filepath.Base(path)
 	}
@@ -337,7 +281,7 @@ func readRules(m msgs, path string, stdin io.Reader) (string, string, error) {
 		return "", "", err
 	}
 	if len(b) > MaxFile {
-		return "", "", fmt.Errorf(m.tooBig, name, MaxFile)
+		return "", "", fmt.Errorf(m("tooBig"), name, MaxFile)
 	}
 	return string(b), name, nil
 }
@@ -399,11 +343,12 @@ func loadHtaccess(m msgs, path string, stdin io.Reader) ([]*webrules.Dir, error)
 		dirs = append(dirs, d)
 	}
 	if len(dirs) == 0 {
-		return nil, fmt.Errorf(m.noFiles, path)
+		return nil, fmt.Errorf(m("noFiles"), path)
 	}
 	return dirs, nil
 }
 
+// localize puts the result into the output language: the "# …" comments of the text and files, and the notes.
 func sortedKeys(m map[string]string) []string {
 	var k []string
 	for f := range m {
@@ -423,14 +368,14 @@ func writeHtaccess(m msgs, root string, res webrules.Result) error {
 	var busy []string
 	for _, f := range sortedKeys(files) {
 		if strings.Contains(f, "..") || filepath.IsAbs(f) {
-			return fmt.Errorf(m.outside, f)
+			return fmt.Errorf(m("outside"), f)
 		}
 		if _, err := os.Lstat(filepath.Join(root, f)); err == nil {
 			busy = append(busy, f)
 		}
 	}
 	if len(busy) > 0 {
-		return fmt.Errorf(m.busy, strings.Join(busy, ", "))
+		return fmt.Errorf(m("busy"), strings.Join(busy, ", "))
 	}
 	for _, f := range sortedKeys(files) {
 		p := filepath.Join(root, f)

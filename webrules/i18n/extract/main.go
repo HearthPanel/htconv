@@ -1,0 +1,29 @@
+// SPDX-License-Identifier: Apache-2.0
+
+// Command extract writes the translation catalog of the core strings:
+//
+//	go run ./extract <webrules directory> <messages.json>
+package main
+
+import (
+	"fmt"
+	"os"
+
+	"github.com/HearthPanel/htconv/webrules/i18n/catalog"
+)
+
+func main() {
+	if len(os.Args) != 3 {
+		fmt.Fprintln(os.Stderr, "usage: extract <webrules dir> <messages.json>")
+		os.Exit(2)
+	}
+	msgs, err := catalog.Extract(os.Args[1])
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	if err := os.WriteFile(os.Args[2], catalog.JSON(msgs), 0o644); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}

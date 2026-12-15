@@ -31,10 +31,10 @@ export const PAGES: Record<string, string> = {
 /** CMS pages (cms/*.json): page key "cms:<id>", address <id>-htaccess-to-nginx.html. */
 export const CMS: CmsPage[] = loadCms()
 /** Exact translations of the CMS rules: set by the plugin before pages are rendered (the core starts asynchronously). */
-let cmsConv: Map<string, ConvertResult> | null = null
+let cmsConv: Map<string, Record<string, ConvertResult>> | null = null
 
 export async function prepareCms(): Promise<void> {
-  cmsConv ??= await convertCms(CMS)
+  cmsConv ??= await convertCms(CMS, LANG_CODES)
 }
 
 function cmsOf(page: string): CmsPage | undefined {
@@ -280,7 +280,7 @@ function cmsBlock(page: string, lang: LangCode, dict: Record<string, string>): s
   if (page === 'cms') return cmsListHtml(CMS, lang)
   const cms = cmsOf(page)
   if (!cms) return ''
-  const conv = cmsConv?.get(cms.id)
+  const conv = cmsConv?.get(cms.id)?.[lang]
   if (!conv) throw new Error('cms: the core has not converted the rules yet (prepareCms)')
   return cmsPageHtml(cms, lang, needer(dict), conv, CMS)
 }

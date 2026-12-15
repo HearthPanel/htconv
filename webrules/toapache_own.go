@@ -24,6 +24,7 @@ type andRule struct {
 	op, re string    // the $uri check (RewriteRule pattern); op "" means no pattern
 	items  []andItem // conditions in order
 	ns     bool      // the rule does not apply to subrequests ([NS], [R]): $hp_sub
+	relPfx string    // base of a relative target in a subdirectory (ToNginx absTarget): Apache's root .htaccess has "/"
 }
 
 type andItem struct {
@@ -93,8 +94,13 @@ func setVar(x NDirective) (name, val string, ok bool) {
 }
 
 func dropVar(n string) bool {
-	return ownDrop[n] || strings.HasPrefix(n, "hp_xf") || hpHdrRe.MatchString(n) || hpGuardRe.MatchString(n)
+	return ownDrop[n] || strings.HasPrefix(n, "hp_xf") || hpHdrRe.MatchString(n) || hpGuardRe.MatchString(n) ||
+		hpExrGuardRe.MatchString(n)
 }
+
+// hpExrGuardRe — the guards of the redirect expiry ($hp_exr, ToNginx's rd.gate «exr»): Apache's mod_expires sets the
+// lifetime of a redirect by itself
+var hpExrGuardRe = regexp.MustCompile(`^hp_exr\d+$`)
 
 var hpOkRe = regexp.MustCompile(`^hp_ho\d+$`)
 
@@ -161,6 +167,9 @@ func (c *acv) exclusive(defs []hdef) (vals []string, pieces [][]gterm, ok bool) 
 		}
 		cur := [][]gterm{d.terms}
 		for _, l := range defs[i+1:] {
+			if termsDisjoint(d.terms, l.terms) {
+				continue
+			}
 			var neg [][]gterm
 			for k, t := range l.terms {
 				neg = append(neg, append(append([]gterm{}, l.terms[:k]...), gterm{a: t.a, neg: !t.neg}))
@@ -183,6 +192,139 @@ func (c *acv) exclusive(defs []hdef) (vals []string, pieces [][]gterm, ok bool) 
 		}
 	}
 	return vals, pieces, true
+}
+
+// termsDisjoint — two conjunctions that never hold together: each has a positive $uri regex, and the two regexes
+// match different paths (see uriDisjoint). Then a later value needs no negation in exclusive().
+func termsDisjoint(p, q []gterm) bool {
+	for _, a := range p {
+		for _, b := range q {
+			if ra, ok := posURI(a); ok {
+				if rb, ok := posURI(b); ok && uriDisjoint(ra, rb) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// posURI — the regex of a term that holds when $uri matches it (case folded for ~*).
+func posURI(t gterm) (string, bool) {
+	if len(t.a) != 3 || t.a[0] != "$uri" {
+		return "", false
+	}
+	switch op := t.a[1]; {
+	case (op == "~" || op == "~*") && !t.neg, (op == "!~" || op == "!~*") && t.neg:
+		if strings.HasSuffix(op, "*") {
+			return "(?i)" + t.a[2], true
+		}
+		return t.a[2], true
+	}
+	return "", false
+}
+
+var (
+	reLitPrefix = regexp.MustCompile(`^(?:\(\?i\))?\^((?:[A-Za-z0-9_/-]|\\\.)*)`)
+	reExtSuffix = regexp.MustCompile(`\\\.\((?:\?:)?([A-Za-z0-9|?]+)\)\$\)*$`)
+)
+
+// uriDisjoint — two regexes without top-level alternation that cannot match the same path: their literal prefixes
+// after ^ diverge, or both end in \.(ext|…)$ with no common extension (the extensions hold no dot, so the path's
+// ending names one of them).
+func uriDisjoint(a, b string) bool {
+	if topAlt(a) || topAlt(b) {
+		return false
+	}
+	fold := strings.HasPrefix(a, "(?i)") || strings.HasPrefix(b, "(?i)") ||
+		strings.Contains(a, "(?i)") || strings.Contains(b, "(?i)")
+	if pa, pb := reLitPrefix.FindStringSubmatch(a), reLitPrefix.FindStringSubmatch(b); pa != nil && pb != nil {
+		x, y := strings.ReplaceAll(pa[1], `\.`, "."), strings.ReplaceAll(pb[1], `\.`, ".")
+		if strings.HasPrefix(a, "(?i)") || strings.HasPrefix(b, "(?i)") {
+			x, y = strings.ToLower(x), strings.ToLower(y)
+		}
+		if !strings.HasPrefix(x, y) && !strings.HasPrefix(y, x) {
+			return true
+		}
+	}
+	ea, eb := reExtSuffix.FindStringSubmatch(a), reExtSuffix.FindStringSubmatch(b)
+	if ea == nil || eb == nil {
+		return false
+	}
+	xa, ok1 := expandExts(ea[1], fold)
+	xb, ok2 := expandExts(eb[1], fold)
+	if !ok1 || !ok2 {
+		return false
+	}
+	for e := range xa {
+		if xb[e] {
+			return false
+		}
+	}
+	return true
+}
+
+// expandExts — "jpe?g|svgz?|png" as the set of literal extensions; only a single optional character is understood.
+func expandExts(alts string, fold bool) (map[string]bool, bool) {
+	out := map[string]bool{}
+	for _, alt := range strings.Split(alts, "|") {
+		words := []string{""}
+		for i := 0; i < len(alt); i++ {
+			ch := alt[i]
+			if ch == '?' {
+				return nil, false
+			}
+			if i+1 < len(alt) && alt[i+1] == '?' {
+				var more []string
+				for _, w := range words {
+					more = append(more, w, w+string(ch))
+				}
+				words = more
+				i++
+				continue
+			}
+			for k := range words {
+				words[k] += string(ch)
+			}
+		}
+		for _, w := range words {
+			if w == "" {
+				return nil, false
+			}
+			if fold {
+				w = strings.ToLower(w)
+			}
+			out[w] = true
+		}
+	}
+	if len(out) > 64 {
+		return nil, false
+	}
+	return out, true
+}
+
+// topAlt — the regex has an alternation outside groups and character classes.
+func topAlt(re string) bool {
+	depth, class := 0, false
+	for i := 0; i < len(re); i++ {
+		switch c := re[i]; {
+		case c == '\\':
+			i++
+		case class:
+			if c == ']' {
+				class = false
+			}
+		case c == '[':
+			class = true
+		case c == '(':
+			depth++
+		case c == ')':
+			depth--
+		case c == '|' && depth == 0:
+			return true
+		}
+	}
+	return false
 }
 
 // joinTerms — the conjunction of two lists without repeats; live is false when it holds a condition and its negation.
@@ -249,10 +391,190 @@ func (c *acv) own(ds []NDirective) []NDirective {
 		}
 	}
 	ds = c.ownAuth(ds)
+	ds = c.ownAccess(ds)
+	ds = c.ownIndex(ds)
 	ds = c.ownExpires(ds)
 	ds = c.ownMaxAge(ds)
 	ds = c.ownFilter(ds, true)
 	return c.ownRules(ds)
+}
+
+var accessVarRe = regexp.MustCompile(`^hp_(?:a|lm)\d+$`)
+
+// ownAccess restores a denial from ToNginx's access gates (gen.access, LimitExcept «lm»): `set $hp_aN 1;`,
+// `if (cond) { set $hp_aN 0; }` for each exception, `if ($hp_aN = 1) { return 403; }` becomes
+// <If "not cond && …"> Require all denied </If>, which ToNginx reads back as the same gate. Apache checks access before
+// mod_rewrite, as the original Require did; the literal translation went through an environment variable per gate
+// and doubled the variables of the next round.
+func (c *acv) ownAccess(ds []NDirective) []NDirective {
+	var out []NDirective
+	for i := 0; i < len(ds); i++ {
+		n, v, ok := setVar(ds[i])
+		if !ok || v != "1" || !accessVarRe.MatchString(n) {
+			out = append(out, ds[i])
+			continue
+		}
+		var terms []string
+		k := i + 1
+		for ; k < len(ds); k++ {
+			x := ds[k]
+			if x.Name != "if" || len(x.Block) != 1 || !isSetTo(x.Block[0], n, "0") {
+				break
+			}
+			t, ok := c.guardTerm(ifArgs(x), true)
+			if !ok {
+				terms = nil
+				break
+			}
+			terms = append(terms, t)
+		}
+		if k >= len(ds) || len(terms) == 0 || ds[k].Name != "if" || len(ds[k].Block) != 1 ||
+			!slices.Equal(ifArgs(ds[k]), []string{"$" + n, "=", "1"}) ||
+			ds[k].Block[0].Name != "return" || !slices.Equal(ds[k].Block[0].Args, []string{"403"}) {
+			out = append(out, ds[i])
+			continue
+		}
+		c.other = append(c.other, fmt.Sprintf("# %s:%d", c.o.File, ds[i].Line),
+			"<If "+aqq(strings.Join(terms, " && "))+">", "    Require all denied", "</If>")
+		i = k
+	}
+	return out
+}
+
+var (
+	ixVarRe  = regexp.MustCompile(`^hp_ix\d+$`)
+	ixfVarRe = regexp.MustCompile(`^hp_ixf\d+$`)
+	ixdVarRe = regexp.MustCompile(`^hp_ixd\d+$`)
+	ixrVarRe = regexp.MustCompile(`^hp_ixr(\d+)$`)
+)
+
+// ownIndex restores DirectoryIndex from ToNginx's emulation (gen.indexes): `set $hp_ixA ""; set $hp_ixfB "";` the
+// gate $hp_ixdC (the directory's URL and -d), `if (-f …) { set $hp_ixfB … }` for each name (last listed first), the
+// gate $hp_ixrD, the index file's cache expiry (indexExpiry, variables …_iD), `rewrite ^ $hp_ixfB last` and the 403
+// without a listing. Apache looks for the index file itself, so the block becomes
+// <If "directory URL"> DirectoryIndex names </If>, which ToNginx reads back (Dir.IfIndex).
+func (c *acv) ownIndex(ds []NDirective) []NDirective {
+	var out []NDirective
+	for i := 0; i < len(ds); i++ {
+		if k, lines, ok := c.indexBlock(ds[i:]); ok {
+			c.other = append(c.other, lines...)
+			i += k - 1
+			continue
+		}
+		out = append(out, ds[i])
+	}
+	return out
+}
+
+// indexBlock parses one ToNginx DirectoryIndex block at the start of seq: the number of directives and the lines.
+func (c *acv) indexBlock(seq []NDirective) (int, []string, bool) {
+	at := func(j int) NDirective {
+		if j < len(seq) {
+			return seq[j]
+		}
+		return NDirective{}
+	}
+	blockSet := func(x NDirective) (string, string, bool) {
+		if x.Name != "if" || len(x.Block) != 1 {
+			return "", "", false
+		}
+		return setVar(x.Block[0])
+	}
+	dir, v, ok := setVar(at(0))
+	if !ok || !ixVarRe.MatchString(dir) || v != "" {
+		return 0, nil, false
+	}
+	file, v, ok := setVar(at(1))
+	if !ok || !ixfVarRe.MatchString(file) || v != "" {
+		return 0, nil, false
+	}
+	gate, v, ok := setVar(at(2))
+	if !ok || !ixdVarRe.MatchString(gate) || v != "1" {
+		return 0, nil, false
+	}
+	j := 3
+	var conds []string
+	isDir := false
+	for ; ; j++ {
+		x := at(j)
+		n, v, ok := blockSet(x)
+		if !ok || n != gate || v != "0" {
+			break
+		}
+		a := ifArgs(x)
+		if len(a) == 2 && a[0] == "!-d" && a[1] == "$request_filename" {
+			isDir = true
+			continue
+		}
+		e, ok := c.condTerm(a, true)
+		if !ok {
+			return 0, nil, false
+		}
+		conds = append(conds, e)
+	}
+	if !isDir || len(conds) == 0 {
+		return 0, nil, false
+	}
+	if n, v, ok := blockSet(at(j)); !ok || n != dir || v != "$uri" || !slices.Equal(ifArgs(at(j)), []string{"$" + gate, "=", "1"}) {
+		return 0, nil, false
+	}
+	j++
+	var names []string
+	for ; ; j++ {
+		x := at(j)
+		n, v, ok := blockSet(x)
+		a := ifArgs(x)
+		if !ok || n != file || len(a) != 2 || a[0] != "-f" {
+			break
+		}
+		name, rel := strings.CutPrefix(v, "${"+dir+"}")
+		if !rel && !strings.HasPrefix(v, "/") || a[1] != "$document_root"+v || name == "" {
+			return 0, nil, false
+		}
+		names = append([]string{name}, names...)
+	}
+	if len(names) == 0 {
+		return 0, nil, false
+	}
+	ready, v, ok := setVar(at(j))
+	m := ixrVarRe.FindStringSubmatch(ready)
+	if !ok || m == nil || v != "1" {
+		return 0, nil, false
+	}
+	j++
+	for _, want := range [][]string{{"$" + dir, "=", ""}, {"$" + file, "!~", "^/"}} {
+		if n, v, ok := blockSet(at(j)); !ok || n != ready || v != "0" || !slices.Equal(ifArgs(at(j)), want) {
+			return 0, nil, false
+		}
+		j++
+	}
+	// the index file's cache expiry and the $hp_lk resets before the rewrite: Apache does both itself
+	sfx := regexp.MustCompile(`_i` + m[1] + `\b`)
+	for ; j < len(seq); j++ {
+		x := at(j)
+		n, v, ok := setVar(x)
+		if !ok {
+			n, v, ok = blockSet(x)
+		}
+		if ok && (sfx.MatchString(n) || sfx.MatchString(v) || n == "hp_lk") {
+			continue
+		}
+		if x.Name == "if" && slices.Equal(ifArgs(x), []string{"$hp_lk", "=", "1"}) {
+			continue
+		}
+		break
+	}
+	x := at(j)
+	if x.Name != "if" || len(x.Block) != 1 || !slices.Equal(ifArgs(x), []string{"$" + ready, "=", "1"}) ||
+		x.Block[0].Name != "rewrite" || !slices.Equal(x.Block[0].Args, []string{"^", "$" + file, "last"}) {
+		return 0, nil, false
+	}
+	j++
+	if x := at(j); x.Name == "if" && len(x.Block) == 1 && x.Block[0].Name == "return" &&
+		slices.Equal(x.Block[0].Args, []string{"403"}) && slices.Equal(ifArgs(x), []string{"$" + dir, "!=", ""}) {
+		j++
+	}
+	return j, []string{"<If " + aqq(strings.Join(conds, " && ")) + ">", "    DirectoryIndex " + strings.Join(names, " "), "</If>"}, true
 }
 
 type hmaxv struct{ act, sec, val string }
@@ -373,7 +695,7 @@ func (c *acv) ownFilter(ds []NDirective, top bool) []NDirective {
 			refs := condRefs(x)
 			drop := false
 			for n := range refs {
-				if ownCondDrop[n] {
+				if ownCondDrop[n] || hpExrGuardRe.MatchString(n) {
 					drop = true
 				}
 			}
@@ -579,9 +901,18 @@ type expEntry struct {
 	mask, typ, val string // typ: space-separated types (two for js); val: "access plus N seconds" or off
 	ext            string // "|"-separated extensions for by-type entries
 	cond           string // ap_expr of an "off" entry by a condition other than the file name (<If>)
+	// with cond and typ: a type's lifetime within a subdirectory, <If cond> ExpiresByType </If>
 }
 
 var hpExpGuardRe = regexp.MustCompile(`^hp_ex\d+$`)
+
+// apacheSameMime — extensions whose type in Apache's mime.types (httpd's own and Debian's /etc/mime.types) is the
+// same as nginx's: no AddType for them, ToNginx would only note it as not needed.
+var apacheSameMime = map[string]string{
+	"css": "text/css", "gif": "image/gif", "jpg": "image/jpeg", "jpeg": "image/jpeg", "png": "image/png",
+	"pdf": "application/pdf", "html": "text/html", "htm": "text/html", "txt": "text/plain", "flv": "video/x-flv",
+	"zip": "application/zip", "mp4": "video/mp4", "svg": "image/svg+xml", "webp": "image/webp",
+}
 
 // ownExpires — the server-level lifetime calculation "set $hp_exp off; … expires $hp_exp;" back to mod_expires.
 func (c *acv) ownExpires(ds []NDirective) []NDirective {
@@ -622,6 +953,7 @@ func (c *acv) ownExpires(ds []NDirective) []NDirective {
 	// set $hp_exN 1; if (!condition) { set $hp_exN 0; } …; if ($hp_exN = 1) { set $hp_exp off; } — ToNginx's
 	// "Header set Cache-Control" with an expr of several comparisons; nil = a condition not expressible
 	guards := map[string][]string{}
+	raw := map[string][][]string{} // the guards' nginx conditions, to recognize a type's lifetime in a subdirectory
 	for _, x := range ds[s+1 : e] {
 		if n, v, ok := setVar(x); ok && n == "hp_exp" {
 			if def = exp(v); def == "" {
@@ -641,6 +973,7 @@ func (c *acv) ownExpires(ds []NDirective) []NDirective {
 		if g, tracked := guards[n]; ok && tracked && v == "0" {
 			if t, ok := c.guardTerm(a, true); ok && g != nil {
 				guards[n] = append(g, t)
+				raw[n] = append(raw[n], a)
 			} else {
 				guards[n] = nil
 			}
@@ -658,9 +991,25 @@ func (c *acv) ownExpires(ds []NDirective) []NDirective {
 			ext := hpExtRe.FindStringSubmatch(a[2])[1]
 			ent.mask = `(?i)\.(?:` + ext + `)$`
 			ent.typ, ent.ext = typeByExt(ext), ext
-		} else if g := guards[strings.TrimPrefix(a[0], "$")]; val == "off" && len(a) == 3 && a[1] == "=" && a[2] == "1" && len(g) > 0 {
+		} else if g := guards[strings.TrimPrefix(a[0], "$")]; len(a) == 3 && a[1] == "=" && a[2] == "1" && len(g) > 0 {
+			// "off" from Header set Cache-Control, or a type's lifetime within a subdirectory (ToNginx re-applies
+			// ExpiresByType under the subdirectory's ExpiresDefault)
 			ent.cond = strings.Join(g, " && ")
-		} else if t, ok := c.condTerm(a, false); ok && val == "off" && len(a) == 3 && a[0] == "$uri" {
+			// ToNginx's ExpiresByType inside <If> (or of the subdirectory): one path condition and one extension
+			// back to <If "path"> ExpiresByType </If> — a type's lifetime, not one for every response of the
+			// extension, so it needs no redirect gate on the next round
+			if r := raw[strings.TrimPrefix(a[0], "$")]; len(r) == 2 && val != "off" {
+				for j, y := range r {
+					if len(y) == 3 && y[0] == "$uri" && y[1] == "!~*" && hpExtRe.MatchString(y[2]) {
+						ext := hpExtRe.FindStringSubmatch(y[2])[1]
+						if t := typeByExt(ext); t != "" && len(r[1-j]) == 3 && r[1-j][0] == "$uri" {
+							ent.cond, ent.typ, ent.ext = g[1-j], t, ext
+						}
+					}
+				}
+			}
+		} else if t, ok := c.condTerm(a, false); ok && len(a) == 3 && a[0] == "$uri" {
+			// a lifetime or "off" by path, e.g. a subdirectory: if ($uri ~ "^/dir(?:/|$)") { set $hp_exp "3600s"; }
 			ent.cond = t
 		} else {
 			bad = true
@@ -676,10 +1025,12 @@ func (c *acv) ownExpires(ds []NDirective) []NDirective {
 		}
 		ents = append(ents, ent)
 	}
-	// <If> sections merge after <FilesMatch>: an "off" by condition keeps its nginx meaning only after the lifetimes
+	// <If> sections merge after <FilesMatch> (and among themselves in order): an entry by condition keeps its nginx
+	// meaning only if no <FilesMatch> lifetime follows it
 	for i, x := range ents {
 		for _, y := range ents[i+1:] {
-			if x.cond != "" && y.val != "off" {
+			// a lifetime <If> also turns ExpiresActive back on, so a later <FilesMatch> "off" would lose too
+			if x.cond != "" && y.cond == "" && (y.val != "off" || x.val != "off") {
 				bad = true
 			}
 		}
@@ -693,6 +1044,9 @@ func (c *acv) ownExpires(ds []NDirective) []NDirective {
 	}
 	// extensions of the server's own types {}: their AddType comes from there
 	own := map[string]bool{}
+	for e := range c.keptExt {
+		own[e] = true
+	}
 	for _, x := range ds {
 		if x.Name == "types" {
 			for _, t := range x.Block {
@@ -702,10 +1056,33 @@ func (c *acv) ownExpires(ds []NDirective) []NDirective {
 			}
 		}
 	}
+	// nginx serves these extensions with its own mime.types; Apache's table depends on the distro (.rss:
+	// application/x-rss+xml, .ico: image/vnd.microsoft.icon) and then ExpiresByType misses.
+	added := map[string]bool{}
+	addType := func(t, exts string) {
+		if strings.Contains(t, " ") {
+			return
+		}
+		var add []string
+		for _, e := range strings.Split(exts, "|") {
+			if nginxMime[e] == t && !own[e] && !added[e] && apacheSameMime[e] != t {
+				add = append(add, "."+e)
+				added[e] = true
+			}
+		}
+		if len(add) > 0 {
+			lines = append(lines, "AddType "+t+" "+strings.Join(add, " "))
+		}
+	}
+	for _, x := range ents {
+		if x.cond != "" && x.typ != "" {
+			addType(x.typ, x.ext)
+		}
+	}
 	// In Apache a type beats ExpiresDefault of any <FilesMatch> section: ExpiresByType only if no <FilesMatch>
 	// with its own lifetime follows it (in nginx that one would override the type's lifetime).
 	for i, x := range ents {
-		if x.typ == "" || x.val == "off" {
+		if x.typ == "" || x.val == "off" || x.cond != "" {
 			continue
 		}
 		ok := true
@@ -715,19 +1092,7 @@ func (c *acv) ownExpires(ds []NDirective) []NDirective {
 			}
 		}
 		if ok {
-			// nginx serves these extensions with its own mime.types; Apache's table depends on the distro
-			// (.rss: application/x-rss+xml, .ico: image/vnd.microsoft.icon) and then ExpiresByType misses.
-			if t := x.typ; !strings.Contains(t, " ") {
-				var add []string
-				for _, e := range strings.Split(x.ext, "|") {
-					if nginxMime[e] == t && !own[e] {
-						add = append(add, "."+e)
-					}
-				}
-				if len(add) > 0 {
-					lines = append(lines, "AddType "+t+" "+strings.Join(add, " "))
-				}
-			}
+			addType(x.typ, x.ext)
 			for _, t := range strings.Fields(x.typ) {
 				lines = append(lines, "ExpiresByType "+t+" "+aq(x.val))
 			}
@@ -736,7 +1101,18 @@ func (c *acv) ownExpires(ds []NDirective) []NDirective {
 	}
 	for _, x := range ents {
 		if x.cond != "" {
-			lines = append(lines, "<If "+aqq(x.cond)+">", "    ExpiresActive Off", "</If>")
+			// "ExpiresActive On": an earlier "off" by condition must not keep the lifetime off
+			in := []string{"    ExpiresActive On", "    ExpiresDefault " + aq(x.val)}
+			if x.typ != "" {
+				in = in[:1]
+				for _, t := range strings.Fields(x.typ) {
+					in = append(in, "    ExpiresByType "+t+" "+aq(x.val))
+				}
+			}
+			if x.val == "off" {
+				in = []string{"    ExpiresActive Off"}
+			}
+			lines = append(append(append(lines, "<If "+aqq(x.cond)+">"), in...), "</If>")
 			continue
 		}
 		if x.mask == "" {
@@ -822,6 +1198,9 @@ func (c *acv) ownRules(ds []NDirective) []NDirective {
 			if m := hpRuleRe.FindStringSubmatch(n); m != nil {
 				r, pass, body, k, ok := c.andSeq(ds[i:], n)
 				if ok && !usedOutside(ds, i, i+k, n) && !c.mapReads(n) {
+					if r.relPfx != "" {
+						c.note(x.Line, "цель редиректа начинается с переменной: если её значение окажется относительным путём, Apache дополнит его «/», а не %s, как в исходных правилах", r.relPfx)
+					}
 					out = append(out, pass...)
 					c.ands = append(c.ands, r)
 					out = append(out, NDirective{Name: "hp_and", Args: []string{strconv.Itoa(len(c.ands) - 1)}, Line: x.Line, Block: body})
@@ -871,6 +1250,13 @@ func (c *acv) andSeq(seq []NDirective, v string) (r andRule, pass, body []NDirec
 	csaves := map[string]string{}
 	pvars := map[string]bool{}
 	if _, init, _ := setVar(seq[0]); init == "0" {
+		// set $v_N ""; — a group of the pattern that may not match ((.*)|$), used in a target with a variable prefix
+		for k < len(seq) && func() bool {
+			n, val, ok := setVar(seq[k])
+			return ok && val == "" && regexp.MustCompile(`^`+v+`_[0-9]$`).MatchString(n)
+		}() {
+			k++
+		}
 		if k >= len(seq) || seq[k].Name != "if" || len(seq[k].Block) == 0 || !isSetTo(seq[k].Block[0], v, "1") {
 			return r, nil, nil, 0, false
 		}
@@ -915,9 +1301,12 @@ loop:
 			}
 		case isSet && regexp.MustCompile(`^hp_p\d+$`).MatchString(n):
 			// prefix of a relative redirect target (ToNginx absTarget): Apache adds it by itself
-			j, ok := ownPrefix(seq[k:], n)
+			j, pfx, ok := ownPrefix(seq[k:], n)
 			if !ok {
 				return r, nil, nil, 0, false
+			}
+			if pfx != "/" {
+				r.relPfx = pfx
 			}
 			pvars[n] = true
 			k += j
@@ -1004,15 +1393,17 @@ loop:
 	return r, pass, body, k, true
 }
 
-// ownPrefix — ToNginx absTarget lines for the root: `set $hp_pK "${scheme}://${http_host}/"; set $hp_tN target; if
-// ($hp_tN ~ "^/") {…} [if ($hp_tN ~* "^scheme://") {…}]`. Returns the number of lines.
-func ownPrefix(seq []NDirective, pv string) (int, bool) {
-	if _, val, _ := setVar(seq[0]); val != "${scheme}://${http_host}/" || len(seq) < 3 {
-		return 0, false
+// ownPrefix — ToNginx absTarget lines: `set $hp_pK "${scheme}://${http_host}/DIR/"; set $hp_tN target; if
+// ($hp_tN ~ "^/") {…} [if ($hp_tN ~* "^scheme://") {…}]`. Returns the number of lines and the base "/DIR/".
+func ownPrefix(seq []NDirective, pv string) (int, string, bool) {
+	_, val, _ := setVar(seq[0])
+	pfx, ok := strings.CutPrefix(val, "${scheme}://${http_host}")
+	if !ok || !strings.HasPrefix(pfx, "/") || !strings.HasSuffix(pfx, "/") || strings.ContainsAny(pfx, "$\\\"") || len(seq) < 3 {
+		return 0, "", false
 	}
 	tv, _, ok := setVar(seq[1])
 	if !ok || !regexp.MustCompile(`^hp_t\d+$`).MatchString(tv) {
-		return 0, false
+		return 0, "", false
 	}
 	j := 2
 	for j < len(seq) && j < 4 && seq[j].Name == "if" && len(seq[j].Block) == 1 {
@@ -1024,9 +1415,9 @@ func ownPrefix(seq []NDirective, pv string) (int, bool) {
 		j++
 	}
 	if j < 3 {
-		return 0, false
+		return 0, "", false
 	}
-	return j, true
+	return j, pfx, true
 }
 
 // Block0 — the first directive of the block (empty if there is no block).

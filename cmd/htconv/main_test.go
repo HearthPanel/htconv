@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -67,7 +68,38 @@ func TestLocale(t *testing.T) {
 		t.Errorf("--lang en: exit %d, stderr %q", code, errb.String())
 	}
 	errb.Reset()
-	if code := run([]string{"convert", "--lang=de", "x"}, nil, &out, &errb); code != 2 || !strings.Contains(errb.String(), "--lang") {
+	// a language without a dictionary: one warning line (in the locale language), then English
+	if code := run([]string{"convert", "--lang=de", "x"}, nil, &out, &errb); code != 2 || errb.String() != "no dictionary for language \"de\" — output in English\n--from apache --to nginx or --from nginx --to apache\n" {
 		t.Errorf("--lang=de: exit %d, stderr %q", code, errb.String())
+	}
+}
+
+// TestLangOutput: --lang translates notes and the comments of the output; the help lists the languages.
+func TestLangOutput(t *testing.T) {
+	f := filepath.Join(t.TempDir(), ".htaccess")
+	os.WriteFile(f, []byte("AddType application/wasm .wasm\nRewriteEngine On\nRewriteRule ^old$ /new [R=301,L]\nOptions -Indexes\n"), 0o644)
+	for _, c := range []struct{ lang, note string }{
+		{"en", "note: .htaccess:1: AddType application/wasm .wasm: already in nginx mime.types"},
+		{"ru", "заметка: .htaccess:1: AddType application/wasm .wasm: уже есть в mime.types nginx"},
+	} {
+		var out, errb bytes.Buffer
+		if code := run([]string{"convert", "--lang", c.lang, "--from", "apache", "--to", "nginx", f}, nil, &out, &errb); code != 0 || !strings.Contains(errb.String(), c.note) {
+			t.Errorf("%s: exit %d, stderr %q", c.lang, code, errb.String())
+		}
+		if cyr := regexp.MustCompile(`[а-яё]`).MatchString(out.String() + errb.String()); cyr != (c.lang == "ru") {
+			t.Errorf("%s: Cyrillic in output %v:\n%s%s", c.lang, cyr, out.String(), errb.String())
+		}
+	}
+	var out, errb bytes.Buffer
+	if run([]string{"--help"}, nil, &out, &errb); !strings.Contains(out.String(), "--lang en|ru") {
+		t.Errorf("help: %q", out.String())
+	}
+	out.Reset()
+	if run([]string{"--help", "--lang", "ru"}, nil, &out, &errb); !strings.Contains(out.String(), "перевод правил") {
+		t.Errorf("help ru: %q", out.String())
+	}
+	errb.Reset()
+	if run([]string{"convert", "-h"}, nil, &out, &errb); !strings.Contains(errb.String(), "notes and output comments: en, ru") {
+		t.Errorf("convert -h: %q", errb.String())
 	}
 }

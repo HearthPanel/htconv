@@ -24,8 +24,8 @@ check it against `SHA256SUMS` and put `htconv` somewhere in your `PATH`:
 
 ```sh
 sha256sum -c SHA256SUMS --ignore-missing
-tar -xzf htconv-0.1.0-linux-amd64.tar.gz
-sudo install htconv-0.1.0-linux-amd64/htconv /usr/local/bin/
+tar -xzf htconv-0.2.0-linux-amd64.tar.gz
+sudo install htconv-0.2.0-linux-amd64/htconv /usr/local/bin/
 ```
 
 Or build it with Go 1.27+:
@@ -52,7 +52,10 @@ htconv convert --from nginx --to apache --layout dirs rules.conf
 # write the .htaccess files into a site directory (existing files are never overwritten)
 htconv convert --from nginx --to apache --layout dirs --out /var/www/site rules.conf
 
-# JSON for scripts: {"text": …, "files": {…}, "notes": [{"file", "line", "text"}]}
+# notes, output comments and messages in Russian (default: from the locale; English without one)
+htconv convert --lang ru --from apache --to nginx .htaccess
+
+# JSON for scripts: {"text": …, "files": {…}, "notes": [{"file", "line", "text", "src"}]}
 htconv convert --from apache --to nginx --json .htaccess
 ```
 
@@ -73,10 +76,16 @@ The output of `--to nginx` is a set of directives for the `server { }` block of 
 | `--layout single\|dirs` | nginx → apache: one root `.htaccess` (default) or one per directory |
 | `--out DIR` | nginx → apache: write the files into `DIR` instead of standard output |
 | `--map NAME=FILE` | a `RewriteMap` table for `${NAME:key}`: a `txt:` file or `dbm:FILE` (the text source for `httxt2dbm`); repeatable |
-| `--lang ru\|en` | language of the command line messages (default: from `LC_ALL`, `LC_MESSAGES`, `LANG`) |
+| `--lang en\|ru` | language of notes, output comments and messages (default: from `LC_ALL`, `LC_MESSAGES`, `LANG`; English when the locale's language has no dictionary) |
 | `--json` | JSON output |
 
-Converter notes and comments in the output are currently printed in Russian; the website shows them in English.
+### Languages
+
+`htconv --help` lists the languages. Each one is a dictionary `webrules/i18n/<lang>.json`, built into the binary:
+`name`, the command line messages (`cli`) and the notes (`notes`, keyed by the catalog `webrules/i18n/messages.json`).
+To add a language, copy `en.json` to `<lang>.json`, translate the values (keep `%s`, `%d`, `%q` and `{0}`, `{1}` …)
+and run `go test ./webrules/i18n`: it checks that every message is translated and the placeholders match. A message
+without a translation stays in the source language, Russian; in `--json` the note keeps its original in `src`.
 
 ## Requirements
 
@@ -91,8 +100,6 @@ Converter notes and comments in the output are currently printed in Russian; the
 
 htconv is young. Everything below is reported in a note when it occurs, but it is not converted:
 
-- **Language.** The command line prints converter notes and output comments in Russian (`--lang` changes only its
-  own messages). The website translates them into English.
 - **Context.** The input is `.htaccess` or nginx `server`-level directives. `httpd.conf`, `<VirtualHost>`,
   `<Directory>` and the nginx `http` level are not read. nginx directives that `.htaccess` cannot hold (`proxy_pass`,
   `fastcgi_*`, `limit_req`, timeouts, buffers, `gzip_comp_level` and other compression settings) go to notes.
@@ -113,7 +120,8 @@ htconv is young. Everything below is reported in a note when it occurs, but it i
   would wrap the number around. Comparisons with a variable on the right side (`-gt%{ENV:LIMIT}`) are not
   converted.
 - **nginx → `.htaccess`.** `map` blocks with `hostnames`, `include` or captures in values (plain `map` blocks are
-  converted into `RewriteRule … [E=…]`); `$request_time` and similar variables that Apache has no equivalent for;
+  converted into `RewriteRule … [E=…]`, including the ones written from `RewriteMap`; a table of more than 200 keys
+  gets a note, since Apache checks every rule on each request); `$request_time` and similar variables that Apache has no equivalent for;
   per-location compression; `expires @time` and expiry with variables. `RewriteMap` itself cannot live in
   `.htaccess`: it is a server-level directive, so a map from `--map` must be declared in the virtual host.
 - **Round trips.** Converting the output back again is supported and tested, but the rules grow longer than the
@@ -148,9 +156,12 @@ These are not bugs: the two servers behave differently, and htconv keeps the beh
   link differs; elsewhere the rule is not converted.
 - **Error pages from PHP.** A missing `.php` file is answered by PHP-FPM in nginx and by Apache itself, so headers
   set without `always` may differ on that 404.
-- **Precompressed files.** `file.js.gz` served through a rewrite gets the right `Content-Encoding`, but nginx `types`
-  cannot hold a double extension (`AddType text/javascript js.gz`), so its `Content-Type` stays the type of `.gz`, and
-  headers that Apache chooses by content type are not sent on it. In nginx prefer `gzip_static on`.
+- **Precompressed files.** `file.js.gz` served through a rewrite gets the right `Content-Encoding` and, when `.gz` has
+  no type of its own (`RemoveType gz`, or `.br`), the type of `.js` from its own `location`, as in Apache. The
+  extensions from the rule's pattern (`\.(css|js)$`) or its target (`index.html.gz`) get one, and so do common web
+  types (`css`, `js`, `mjs`, `json`, `svg`, `html`, `htm`, `xml`, `txt`) requested directly; other files get the type
+  of their last extension. Without `RemoveType gz` Apache sends `application/gzip`, nginx `application/octet-stream`
+  (a note says so). In nginx `gzip_static on` does the same job by itself.
 
 ## Website and offline version
 
@@ -181,6 +192,7 @@ cd htconv-offline && python3 -m http.server 8000   # then open http://127.0.0.1:
 |---|---|
 | `webrules/` | the converter: parsers of `.htaccess` and nginx, both directions, notes |
 | `webrules/convcli/` | the command line shared by `htconv convert` |
+| `webrules/i18n/` | dictionaries (`<lang>.json`) and the message catalog |
 | `cmd/htconv/` | the `htconv` binary |
 | `cmd/htconv-wasm/` | the WebAssembly entry point for the website |
 | `site/` | the website and the offline version |

@@ -4,6 +4,7 @@ package webrules
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 )
 
@@ -23,8 +24,20 @@ func ParseNginx(text string) ([]NDirective, error) {
 	if err != nil {
 		return nil, err
 	}
+	// ToNginx keeps an AddType that nginx's own mime.types makes unneeded, but Apache's table may lack, as a comment:
+	// a pseudo-directive lets ToApache give it back
+	for i, l := range strings.Split(text, "\n") {
+		if m := keepTypeRe.FindStringSubmatch(l); m != nil {
+			ds = append(ds, NDirective{Name: keepTypeName, Args: append([]string{m[1]}, strings.Fields(m[2])...), Line: i + 1})
+		}
+	}
 	return ds, nil
 }
+
+// keepTypeRe is ToNginx's comment for an AddType the nginx table already has (server level, no indent).
+var keepTypeRe = regexp.MustCompile(`^# htconv: AddType (\S+)((?:\s+\.[A-Za-z0-9_+-]+)+)\s*$`)
+
+const keepTypeName = "# htconv: AddType"
 
 type nparser struct {
 	s    string

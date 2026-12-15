@@ -214,8 +214,9 @@ export function buildSubmission(ctx: FeedbackContext, form: FeedbackForm): Recor
     // Edited input: the result is no longer from it, let the developer get it again with the same core version.
     output: edited ? '' : ctx.output,
     // The note's file (several .htaccess) goes at the start of the text: the receiver stores notes without a file field.
-    notes: edited ? [] : (res?.notes ?? []).map((n) => ({ line: n.line, text: n.file ? `${n.file}: ${n.text}` : n.text })),
-    error: edited ? '' : (res?.error?.message ?? ''),
+    // Notes and the error go in the core's original text (src), whatever the page's language: the developer looks them up in the code.
+    notes: edited ? [] : (res?.notes ?? []).map((n) => ({ line: n.line, text: (n.file ? `${n.file}: ` : '') + (n.src ?? n.text) })),
+    error: edited ? '' : (res?.error?.src ?? res?.error?.message ?? ''),
     coreVersion: ctx.coreVersion,
     lang: ctx.lang,
     comment: form.comment.trim(),

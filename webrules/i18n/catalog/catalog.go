@@ -1,21 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// extract-messages collects from the sources of package webrules all strings with Cyrillic (notes, parse errors,
-// comments in the output) into the template catalog src/i18n/core-messages.json. With this catalog the site recognizes
-// the Russian text of a core note and shows its translation from the dictionary src/i18n/notes/<lang>.json by key.
-//
-//	go run tools/extract-messages.go <webrules directory> > src/i18n/core-messages.json
-package main
+// Package catalog collects from the sources of package webrules all string constants with Cyrillic (notes, parse
+// errors, comments in the output) for the translation catalog i18n/messages.json. Strings of several lines are split;
+// a leading "#" (a comment in the output) is dropped. The key is the first 10 hex digits of sha1 of the string.
+package catalog
 
 import (
 	"crypto/sha1"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
-	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -23,9 +19,16 @@ import (
 	"unicode"
 )
 
-type msg struct {
+// Message is one catalog entry.
+type Message struct {
 	Key string `json:"key"`
 	Src string `json:"src"`
+}
+
+// Key is the catalog key of a source string.
+func Key(src string) string {
+	h := sha1.Sum([]byte(src))
+	return hex.EncodeToString(h[:])[:10]
 }
 
 func cyr(s string) bool {
@@ -59,12 +62,12 @@ func fold(e ast.Expr) (string, bool) {
 	return "", false
 }
 
-func main() {
-	if len(os.Args) != 2 {
-		fmt.Fprintln(os.Stderr, "usage: extract-messages <dir>")
-		os.Exit(2)
+// Extract reads the non-test .go files of dir and returns the catalog sorted by source string.
+func Extract(dir string) ([]Message, error) {
+	files, err := filepath.Glob(filepath.Join(dir, "*.go"))
+	if err != nil {
+		return nil, err
 	}
-	files, _ := filepath.Glob(filepath.Join(os.Args[1], "*.go"))
 	seen := map[string]bool{}
 	fs := token.NewFileSet()
 	for _, f := range files {
@@ -73,35 +76,37 @@ func main() {
 		}
 		af, err := parser.ParseFile(fs, f, nil, 0)
 		if err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
+			return nil, err
 		}
 		ast.Inspect(af, func(n ast.Node) bool {
 			e, ok := n.(ast.Expr)
 			if !ok {
 				return true
 			}
-			if s, ok := fold(e); ok {
-				if cyr(s) {
-					// multi-line pieces (several comments at once) are split into lines
-					for _, l := range strings.Split(s, "\n") {
-						l = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(l), "#"))
-						if cyr(l) {
-							seen[l] = true
-						}
+			s, ok := fold(e)
+			if !ok {
+				return true
+			}
+			if cyr(s) {
+				for _, l := range strings.Split(s, "\n") {
+					if l = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(l), "#")); cyr(l) {
+						seen[l] = true
 					}
 				}
-				return false
 			}
-			return true
+			return false
 		})
 	}
-	var out []msg
+	out := []Message{}
 	for s := range seen {
-		h := sha1.Sum([]byte(s))
-		out = append(out, msg{Key: hex.EncodeToString(h[:])[:10], Src: s})
+		out = append(out, Message{Key(s), s})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Src < out[j].Src })
-	b, _ := json.MarshalIndent(out, "", "  ")
-	os.Stdout.Write(append(b, '\n'))
+	return out, nil
+}
+
+// JSON is the file form of a catalog.
+func JSON(msgs []Message) []byte {
+	b, _ := json.MarshalIndent(msgs, "", "  ")
+	return append(b, '\n')
 }

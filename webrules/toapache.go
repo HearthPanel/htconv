@@ -38,6 +38,9 @@ func ToApache(ds []NDirective, o ApacheOptions) Result {
 		o.File = "nginx"
 	}
 	c := &acv{o: o, setVars: map[string]bool{}}
+	ds = c.keepTypes(ds)
+	// before own(), which drops the «if ($hp_lk = 1)» blocks
+	c.lkReset = lkResets(ds, map[string]bool{})
 	ds = c.own(ds)
 	c.run(ds)
 	r := Result{Text: c.text(), Notes: c.notes}
@@ -62,6 +65,12 @@ type nloc struct {
 }
 
 type acv struct {
+	keptExt map[string]bool // extensions of «# htconv: AddType» comments (keepTypes)
+	mimeInc bool            // server-level «include mime.types»: types {} there only adds to the table
+	lkReset map[string]bool // variables reset under «if ($hp_lk = 1)»: not restored from REDIRECT_…
+	srvLoop bool            // server-level statements are being translated
+	uriLast int             // line of the last server-level «if» that tests $uri (0: none)
+	uriEnv  bool            // a server-level rewrite without a flag moved the path: later $uri tests read %{ENV:hp_uri}
 	o       ApacheOptions
 	rules   []string // RewriteCond / RewriteRule
 	other   []string // ErrorDocument, Header, DirectoryIndex
@@ -273,6 +282,10 @@ func (c *acv) emit(line int, conds []acond, pattern, subst string, flags []strin
 		c.rules = append(c.rules, fmt.Sprintf("# %s:%d", c.o.File, line))
 	}
 	for _, x := range conds {
+		if c.uriEnv && x.test == "%{REQUEST_URI}" {
+			// within one pass Apache keeps %{REQUEST_URI} as it came, nginx's $uri is the rewritten path
+			x.test = "%{ENV:hp_uri}"
+		}
 		c.rules = append(c.rules, condLine(x))
 	}
 	if refInPath(subst, flags) {
@@ -439,6 +452,38 @@ func rerun(ds []NDirective) bool {
 	return false
 }
 
+// uriTestLine — the line of the last «if» on $uri outside location blocks.
+func uriTestLine(ds []NDirective) int {
+	last := 0
+	for _, x := range ds {
+		if x.Name == "location" {
+			continue
+		}
+		if a := ifArgs(x); x.Name == "if" && len(a) > 0 && a[0] == "$uri" && x.Line > last {
+			last = x.Line
+		}
+		if l := uriTestLine(x.Block); l > last {
+			last = l
+		}
+	}
+	return last
+}
+
+// lkResets — variables set to "" inside «if ($hp_lk = 1) { … }», at any depth; returned in seen.
+func lkResets(ds []NDirective, seen map[string]bool) map[string]bool {
+	for _, x := range ds {
+		if a := ifArgs(x); x.Name == "if" && len(a) == 3 && a[0] == "$hp_lk" && a[1] == "=" && a[2] == "1" {
+			for _, y := range x.Block {
+				if n, v, ok := setVar(y); ok && v == "" {
+					seen[n] = true
+				}
+			}
+		}
+		lkResets(x.Block, seen)
+	}
+	return seen
+}
+
 // setNames — names of all set variables, in order of appearance.
 func setNames(ds []NDirective, seen map[string]bool, out []string) []string {
 	for _, x := range ds {
@@ -471,7 +516,9 @@ func (c *acv) run(ds []NDirective) {
 			"# После внутренней перезаписи Apache читает .htaccess заново и переименовывает метку в REDIRECT_HP_SRV,",
 			"# поэтому условие «%{ENV:REDIRECT_HP_SRV} !=1» не даёт правилам server сработать второй раз — как у nginx,",
 			"# где rewrite … last заново выбирает location, но правила server не повторяет.")
-		names := setNames(ds, map[string]bool{}, nil)
+		// variables reset under «if ($hp_lk = 1)» before rewrite … last stand for environment variables that Apache
+		// itself loses on an internal redirect (only REDIRECT_… stays): they must not be restored
+		names := setNames(ds, c.lkReset, nil)
 		if len(names) > 0 {
 			c.rules = append(c.rules,
 				"# Переменные set прошлого прохода Apache тоже переименовал в REDIRECT_…: строки ниже возвращают им прежние имена.")
@@ -486,6 +533,7 @@ func (c *acv) run(ds []NDirective) {
 	named := map[string]nloc{}
 	var access, tries []NDirective
 	var headers []NDirective
+	c.srvLoop, c.uriLast = true, uriTestLine(ds)
 	for _, x := range ds {
 		switch x.Name {
 		case "location":
@@ -520,6 +568,8 @@ func (c *acv) run(ds []NDirective) {
 			}
 		}
 	}
+	// location rules: Apache applies them on the next pass, where %{REQUEST_URI} is already the new path
+	c.srvLoop, c.uriEnv = false, false
 	c.authFinish()
 	c.named = named
 	c.locs = locs
@@ -820,6 +870,18 @@ func (c *acv) rewrite(x NDirective, gate, ifc []acond) {
 		// past an existing directory (PATH_INFO: /old/a → new/a/a), nginx does not.
 		t = t[1:]
 		flags = append(flags, "DPI")
+		// Within the same pass %{REQUEST_URI} stays the original path, while the following nginx tests of $uri see
+		// the new one (e.g. «deny» rules of a subdirectory after «rewrite ^/(.*)$ /public/$1»): hp_uri carries the
+		// current path, set to %{REQUEST_URI} before the first such rewrite and to the new path by each of them.
+		if path, _, _ := strings.Cut(t, "?"); c.srvLoop && x.Line < c.uriLast && !strings.ContainsAny(path, ", ") {
+			if !c.uriEnv {
+				c.emit(0, gate, "^", "-", []string{"E=hp_uri:%{REQUEST_URI}"})
+			}
+			flags = append(flags, "E=hp_uri:/"+path)
+			c.emit(x.Line, conds, p, t, flags)
+			c.uriEnv = true
+			return
+		}
 	}
 	c.emit(x.Line, conds, p, t, flags)
 }
@@ -1630,4 +1692,24 @@ func phpHandler(x NDirective) bool {
 		}
 	}
 	return pass
+}
+
+// keepTypes takes ToNginx's «# htconv: AddType T .ext» comments (ParseNginx gives them as pseudo-directives) back to
+// AddType; ownExpires then writes no AddType of its own for these extensions.
+func (c *acv) keepTypes(ds []NDirective) []NDirective {
+	out := ds[:0:0]
+	for _, x := range ds {
+		if x.Name != keepTypeName {
+			out = append(out, x)
+			continue
+		}
+		if c.keptExt == nil {
+			c.keptExt = map[string]bool{}
+		}
+		for _, e := range x.Args[1:] {
+			c.keptExt[strings.TrimPrefix(e, ".")] = true
+		}
+		c.other = append(c.other, fmt.Sprintf("# %s:%d", c.o.File, x.Line), "AddType "+strings.Join(x.Args, " "))
+	}
+	return out
 }

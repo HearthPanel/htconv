@@ -172,7 +172,7 @@ func expVal(sec int64, mod bool) string {
 func (g *gen) expires() {
 	var rel []*Dir
 	for _, d := range g.dirs {
-		if d.ExpiresOn != 0 || len(d.Expires) > 0 || len(d.ExpiresOff) > 0 {
+		if d.ExpiresOn != 0 || len(d.Expires) > 0 || len(d.ExpiresOff) > 0 || len(d.IfExps) > 0 {
 			rel = append(rel, d)
 		}
 	}
@@ -187,7 +187,7 @@ func (g *gen) expires() {
 	// A lifetime not enabled by ExpiresActive On anywhere (neither in the directory nor in subdirectories) has no effect.
 	activeUnder := func(x *Dir) bool {
 		for _, d := range rel {
-			if strings.HasPrefix(d.Path, x.Path) && g.expCfg(d).active {
+			if strings.HasPrefix(d.Path, x.Path) && (g.expCfg(d).active || slices.ContainsFunc(d.IfExps, func(e IfExp) bool { return e.On > 0 })) {
 				return true
 			}
 		}
@@ -294,6 +294,69 @@ func (g *gen) expires() {
 			rd.gate("exr", []ncond{reCond("$uri", filesPattern(d.Path, f.Files, f.Regex), false, false)}, "set $hp_exr off;")
 		}
 	}
+	// <If> sections merge after <Files> sections, in order: ExpiresActive / ExpiresDefault of the block replace the
+	// directory's, while its ExpiresByType still beats the default lifetime (and an ExpiresActive On of the block turns
+	// them on too), so the types are written again under the block's condition.
+	for _, d := range g.dirs {
+		for _, e := range d.IfExps {
+			conds, ok := g.ifConds(d, e.Line, e.If)
+			if !ok {
+				continue
+			}
+			if d.Path != "/" {
+				conds = append(conds, reCond("$uri", regionPattern(d.Path), false, false))
+			}
+			c := g.expCfg(d)
+			// no ExpiresDefault in a block of an already active directory (ToApache's type lifetime within a
+			// subdirectory): Apache merges the <If> sections in order, the block adds only its types and keeps the
+			// default lifetime an earlier block may have set
+			onlyTypes := e.Def == nil && c.active && e.On >= 0 && len(e.Types) > 0
+			if e.On != 0 {
+				c.active = e.On > 0
+			}
+			if e.Def != nil {
+				c.def = &dirExp{d, *e.Def}
+			}
+			for _, t := range e.Types {
+				c.types = slices.DeleteFunc(slices.Clone(c.types), func(x dirExp) bool { return x.Type == t.Type })
+				c.types = append(c.types, dirExp{d, t})
+			}
+			sub.from(d.File, e.Line)
+			if onlyTypes {
+				c.def, c.types = nil, nil
+				for _, t := range e.Types {
+					c.types = append(c.types, dirExp{d, t})
+				}
+			}
+			if !c.active {
+				sub.gate("ex", conds, "set $hp_exp off;")
+				rd.gate("exr", conds, "set $hp_exr off;")
+				continue
+			}
+			switch {
+			case c.def != nil:
+				v := q(expVal(c.def.Seconds, c.def.Modified))
+				sub.gate("ex", conds, "set $hp_exp "+v+";")
+				rd.gate("exr", conds, "set $hp_exr "+v+";")
+				rdUsed = true
+			case !onlyTypes && (e.On != 0 || e.Def != nil):
+				sub.gate("ex", conds, "set $hp_exp off;")
+				rd.gate("exr", conds, "set $hp_exr off;")
+			}
+			for _, t := range c.types {
+				ext, ok := g.typeExt(t.Type)
+				if !ok {
+					continue
+				}
+				v := q(expVal(t.Seconds, t.Modified))
+				if t.Type == "text/html" {
+					ext += "|php"
+					rd.gate("exr", conds, "set $hp_exr "+v+";")
+				}
+				sub.gate("ex", append(append([]ncond(nil), conds...), reCond("$uri", `\.(?:`+ext+`)$`, false, true)), "set $hp_exp "+v+";")
+			}
+		}
+	}
 	// nginx reads «modified» only as a separate word of the directive (expires modified $v), not from the variable's
 	// value: «modified 60s» in $hp_exp gave no header at all. One directive cannot mix both bases, so with lifetimes
 	// from both «modification» goes from the access time (a note). A redirect has no file: Apache sets no header for a
@@ -314,6 +377,15 @@ func (g *gen) expires() {
 				}
 			}
 			for _, d := range rel {
+				for _, e := range d.IfExps {
+					if e.Def == nil || !e.Def.Modified {
+						continue
+					}
+					if k := fmt.Sprintf("%s:%d", d.File, e.Def.Line); !mixed[k] {
+						mixed[k] = true
+						g.note(d.File, e.Def.Line, "срок от изменения файла вместе со сроками от времени запроса: у nginx основа срока одна на весь server (expires modified) — этот срок переведён от времени запроса")
+					}
+				}
 				for _, f := range d.ExpiresOff {
 					if k := fmt.Sprintf("%s:%d", d.File, f.Line); f.Default && f.Modified && !mixed[k] {
 						mixed[k] = true
@@ -336,19 +408,6 @@ func (g *gen) expires() {
 	g.line("set $hp_exp off;")
 	g.b.WriteString(body)
 	g.ccGates()
-	for _, d := range g.dirs {
-		for _, e := range d.IfExpOff {
-			conds, ok := g.ifConds(d, e.Line, e.If)
-			if !ok {
-				continue
-			}
-			if d.Path != "/" {
-				conds = append(conds, reCond("$uri", regionPattern(d.Path), false, false))
-			}
-			g.from(d.File, e.Line)
-			g.gate("ex", conds, "set $hp_exp off;")
-		}
-	}
 	g.line("%s", directive)
 }
 
@@ -464,6 +523,190 @@ func (g *gen) typeExt(t string) (string, bool) {
 	return strings.Join(out, "|"), len(out) > 0
 }
 
+// apacheTyped are compression extensions that have a type in Apache's own table (Debian: mime.types and
+// mods-available/mime.conf, application/x-gzip .gz): there AddEncoding alone leaves that type, RemoveType clears it.
+var apacheTyped = map[string]bool{"gz": true, "tgz": true, "z": true, "bz2": true, "xz": true, "zst": true, "zip": true, "7z": true}
+
+// typelessEnc returns the root's AddEncoding extensions without a type of their own: mod_mime then takes the response
+// type from the file's other extensions (file.js.gz → text/javascript), nginx only from the last one.
+func (g *gen) typelessEnc() []string {
+	var root *Dir
+	for _, d := range g.dirs {
+		if d.Path == "/" {
+			root = d
+		}
+	}
+	if root == nil {
+		return nil
+	}
+	removed := func(e string) bool {
+		return slices.ContainsFunc(root.NoTypes, func(m ExtMap) bool { return slices.Contains(m.Exts, e) })
+	}
+	var out []string
+	for _, m := range root.Encodings {
+		for _, e := range m.Exts {
+			if !extRe.MatchString(e) || slices.Contains(out, e) {
+				continue
+			}
+			if removed(e) || (!apacheTyped[e] && g.extType(e) == "") {
+				out = append(out, e)
+			}
+		}
+	}
+	return out
+}
+
+// encTypeLocs gives precompressed files that rules rewrite to (h5bp: %{REQUEST_URI}.gz, WP Super Cache: index.html.gz)
+// the type of the extension before the encoding one, as mod_mime does: nginx picks the type by the last extension
+// only, so each type gets its own location.
+func (g *gen) encTypeLocs() {
+	g.typedEncNote()
+	enc := g.typelessEnc()
+	if len(enc) == 0 {
+		return
+	}
+	type key struct{ e, t string }
+	var order []key
+	exts := map[key][]string{}
+	from := map[key]string{}
+	for _, d := range g.dirs {
+		for _, r := range d.Rules {
+			if r.Subst == "-" || r.F.R != 0 || r.F.F || r.F.G {
+				continue
+			}
+			path, _ := splitSubst(r.Subst)
+			for _, e := range enc {
+				if len(path) <= len(e)+1 || !strings.EqualFold(path[len(path)-len(e)-1:], "."+e) {
+					continue
+				}
+				inner := []string{staticExt(path[:len(path)-len(e)-1])}
+				if inner[0] == "" {
+					inner = patternExts(r.Pattern)
+				}
+				for _, x := range inner {
+					t := g.extType(x)
+					if x == "" || t == "" {
+						continue
+					}
+					k := key{e, t}
+					if _, ok := exts[k]; !ok {
+						order = append(order, k)
+						file := r.File
+						if file == "" {
+							file = d.File
+						}
+						from[k] = fmt.Sprintf("%s:%d", file, r.Line)
+					}
+					if !slices.Contains(exts[k], regexp.QuoteMeta(x)) {
+						exts[k] = append(exts[k], regexp.QuoteMeta(x))
+					}
+				}
+			}
+		}
+	}
+	// mod_mime does the same for any file, not only rule targets (a direct request of /b.js.gz): common web types
+	// get their location too
+	for _, e := range enc {
+		for _, x := range encCommonExts {
+			t := g.extType(x)
+			if t == "" {
+				continue
+			}
+			k := key{e, t}
+			if slices.Contains(exts[k], regexp.QuoteMeta(x)) {
+				continue
+			}
+			if _, ok := exts[k]; !ok {
+				order = append(order, k)
+				from[k] = g.encSource(e)
+			}
+			exts[k] = append(exts[k], regexp.QuoteMeta(x))
+		}
+	}
+	prev := ""
+	for _, k := range order {
+		if c := from[k] + "." + k.e; c != prev {
+			prev = c
+			g.typeLocs = append(g.typeLocs, fmt.Sprintf("# %s — файлы .%s: Apache берёт тип по расширению перед .%s (оно задаёт только кодировку), nginx — по последнему\n", from[k], k.e, k.e))
+		}
+		g.typeLocs = append(g.typeLocs, fmt.Sprintf("location ~* %s { types { } default_type %s; }\n",
+			q(`\.(?:`+strings.Join(exts[k], "|")+`)\.`+regexp.QuoteMeta(k.e)+`$`), k.t))
+	}
+}
+
+// encCommonExts — web file types that keep the type of the extension before a typeless encoding one for any file.
+var encCommonExts = []string{"css", "js", "mjs", "json", "svg", "html", "htm", "xml", "txt"}
+
+// encSource returns "file:line" of the root's AddEncoding (or RemoveType) for the extension e.
+func (g *gen) encSource(e string) string {
+	for _, d := range g.dirs {
+		if d.Path != "/" {
+			continue
+		}
+		for _, l := range [][]ExtMap{d.NoTypes, d.Encodings} {
+			for _, m := range l {
+				if slices.Contains(m.Exts, e) {
+					return fmt.Sprintf("%s:%d", d.File, m.Line)
+				}
+			}
+		}
+	}
+	return ""
+}
+
+// typedEncNote: a rule rewrites to a file whose compression extension keeps a type of its own in Apache's table
+// (AddEncoding gzip .gz without RemoveType): Apache sends application/gzip (x-gzip on some systems), the browser does
+// not apply such CSS or JS; nginx has no type for .gz and sends application/octet-stream.
+func (g *gen) typedEncNote() {
+	var root *Dir
+	for _, d := range g.dirs {
+		if d.Path == "/" {
+			root = d
+		}
+	}
+	if root == nil {
+		return
+	}
+	typeless := g.typelessEnc()
+	var typed []string
+	for _, m := range root.Encodings {
+		for _, e := range m.Exts {
+			if apacheTyped[e] && !slices.Contains(typeless, e) && g.extType(e) == "" && !slices.Contains(typed, e) {
+				typed = append(typed, e)
+			}
+		}
+	}
+	for _, d := range g.dirs {
+		for _, r := range d.Rules {
+			if r.Subst == "-" || r.F.R != 0 || r.F.F || r.F.G || slices.ContainsFunc(r.F.Other, func(f string) bool { return strings.HasPrefix(strings.ToUpper(f), "T=") }) {
+				continue
+			}
+			path, _ := splitSubst(r.Subst)
+			for _, e := range typed {
+				if len(path) > len(e)+1 && strings.EqualFold(path[len(path)-len(e)-1:], "."+e) {
+					file := r.File
+					if file == "" {
+						file = d.File
+					}
+					g.note(file, r.Line, "перезапись на файл .%s без RemoveType %s: у Apache тип такого файла — application/gzip (по таблице сервера), у nginx — application/octet-stream; браузер не применит так CSS и JS ни там, ни там — добавьте RemoveType .%s", e, e, e)
+				}
+			}
+		}
+	}
+}
+
+// patternExtsRe matches a rule pattern that ends with a list of extensions: \.(css|js)$, \.(?:css|js)$, \.css$.
+var patternExtsRe = regexp.MustCompile(`\\\.(?:\((?:\?:)?([A-Za-z0-9_|]+)\)|([A-Za-z0-9_]+))\$$`)
+
+// patternExts returns the extensions a rule pattern ends with (nil if it doesn't end with a plain list).
+func patternExts(p string) []string {
+	m := patternExtsRe.FindStringSubmatch(p)
+	if m == nil {
+		return nil
+	}
+	return strings.Split(strings.ToLower(m[1]+m[2]), "|")
+}
+
 // rootTypes returns AddType of the site root.
 func (g *gen) rootTypes() []ExtMap {
 	for _, d := range g.dirs {
@@ -520,6 +763,18 @@ func (g *gen) mimeTypes(d *Dir) {
 		if len(same) > 0 && !slices.ContainsFunc(d.Expires, func(e Expire) bool { return e.Type == m.Value }) {
 			g.note(d.File, m.Line, "AddType %s %s: уже есть в mime.types nginx — строка не нужна", m.Value, strings.Join(same, " "))
 		}
+		// Apache's table depends on the distro (Debian: .rss is application/x-rss+xml): the line stays as a comment that
+		// ToApache gives back, so the round trip apache → nginx → apache keeps the type
+		var keep []string
+		for _, e := range same {
+			if apacheSameMime[e[1:]] != m.Value {
+				keep = append(keep, e)
+			}
+		}
+		if len(keep) > 0 {
+			g.from(d.File, m.Line)
+			g.line("# htconv: AddType %s %s", m.Value, strings.Join(keep, " "))
+		}
 		if len(exts) > 0 {
 			if i := slices.IndexFunc(out, func(x tl) bool { return x.t == m.Value }); i >= 0 {
 				out[i].exts = append(out[i].exts, exts...)
@@ -575,12 +830,17 @@ func (g *gen) ctypeCond(d *Dir, line int, c IfCond) ncond {
 	if page {
 		hit = append(hit, "php")
 	}
-	pat := `\.(?:` + strings.Join(hit, "|") + `)$`
+	// a typeless encoding extension after the typed one keeps the type (file.js.gz is text/javascript in Apache)
+	sfx := ""
+	if enc := g.typelessEnc(); len(enc) > 0 {
+		sfx = `(?:\.(?:` + strings.Join(enc, "|") + `))?`
+	}
+	pat := `\.(?:` + strings.Join(hit, "|") + `)` + sfx + `$`
 	switch {
 	case len(hit) == 0:
 		pat = `^\b$` // no type matches
 	case page:
-		pat = `(?:\.(?:` + strings.Join(hit, "|") + `)|/[^./]*)$`
+		pat = `(?:\.(?:` + strings.Join(hit, "|") + `)` + sfx + `|/[^./]*)$`
 	}
 	if g.ctPat == nil {
 		g.ctPat = map[string]bool{}

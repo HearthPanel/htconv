@@ -737,3 +737,261 @@ func TestExpiresByTypeAddType(t *testing.T) {
 		t.Fatalf("AddType over own types:\n%s", a.Text)
 	}
 }
+
+// A big map gets one note (each request checks every rule); a small one none (TestToApacheMap).
+func TestToApacheBigMap(t *testing.T) {
+	var b strings.Builder
+	b.WriteString("map $uri $hp_v {\n default \"-\";\n")
+	for i := range 250 {
+		fmt.Fprintf(&b, " \"/k%d\" \"v%d\";\n", i, i)
+	}
+	b.WriteString("}\nif ($hp_v != \"-\") { return 302 /x/$hp_v; }\nif ($hp_v = a) { return 403; }\n")
+	r := toA(t, b.String(), ApacheOptions{})
+	n := 0
+	for _, x := range r.Notes {
+		if strings.Contains(x.Text, "250 ключей") {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Fatalf("notes: %v", r.Notes)
+	}
+}
+
+// Apache loses env variables on an internal redirect (only REDIRECT_… stays), and so does a header guarded by env=;
+// the nginx output emulates this by resetting $hp_ehN before rewrite … last. The reverse .htaccess must not bring
+// these variables back from REDIRECT_….
+func TestToApacheEnvHeaderNotRestored(t *testing.T) {
+	ds, err := ParseApache("RewriteEngine On\nRewriteRule ^(assets|bundles)/ - [ENV=ASSETS:true]\n" +
+		"Header set Cache-Control \"max-age=31536000\" env=ASSETS\n" +
+		"RewriteCond %{REQUEST_FILENAME} !-f\nRewriteRule ^ index.php [L]\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ng := ToNginx([]*Dir{LoadApache("/", ".htaccess", ds)}, Options{})
+	if !strings.Contains(ng.Text, "if ($hp_lk = 1) {") {
+		t.Fatalf("no reset before rewrite last:\n%s", ng.Text)
+	}
+	r := toA(t, ng.Text, ApacheOptions{})
+	out := r.Text
+	for _, f := range r.Files {
+		out += f
+	}
+	if strings.Contains(out, "REDIRECT_hp_eh") {
+		t.Fatalf("hp_eh restored from REDIRECT_:\n%s", out)
+	}
+	if !strings.Contains(out, "REDIRECT_ASSETS") {
+		t.Fatalf("ASSETS itself must still come back, as nginx keeps it:\n%s", out)
+	}
+}
+
+// A subdirectory expiry (Roundcube: ExpiresDefault in public_html/.htaccess) goes back as ExpiresDefault in <If>.
+func TestToApacheSubdirExpires(t *testing.T) {
+	r := toA(t, `set $hp_exp off;
+if ($uri ~ "^/public_html(?:/|$)") { set $hp_exp "2592000s"; }
+expires $hp_exp;
+`, ApacheOptions{})
+	has(t, r, `<If "%{REQUEST_URI} =~ m#^/public_html(?:/|$)#">`, "    ExpiresActive On",
+		`    ExpiresDefault "access plus 2592000 seconds"`)
+	for _, n := range r.Notes {
+		if strings.Contains(n.Text, "срок кэша подкаталогов") {
+			t.Fatalf("note: %v", n)
+		}
+	}
+	// a lifetime by file mask after it: Apache would apply <If> last — a note
+	r = toA(t, `set $hp_exp off;
+if ($uri ~ "^/public_html(?:/|$)") { set $hp_exp "2592000s"; }
+if ($uri ~* "\.(?:css)$") { set $hp_exp "3600s"; }
+expires $hp_exp;
+`, ApacheOptions{})
+	found := false
+	for _, n := range r.Notes {
+		found = found || strings.Contains(n.Text, "срок кэша подкаталогов")
+	}
+	if !found {
+		t.Fatalf("no note: %v", r.Notes)
+	}
+}
+
+// TestRewriteNoFlagUriTests: after a server-level rewrite without a flag nginx tests the new $uri, while Apache keeps
+// %{REQUEST_URI} as it came within the pass: later conditions read hp_uri (SilverStripe: denies of public/ after
+// «rewrite ^/(.*)$ /public/$1»).
+func TestRewriteNoFlagUriTests(t *testing.T) {
+	r := toA(t, `if ($uri ~ "^/a\\.txt$") { return 403; }
+if ($uri !~ "^/public(?:/|$)") { rewrite "^/(.*)$" "/public/$1"; }
+if ($uri ~ "^/public/(?i:\\.env)") { return 403; }
+`, ApacheOptions{})
+	has(t, r, "RewriteCond %{REQUEST_URI} ^/a\\.txt$\nRewriteRule ^ - [F]",
+		"RewriteRule ^ - [E=hp_uri:%{REQUEST_URI}]",
+		"RewriteCond %{REQUEST_URI} !^/public(?:/|$)\nRewriteRule ^(.*)$ public/$1 [E=HP_SRV:1,DPI,E=hp_uri:/public/$1]",
+		"RewriteCond %{ENV:hp_uri} ^/public/(?i:\\.env)\nRewriteRule ^ - [F]")
+}
+
+func TestRuPlural(t *testing.T) {
+	for n, want := range map[int]string{1: "правило", 21: "правило", 251: "правило", 2: "правила", 202: "правила", 5: "правил", 11: "правил", 12: "правил", 112: "правил", 201: "правило", 250: "правил"} {
+		if got := ruPlural(n, "правило", "правила", "правил"); got != want {
+			t.Errorf("%d: %s, ждали %s", n, got, want)
+		}
+	}
+}
+
+// TestRedirectVarPrefixGroupRoundTrip: a redirect target with a variable prefix and a group that may not match
+// (Symfony / Contao: %{ENV:BASE}/$1) comes back as one RewriteRule, without a note about $hp_sub.
+func TestRedirectVarPrefixGroupRoundTrip(t *testing.T) {
+	r := conv(t, Options{}, "/", "RewriteEngine On\nRewriteRule .* - [E=BASE:/x]\nRewriteCond %{ENV:REDIRECT_STATUS} =\"\"\nRewriteRule ^index\\.php(?:/(.*)|$) %{ENV:BASE}/$1 [R=301,L]")
+	a := toA(t, r.Text, ApacheOptions{})
+	if !strings.Contains(a.Text, `RewriteRule ^index\.php(?:/(.*)|$) %{ENV:BASE}/$1 [R=301,L,NE,NS]`) {
+		t.Errorf("нет правила:\n%s", a.Text)
+	}
+	for _, n := range a.Notes {
+		if strings.Contains(n.Text, "hp_") {
+			t.Errorf("заметка: %s", n.Text)
+		}
+	}
+}
+
+// A redirect from a subdirectory .htaccess: the base of a relative target is that directory, not "/".
+func TestRedirectVarPrefixSubdirRoundTrip(t *testing.T) {
+	r := conv(t, Options{}, "/sub/", "RewriteEngine On\nRewriteRule .* - [E=BASE:/x]\nRewriteCond %{ENV:REDIRECT_STATUS} =\"\"\nRewriteRule ^index\\.php(?:/(.*)|$) %{ENV:BASE}/$1 [R=301,L]")
+	a := toA(t, r.Text, ApacheOptions{})
+	if !strings.Contains(a.Text, `RewriteRule ^sub/index\.php(?:/(.*)|$) %{ENV:BASE}/$1 [R=301,L,NE,NS]`) {
+		t.Errorf("нет правила:\n%s", a.Text)
+	}
+	rel := false
+	for _, n := range a.Notes {
+		if strings.Contains(n.Text, "hp_") {
+			t.Errorf("заметка: %s", n.Text)
+		}
+		rel = rel || strings.Contains(n.Text, "а не /sub/")
+	}
+	if !rel {
+		t.Errorf("нет заметки об относительной цели: %v", a.Notes)
+	}
+}
+
+// Zen Cart admin/: ToNginx's DirectoryIndex emulation goes back as DirectoryIndex inside <If> (not literal rules with
+// E=hp_ix…), and the next ToNginx keeps the index file's expiry
+func TestDirectoryIndexRoundTrip(t *testing.T) {
+	r := conv(t, Options{}, "/sub/", "DirectoryIndex index.php main.php\nExpiresActive On\nExpiresDefault A300")
+	a := toA(t, r.Text, ApacheOptions{})
+	want := "<If \"%{REQUEST_URI} =~ m#^/sub/(?:.*/)?$#\">\n    DirectoryIndex index.php main.php\n</If>"
+	if !strings.Contains(a.Text, want) || strings.Contains(a.Text, "hp_ix") {
+		t.Errorf("нет DirectoryIndex в <If>:\n%s", a.Text)
+	}
+	for _, n := range a.Notes {
+		t.Errorf("заметка: %s", n.Text)
+	}
+	n3 := conv(t, Options{}, "/", a.Text)
+	for _, s := range []string{`if (-f "$document_root${hp_ix`, "set $hp_exp $hp_xfp_i", "rewrite ^ $hp_ixf"} {
+		if !strings.Contains(n3.Text, s) {
+			t.Errorf("нет %q:\n%s", s, n3.Text)
+		}
+	}
+	if strings.Contains(n3.Text, "hp_e_hp_ix") {
+		t.Errorf("буквальный перевод эмуляции:\n%s", n3.Text)
+	}
+	for _, n := range n3.Notes {
+		t.Errorf("заметка n3: %s", n.Text)
+	}
+	if a4 := toA(t, n3.Text, ApacheOptions{}); !strings.Contains(a4.Text, want) {
+		t.Errorf("второй круг:\n%s", a4.Text)
+	}
+}
+
+// roundTrip runs apache → nginx → apache → nginx → apache → nginx over one root .htaccess and returns the three nginx
+// texts and the notes of the second round (a4, n5).
+func roundTrip(t *testing.T, files ...string) (n1, n3, n5 Result, late []Note) {
+	t.Helper()
+	n1 = conv(t, Options{}, files...)
+	a2 := toA(t, n1.Text, ApacheOptions{})
+	n3 = conv(t, Options{}, "/", a2.Text)
+	a4 := toA(t, n3.Text, ApacheOptions{})
+	n5 = conv(t, Options{}, "/", a4.Text)
+	return n1, n3, n5, append(append([]Note{}, a4.Notes...), n5.Notes...)
+}
+
+// Zen Cart, second round: ToNginx's own redirect expiry guards ($hp_exrN) are not taken for environment variables of
+// the site, and the round gives the same nginx
+func TestOwnExpiryGuardsRoundTrip(t *testing.T) {
+	_, n3, n5, late := roundTrip(t, "/", "ExpiresActive On\nExpiresDefault A3600",
+		"/admin/", "ExpiresDefault A300\n<FilesMatch \"\\.(js|css|foo)$\">\nExpiresDefault A600\n</FilesMatch>")
+	for _, n := range late {
+		if strings.Contains(n.Text, "hp_") || strings.Contains(n.Text, "переменная") {
+			t.Errorf("заметка второго круга о своей переменной: %s", n.Text)
+		}
+	}
+	if n3.Text != n5.Text {
+		t.Errorf("второй круг меняет nginx:\n%s\n---\n%s", n3.Text, n5.Text)
+	}
+}
+
+// Access gates go back as <If> with Require all denied, LimitExcept too; the next round has the same gates and no
+// environment variables, and Header add of one name by disjoint paths shares one variable again
+func TestAccessHeadersRoundTrip(t *testing.T) {
+	n1, n3, n5, late := roundTrip(t, "/", "",
+		"/admin/", "<FilesMatch \"\\.(ico|png)$\">\nHeader set Cache-Control \"max-age=864000\"\n</FilesMatch>\n<FilesMatch \"\\.(html|xml)$\">\nHeader set Cache-Control \"max-age=7200\"\n</FilesMatch>",
+		"/images/", "<FilesMatch \"\\.(png|gif)$\">\nHeader set Cache-Control \"max-age=864000\"\n</FilesMatch>",
+		"/docs/", "<FilesMatch \".*\\..*\">\nRequire all denied\n</FilesMatch>\n<FilesMatch \"\\.(html|pdf)$\">\nRequire all granted\n</FilesMatch>",
+		"/logs/", "<Limit GET POST>\nRequire all denied\n</Limit>")
+	for _, n := range late {
+		if strings.Contains(n.Text, "hp_") || strings.Contains(n.Text, "переменная") {
+			t.Errorf("заметка второго круга о своей переменной: %s", n.Text)
+		}
+	}
+	a2 := toA(t, n1.Text, ApacheOptions{})
+	if c := strings.Count(a2.Text, "Require all denied"); c != 2 || strings.Contains(a2.Text, "E=hp_") || strings.Contains(a2.Text, "!~ m#^/images/") {
+		t.Errorf("a2:\n%s", a2.Text)
+	}
+	for _, bad := range []string{"hp_e_", "hp_r1", "hp_hg", "hp_h2"} {
+		if strings.Contains(n3.Text, bad) {
+			t.Errorf("лишнее %q в n3:\n%s", bad, n3.Text)
+		}
+	}
+	if n3.Text != n5.Text {
+		t.Errorf("второй круг меняет nginx:\n%s\n---\n%s", n3.Text, n5.Text)
+	}
+}
+
+func TestURIDisjoint(t *testing.T) {
+	for _, c := range []struct {
+		a, b string
+		want bool
+	}{
+		{`^/admin/(?:.*/)?x`, `^/images/x`, true},
+		{`^/admin/`, `^/admin/inc/`, false},
+		{`^/a/.*\.(ico|jpe?g)$`, `^/a/.*\.(html?|xml)$`, true},
+		{`^/a/.*\.(ico|jpe?g)$`, `^/a/.*\.(jpg)$`, false},
+		{`(?i)^/A/`, `^/a/x`, false},
+		{`^/a/|^/b/`, `^/c/`, false},
+		{`^/a/.*(?:(?i).*\.(PNG)$)`, `^/a/.*\.(png)$`, false},
+	} {
+		if got := uriDisjoint(c.a, c.b); got != c.want {
+			t.Errorf("uriDisjoint(%q, %q) = %v", c.a, c.b, got)
+		}
+	}
+}
+
+// AddType that nginx's mime.types makes unneeded stays as a comment for the way back: Debian's Apache serves .rss as
+// application/x-rss+xml. Types Apache already has (css) need no line in either direction, and include mime.types with
+// types {} gives no notes about the include or the replaced table
+func TestKeepTypeRoundTrip(t *testing.T) {
+	n1 := conv(t, Options{}, "/", "AddType application/rss+xml .rss\nAddType text/css .css\nAddType application/x-foo .foo")
+	has(t, n1, "# htconv: AddType application/rss+xml .rss")
+	hasNot(t, n1, "AddType text/css")
+	a2 := toA(t, n1.Text, ApacheOptions{})
+	has(t, a2, "AddType application/rss+xml .rss")
+	has(t, a2, "AddType application/x-foo .foo")
+	hasNot(t, a2, ".css")
+	if len(a2.Notes) > 0 {
+		t.Errorf("заметки a2: %v", a2.Notes)
+	}
+	n3 := conv(t, Options{}, "/", a2.Text)
+	has(t, n3, "# htconv: AddType application/rss+xml .rss")
+	a := toA(t, "include mime.types;\ntypes { text/css css; image/png png; application/x-foo foo; }", ApacheOptions{})
+	hasNot(t, a, ".css")
+	hasNot(t, a, ".png")
+	has(t, a, "AddType application/x-foo .foo")
+	if len(a.Notes) > 0 {
+		t.Errorf("заметки: %v", a.Notes)
+	}
+}

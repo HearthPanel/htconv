@@ -7,46 +7,46 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 
 	"github.com/HearthPanel/htconv/webrules/convcli"
+	"github.com/HearthPanel/htconv/webrules/i18n"
 )
 
 var version = "dev" // set at build time: -ldflags "-X main.version=…"
 
-// getenv is os.Getenv; tests replace it so the language does not depend on the machine locale. Messages follow
-// LC_ALL / LC_MESSAGES / LANG (a ru locale gives Russian, none gives English); --lang ru|en overrides.
+// getenv is os.Getenv; tests replace it so the language does not depend on the machine locale. Messages, notes and
+// output comments follow LC_ALL / LC_MESSAGES / LANG (a locale with a dictionary gives that language, none gives
+// English); --lang overrides.
 var getenv = os.Getenv
 
-const usage = `htconv %s — .htaccess ⇄ nginx rules converter
-
-Usage:
-  htconv convert --from apache --to nginx [flags] PATH|-
-  htconv convert --from nginx --to apache [flags] PATH|-
-  htconv version
-
-PATH for --from apache is an .htaccess file or a site directory (all .htaccess files inside are read and
-converted into one block of nginx server-level directives). Notes about what could not be converted
-exactly go to standard error. Messages are in English, or in Russian with a ru locale or --lang ru
-(converter notes are in Russian for now). Run "htconv convert -h" for the flags.
-`
+func usage(lang convcli.Lang) string {
+	return fmt.Sprintf(i18n.CLI(lang, "usage"), version, strings.ReplaceAll(convcli.Langs(), ", ", "|"))
+}
 
 func main() { os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr)) }
 
 func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	lang := convcli.LangFromEnv(convcli.EN, getenv)
 	if len(args) == 0 {
-		fmt.Fprintf(stderr, usage, version)
+		fmt.Fprint(stderr, usage(lang))
 		return 2
 	}
 	switch args[0] {
 	case "convert":
-		return convcli.Run(convcli.LangFromEnv(convcli.EN, getenv), "convert", args[1:], stdin, stdout, stderr)
+		return convcli.Run(lang, "convert", args[1:], stdin, stdout, stderr)
 	case "version", "--version":
 		fmt.Fprintf(stdout, "htconv %s\n", version)
 		return 0
-	case "help", "-h", "--help":
-		fmt.Fprintf(stdout, usage, version)
+	case "help", "-h", "--help", "--lang":
+		fmt.Fprint(stdout, usage(convcli.PickLang(lang, args, stderr)))
 		return 0
 	}
-	fmt.Fprintf(stderr, "unknown command %q\n\n"+usage, args[0], version)
+	if strings.HasPrefix(args[0], "--lang=") {
+		fmt.Fprint(stdout, usage(convcli.PickLang(lang, args, stderr)))
+		return 0
+	}
+	lang = convcli.PickLang(lang, args, stderr)
+	fmt.Fprintf(stderr, i18n.CLI(lang, "unknownCmd")+"\n\n%s", args[0], usage(lang))
 	return 2
 }

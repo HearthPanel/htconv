@@ -282,3 +282,101 @@ RewriteRule ^ns/(.*)$ /index.html [R=302]`)
 		t.Errorf("нет заметки о пустом файле для !-s: %v", r.Notes)
 	}
 }
+
+func TestPrecompressedType(t *testing.T) {
+	// h5bp: mod_mime takes the type of file.js.gz from .js once .gz has none (RemoveType gz; .br has no type at all),
+	// and AddType js.gz never matches; nginx picks the type by the last extension, so each type gets a location, and
+	// %{CONTENT_TYPE} conditions accept the encoding extension after the typed one
+	src := `RewriteEngine On
+RewriteCond %{HTTP:Accept-Encoding} gzip
+RewriteCond %{REQUEST_FILENAME}\.gz -f
+RewriteRule \.(css|js)$ %{REQUEST_URI}.gz [L]
+RewriteRule ^cache/(.*)$ /cache/$1/index.html.br [L]
+<FilesMatch "\.gz$">
+RemoveType gz
+AddType text/javascript js.gz
+</FilesMatch>
+AddEncoding gzip .gz
+AddEncoding br .br
+Header set X-Frame-Options "DENY" "expr=%{CONTENT_TYPE} =~ m#text/html#i"`
+	r := conv(t, Options{}, "/", src)
+	has(t, r, `location ~* "\\.(?:css)\\.gz$" { types { } default_type text/css; }`,
+		`location ~* "\\.(?:js)\\.gz$" { types { } default_type application/javascript; }`,
+		`location ~* "\\.(?:html|htm)\\.br$" { types { } default_type text/html; }`,
+		// a direct request of another file (/b.txt.gz) gets the type of its extension too, as in mod_mime
+		`location ~* "\\.(?:txt)\\.gz$" { types { } default_type text/plain; }`,
+		`(?:\\.(?:gz|br))?|/[^./]*)$`)
+	if !slices.ContainsFunc(r.Notes, func(n Note) bool { return strings.Contains(n.Text, "двойное «js.gz»") }) {
+		t.Errorf("нет заметки об AddType js.gz: %v", r.Notes)
+	}
+	// without RemoveType .gz keeps Apache's own type (application/x-gzip): no location for it
+	r = conv(t, Options{}, "/", strings.Replace(src, "RemoveType gz\n", "", 1))
+	if strings.Contains(r.Text, `\\.gz$" { types`) || strings.Contains(r.Text, "gz|br") {
+		t.Errorf(".gz без RemoveType получил тип по расширению перед ним:\n%s", r.Text)
+	}
+	if !slices.ContainsFunc(r.Notes, func(n Note) bool { return strings.Contains(n.Text, "без RemoveType gz") }) {
+		t.Errorf("нет заметки о .gz без RemoveType: %v", r.Notes)
+	}
+	// AddType with a double extension outside <FilesMatch> gets the same note and is not lost silently
+	r = conv(t, Options{}, "/", "AddType text/css .css.gz\nAddEncoding gzip .gz")
+	if !slices.ContainsFunc(r.Notes, func(n Note) bool { return strings.Contains(n.Text, "двойное «css.gz»") }) {
+		t.Errorf("нет заметки об AddType .css.gz: %v", r.Notes)
+	}
+}
+
+// TestSubdirExpiresRoundTrip: subdirectory lifetimes survive apache → nginx → apache → nginx: ToApache writes them as
+// <If "%{REQUEST_URI} =~ …"> with ExpiresActive On + ExpiresDefault (and a type's lifetime within the subdirectory as
+// ExpiresByType inside such an <If>), ToNginx reads those blocks back; the type's lifetime gets no redirect gate
+// ($hp_exr), and the next round gives the same nginx.
+func TestSubdirExpiresRoundTrip(t *testing.T) {
+	n1 := conv(t, Options{}, "/", "ExpiresActive On\nExpiresByType text/css \"access plus 1 week\"\nExpiresDefault \"access plus 1 hour\"",
+		"/public_html/", "ExpiresActive On\nExpiresDefault \"access plus 30 days\"",
+		"/admin/", `ExpiresDefault "access plus 300 seconds"`)
+	a2 := toA(t, n1.Text, ApacheOptions{})
+	for _, w := range []string{`<If "%{REQUEST_URI} =~ m#^/public_html(?:/|$)#">`, `ExpiresDefault "access plus 2592000 seconds"`,
+		"<If \"%{REQUEST_URI} =~ m#^/admin(?:/|$)#\">\n    ExpiresActive On\n    ExpiresByType text/css \"access plus 604800 seconds\"\n</If>"} {
+		if !strings.Contains(a2.Text, w) {
+			t.Errorf("нет %q в\n%s", w, a2.Text)
+		}
+	}
+	for _, n := range a2.Notes {
+		if strings.Contains(n.Text, "срок") {
+			t.Errorf("заметка о сроке: %s", n.Text)
+		}
+	}
+	n3 := conv(t, Options{}, "/", a2.Text)
+	has(t, n3, `if ($uri ~ "^/public_html(?:/|$)") { set $hp_exp "2592000s"; }`, `if ($uri ~ "^/admin(?:/|$)") { set $hp_exp "300s"; }`,
+		`if ($uri ~ "^/admin(?:/|$)") { set $hp_exr "300s"; }`, `if ($uri ~ "^/public_html(?:/|$)") { set $hp_xfp "2592000s"; }`)
+	if !regexp.MustCompile(`(?s)set \$hp_ex1 1;\nif \(\$uri !~ "\^/admin\(\?:/\|\$\)"\) \{ set \$hp_ex1 0; \}\nif \(\$uri !~\* "\\\\\.\(\?:css\)\$"\) \{ set \$hp_ex1 0; \}\nif \(\$hp_ex1 = 1\) \{ set \$hp_exp "604800s"; \}`).MatchString(n3.Text) {
+		t.Errorf("нет срока .css в /admin/:\n%s", n3.Text)
+	}
+	for _, n := range n3.Notes {
+		if strings.Contains(n.Text, "<If>") {
+			t.Errorf("заметка: %s", n.Text)
+		}
+	}
+	if regexp.MustCompile(`hp_exr\d`).MatchString(n3.Text) {
+		t.Errorf("срок типа в подкаталоге получил проверку переадресации:\n%s", n3.Text)
+	}
+	a4 := toA(t, n3.Text, ApacheOptions{})
+	if len(a4.Notes) > 0 {
+		t.Errorf("заметки второго круга: %v", a4.Notes)
+	}
+	if n5 := conv(t, Options{}, "/", a4.Text); n5.Text != n3.Text {
+		t.Errorf("второй круг меняет nginx:\n%s\n---\n%s", n3.Text, n5.Text)
+	}
+}
+
+// TestIfExpiresTypes: ExpiresDefault inside <If> does not beat the directory's ExpiresByType (Apache merges <If> over
+// the directory, the type keeps priority), and ExpiresActive On of the block turns the types on.
+func TestIfExpiresTypes(t *testing.T) {
+	r := conv(t, Options{}, "/", "ExpiresByType image/png \"access plus 1 month\"\n<If \"%{REQUEST_URI} =~ m#^/st/#\">\nExpiresActive On\nExpiresDefault \"access plus 1 day\"\n</If>\n<If \"%{QUERY_STRING} =~ /nc/\">\nExpiresActive Off\n</If>")
+	has(t, r, `if ($uri ~ "^/st/") { set $hp_exp "86400s"; }`, `if ($args ~ "nc") { set $hp_exp off; }`, "expires $hp_exp;")
+	if !regexp.MustCompile(`if \(\$hp_ex\d+ = 1\) \{ set \$hp_exp "2592000s"; \}`).MatchString(r.Text) {
+		t.Errorf("нет срока типа под условием блока:\n%s", r.Text)
+	}
+	if i, j := idx(r.Text, `"86400s"`), idx(r.Text, `"2592000s"`); i > j {
+		t.Errorf("тип раньше срока по умолчанию:\n%s", r.Text)
+	}
+	hasNot(t, r, "внутри <If>")
+}

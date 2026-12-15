@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Wrapper of the WebAssembly core (cmd/htconv-wasm). The core sets the global function htconvConvert; here are
-// loading, types and convert(). The rules text stays in the page's memory: the network is needed only to load the .wasm itself.
+// loading, types and convert(). Notes, errors and output comments come translated by the core (options.lang,
+// dictionaries webrules/i18n/<lang>.json). The rules text stays in the page's memory: the network is needed only to load the .wasm itself.
 
 export type Direction = 'apache2nginx' | 'nginx2apache'
 
@@ -9,6 +10,8 @@ export type Direction = 'apache2nginx' | 'nginx2apache'
 export type NginxTarget = 'merge' | 'headers-more' | 'plain'
 
 export interface ConvertOptions {
+  /** Language of notes, errors and output comments: "ru" or not set — the core's own text, unknown — English. */
+  lang?: string
   /** Destination nginx; not set — merge. */
   nginxTarget?: NginxTarget
   /** Deprecated: the same as nginxTarget: 'headers-more'. */
@@ -47,14 +50,19 @@ export interface Note {
   /** The note's file when converting several .htaccess files: "/blog/.htaccess"; empty for a single file. */
   file?: string
   line: number
+  /** Text in the requested language. */
   text: string
+  /** The core's original (Russian) text: for reports and lookups that do not depend on the language. */
+  src?: string
+  /** Part of the text had no translation and stays in Russian. */
+  untranslated?: boolean
 }
 
 export interface ConvertResult {
   output: string
   notes: Note[]
-  /** Parse error: the text is not converted. file — when converting several files. */
-  error?: { message: string; line: number; file?: string }
+  /** Parse error: the text is not converted. file — when converting several files; src — the original text. */
+  error?: { message: string; line: number; file?: string; src?: string }
 }
 
 /** One .htaccess of a site: dir is the directory from the site root ("/", "/blog/"). */
@@ -92,13 +100,18 @@ declare global {
   // eslint-disable-next-line no-var
   var htconvConvertFiles: ((files: SiteFile[], options?: ConvertOptions) => RawResult) | undefined
   // eslint-disable-next-line no-var
-  var htconvParseMap: ((kind: string, file: string, text: string) => { entries: number; error: string }) | undefined
+  var htconvParseMap: ((kind: string, file: string, text: string, lang?: string) => { entries: number; error: string }) | undefined
+  // eslint-disable-next-line no-var
+  var htconvTranslate: ((text: string, lang: string) => { text: string; complete: boolean }) | undefined
+  // eslint-disable-next-line no-var
+  var htconvTranslateOutput: ((output: string, lang: string) => string) | undefined
 }
 
 interface RawResult {
   output: string
   notes: Note[]
   error: string
+  errorSrc?: string
   errorLine: number
   errorFile?: string
 }
@@ -107,8 +120,12 @@ export interface Engine {
   convert(direction: Direction, text: string, options?: ConvertOptions): ConvertResult
   /** Several .htaccess files of a site → one nginx config (.htaccess → nginx only). */
   convertFiles(files: SiteFile[], options?: ConvertOptions): ConvertResult
-  /** Checks a RewriteMap table: how many keys it gives, or the error (a binary DBM file). */
-  parseMap(kind: MapKind, file: string, text: string): { entries: number; error: string }
+  /** Checks a RewriteMap table: how many keys it gives, or the error (a binary DBM file) in lang. */
+  parseMap(kind: MapKind, file: string, text: string, lang?: string): { entries: number; error: string }
+  /** Translates one core message (note or error); complete is false when part of it stays in Russian. */
+  translate(text: string, lang: string): { text: string; complete: boolean }
+  /** Translates the comments of converted output; directives stay as they are. */
+  translateOutput(output: string, lang: string): string
 }
 
 /** Raw core answer → ConvertResult. */
@@ -116,6 +133,8 @@ export function normalize(raw: RawResult): ConvertResult {
   const notes: Note[] = (raw.notes ?? []).map((n) => {
     const x: Note = { line: Number(n.line) || 0, text: String(n.text) }
     if (n.file) x.file = String(n.file)
+    if (n.src && n.src !== n.text) x.src = String(n.src)
+    if (n.untranslated) x.untranslated = true
     return x
   })
   // by file (in order of appearance), within a file by line; notes without a line go last
@@ -126,6 +145,7 @@ export function normalize(raw: RawResult): ConvertResult {
   if (raw.error) {
     res.error = { message: raw.error, line: Number(raw.errorLine) || 0 }
     if (raw.errorFile) res.error.file = String(raw.errorFile)
+    if (raw.errorSrc && raw.errorSrc !== raw.error) res.error.src = String(raw.errorSrc)
   }
   return res
 }
@@ -154,9 +174,11 @@ export async function startEngine(source: Response | Promise<Response> | BufferS
   const fn = globalThis.htconvConvert
   const fnFiles = globalThis.htconvConvertFiles
   const fnMap = globalThis.htconvParseMap
+  const fnTr = globalThis.htconvTranslate
+  const fnTrOut = globalThis.htconvTranslateOutput
   const opts = (o: ConvertOptions) =>
     ({
-      nginxTarget: o.nginxTarget ?? (o.headersMore ? 'headers-more' : 'merge'),
+      lang: o.lang ?? '',      nginxTarget: o.nginxTarget ?? (o.headersMore ? 'headers-more' : 'merge'),
       headerInheritMerge: !!o.headerInheritMerge,
       phpPass: o.phpPass ?? '',
       maps: (o.maps ?? []).map((m) => ({ name: m.name, kind: m.kind, file: m.file, text: m.text })),
@@ -169,10 +191,18 @@ export async function startEngine(source: Response | Promise<Response> | BufferS
       if (typeof fnFiles !== 'function') return { output: '', notes: [], error: { message: 'converter is too old', line: 0 } }
       return normalize(fnFiles(files.map((f) => ({ dir: f.dir, text: f.text })), opts(options)))
     },
-    parseMap(kind, file, text) {
+    parseMap(kind, file, text, lang = '') {
       if (typeof fnMap !== 'function') return { entries: 0, error: 'converter is too old' }
-      const r = fnMap(kind, file, text)
+      const r = fnMap(kind, file, text, lang)
       return { entries: Number(r.entries) || 0, error: String(r.error ?? '') }
+    },
+    translate(text, lang) {
+      if (typeof fnTr !== 'function') return { text, complete: false }
+      const r = fnTr(text, lang)
+      return { text: String(r.text), complete: !!r.complete }
+    },
+    translateOutput(output, lang) {
+      return typeof fnTrOut === 'function' ? String(fnTrOut(output, lang)) : output
     },
   }
 }

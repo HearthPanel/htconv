@@ -16,6 +16,10 @@ type Note struct {
 	File string
 	Line int
 	Text string
+	// Src is the source (Russian) text when Localize translated Text; empty otherwise.
+	Src string
+	// Untranslated is set by Localize when some of the text had no translation and stays in the source language.
+	Untranslated bool
 }
 
 func (n Note) String() string {
@@ -53,17 +57,19 @@ type Dir struct {
 	ExpiresOn  int // 0: not set, 1: ExpiresActive On, -1: Off
 	ExpiresAt  int
 	ExpiresOff []FilesOff // ExpiresActive Off and ExpiresDefault inside <Files>/<FilesMatch>
-	IfExpOff   []IfExp    // ExpiresActive Off inside <If>
+	IfExps     []IfExp    // ExpiresActive and ExpiresDefault inside <If>, one entry per <If> block
 	Charset    string
 	CharsetAt  int
-	Types      []ExtMap // AddType: type and extensions
-	Charsets   []ExtMap // AddCharset: charset and extensions
-	Deflate    []ExtMap // AddOutputFilterByType DEFLATE: response types in Exts
-	DeflateLvl int      // DeflateCompressionLevel
-	Encodings  []ExtMap // AddEncoding: encoding (gzip, br…) and extensions
-	ETagOff    int      // line of FileETag None
-	Indexes    int      // line of Options +Indexes
-	IfIndexes  []IfOpt  // Options ±Indexes inside <If>
+	Types      []ExtMap  // AddType: type and extensions
+	Charsets   []ExtMap  // AddCharset: charset and extensions
+	Deflate    []ExtMap  // AddOutputFilterByType DEFLATE: response types in Exts
+	DeflateLvl int       // DeflateCompressionLevel
+	Encodings  []ExtMap  // AddEncoding: encoding (gzip, br…) and extensions
+	NoTypes    []ExtMap  // RemoveType: extensions (also inside <FilesMatch> that covers these files, h5bp: "\.gz$")
+	ETagOff    int       // line of FileETag None
+	Indexes    int       // line of Options +Indexes
+	IfIndexes  []IfOpt   // Options ±Indexes inside <If>
+	IfIdx      []IfIndex // DirectoryIndex inside <If>
 	BodyLimits []BodyLimit
 	DirSlash   int // 1: DirectorySlash Off, -1: On, 0: not set
 	DirSlashAt int
@@ -73,7 +79,9 @@ type Dir struct {
 	Notes      []Note
 
 	curIf   []IfCond // during parsing: conditions of the enclosing <If> blocks
-	curAuth *IfAuth  // during parsing: password protection of the current <If>
+	curBlk  int      // during parsing: number of the innermost <If> block (ifSeq counts them)
+	ifSeq   int
+	curAuth *IfAuth // during parsing: password protection of the current <If>
 }
 
 // ExtMap is a value and its file extensions (AddType, AddCharset) or response types (AddOutputFilterByType).
@@ -393,10 +401,21 @@ type BodyLimit struct {
 	If   []IfCond
 }
 
+// IfIndex is DirectoryIndex inside <If> (ToApache's translation of ToNginx's DirectoryIndex emulation).
+type IfIndex struct {
+	Line  int
+	If    []IfCond
+	Names []string
+}
+
 // IfExp is ExpiresActive Off inside <If>: no cache expiry where the conditions hold.
 type IfExp struct {
-	Line int
-	If   []IfCond
+	Line  int
+	If    []IfCond
+	On    int      // 1: ExpiresActive On in the block, -1: Off, 0: not set
+	Def   *Expire  // ExpiresDefault of the block
+	Types []Expire // ExpiresByType of the block
+	blk   int      // the <If> block (Dir.curBlk)
 }
 
 func (d *Dir) note(line int, format string, a ...any) {
@@ -428,8 +447,38 @@ func (d *Dir) load(ds []Directive, files string, filesRegex bool, pending *[]Con
 			}
 			continue
 		}
-		if len(d.curIf) > 0 && files == "" && name == "expiresactive" && len(x.Args) == 1 && strings.EqualFold(x.Args[0], "off") {
-			d.IfExpOff = append(d.IfExpOff, IfExp{Line: x.Line, If: slices.Clone(d.curIf)})
+		if len(d.curIf) > 0 && files == "" && (name == "expiresactive" || name == "expiresdefault" ||
+			name == "expiresbytype" && len(x.Args) > 1) && len(x.Args) > 0 {
+			// e.g. ToApache's subdirectory lifetime: <If "%{REQUEST_URI} =~ m#^/dir(?:/|$)#"> ExpiresActive On,
+			// ExpiresDefault "access plus N seconds" </If>
+			var e *IfExp
+			if n := len(d.IfExps); n > 0 && d.IfExps[n-1].blk == d.curBlk {
+				e = &d.IfExps[n-1]
+			} else {
+				d.IfExps = append(d.IfExps, IfExp{Line: x.Line, If: slices.Clone(d.curIf), blk: d.curBlk})
+				e = &d.IfExps[len(d.IfExps)-1]
+			}
+			if name == "expiresactive" {
+				e.On = -1
+				if strings.EqualFold(x.Args[0], "on") {
+					e.On = 1
+				}
+				continue
+			}
+			args := x.Args
+			if name == "expiresbytype" {
+				args = args[1:]
+			}
+			sec, mod, err := parseExpires(strings.Join(args, " "))
+			if err != nil {
+				d.note(x.Line, "%s: %v", x.Name, err)
+				continue
+			}
+			if name == "expiresbytype" {
+				e.Types = append(e.Types, Expire{Line: x.Line, Type: strings.ToLower(x.Args[0]), Seconds: sec, Modified: mod})
+				continue
+			}
+			e.Def = &Expire{Line: x.Line, Seconds: sec, Modified: mod}
 			continue
 		}
 		if name == "limitrequestbody" && files == "" && len(x.Args) == 1 {
@@ -444,6 +493,10 @@ func (d *Dir) load(ds []Directive, files string, filesRegex bool, pending *[]Con
 					d.IfIndexes = append(d.IfIndexes, IfOpt{Line: x.Line, On: la != "-indexes", If: slices.Clone(d.curIf)})
 				}
 			}
+			continue
+		}
+		if len(d.curIf) > 0 && files == "" && name == "directoryindex" && len(x.Args) > 0 {
+			d.IfIdx = append(d.IfIdx, IfIndex{Line: x.Line, If: slices.Clone(d.curIf), Names: x.Args})
 			continue
 		}
 		if len(d.curIf) > 0 && !(name == "require" || name == "header" || name == "<ifmodule" || name == "<ifversion" ||
@@ -480,14 +533,16 @@ func (d *Dir) load(ds []Directive, files string, filesRegex bool, pending *[]Con
 			if name == "<if" {
 				chain = nil
 			}
-			saved, savedAuth := d.curIf, d.curAuth
+			saved, savedAuth, savedBlk := d.curIf, d.curAuth, d.curBlk
+			d.ifSeq++
+			d.curBlk = d.ifSeq
 			d.curIf = append(append(append([]IfCond{}, saved...), chain...), own...)
 			d.curAuth = &IfAuth{Line: x.Line, If: d.curIf}
 			d.load(x.Block, files, filesRegex, pending)
 			if a := d.curAuth; a.Valid > 0 || a.Off > 0 {
 				d.IfAuths = append(d.IfAuths, *a)
 			}
-			d.curIf, d.curAuth = saved, savedAuth
+			d.curIf, d.curAuth, d.curBlk = saved, savedAuth, savedBlk
 			// negating one condition gives a condition; negating several (an "or") can't be written as a condition set
 			chainOK = name != "<else" && len(own) <= 1
 			for _, c := range own {
@@ -672,10 +727,32 @@ func (d *Dir) load(ds []Directive, files string, filesRegex bool, pending *[]Con
 				m.Exts = append(m.Exts, strings.ToLower(strings.TrimPrefix(e, ".")))
 			}
 			d.Encodings = append(d.Encodings, m)
+		case name == "removetype" && len(x.Args) >= 1 && len(d.curIf) == 0:
+			// Inside <FilesMatch "\.gz$"> RemoveType gz acts on the same files as at the directory level.
+			m := ExtMap{Line: x.Line}
+			for _, e := range x.Args {
+				e = strings.ToLower(strings.TrimPrefix(e, "."))
+				if files == "" || filesCover(files, filesRegex, "x."+e) {
+					m.Exts = append(m.Exts, e)
+				}
+			}
+			if len(m.Exts) == 0 {
+				d.note(x.Line, "директива RemoveType не переводится: перенесите вручную, если она нужна")
+				break
+			}
+			d.NoTypes = append(d.NoTypes, m)
 		case (name == "addtype" || name == "addcharset") && len(x.Args) >= 2 && files == "" && len(d.curIf) == 0:
 			m := ExtMap{Line: x.Line, Value: x.Args[0]}
 			for _, e := range x.Args[1:] {
-				m.Exts = append(m.Exts, strings.ToLower(strings.TrimPrefix(e, ".")))
+				if e = strings.ToLower(strings.TrimPrefix(e, ".")); strings.Contains(e, ".") {
+					// mod_mime looks up the file name's extensions one by one: a key with a dot ("css.gz") never matches
+					d.note(x.Line, "%s %s: Apache сверяет расширения файла по одному, двойное «%s» не совпадёт ни с одним файлом — строка ничего не делает", x.Name, strings.Join(x.Args, " "), e)
+					continue
+				}
+				m.Exts = append(m.Exts, e)
+			}
+			if len(m.Exts) == 0 {
+				break
 			}
 			if name == "addtype" {
 				m.Value = strings.ToLower(m.Value)
@@ -770,6 +847,11 @@ func (d *Dir) load(ds []Directive, files string, filesRegex bool, pending *[]Con
 					// precompressed files (h5bp: rewrite to file.gz + AddType/AddEncoding): nginx has its own mechanism
 					hint = "; для заранее сжатых файлов в nginx есть gzip_static on (для .br — brotli_static модуля brotli)"
 				}
+			}
+			if double := doubleExt(x.Args[min(1, len(x.Args)):]); name == "addtype" && double != "" {
+				// mod_mime looks up the file name's extensions one by one: a key with a dot ("js.gz") never matches
+				d.note(x.Line, "%s %s: Apache сверяет расширения файла по одному, двойное «%s» не совпадёт ни с одним файлом — строка ничего не делает", x.Name, strings.Join(x.Args, " "), double)
+				break
 			}
 			d.note(x.Line, "%s %s — типы и обработчики задаёт сервер назначения: проверьте вручную%s", x.Name, strings.Join(x.Args, " "), hint)
 		case name == "rewritemap":
@@ -1318,4 +1400,24 @@ func ifIndexesOnly(args []string) bool {
 		}
 	}
 	return len(args) > 0
+}
+
+// doubleExt returns the first AddType extension with a dot inside ("js.gz"), or "" if all of them are plain.
+func doubleExt(exts []string) string {
+	for _, e := range exts {
+		if strings.Contains(strings.TrimPrefix(e, "."), ".") {
+			return strings.TrimPrefix(e, ".")
+		}
+	}
+	return ""
+}
+
+// filesCover reports whether a <Files>/<FilesMatch> section with pattern files applies to the file name name.
+func filesCover(files string, re bool, name string) bool {
+	if re {
+		m, err := regexp.MatchString(files, name)
+		return err == nil && m
+	}
+	m, err := path.Match(files, name)
+	return err == nil && m
 }

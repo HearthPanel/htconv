@@ -22,7 +22,6 @@ import {
 } from './core/engine'
 import { examplesFor } from './core/examples'
 import { guessKind, guessName, looksBinary, mapUse, missingMapNote, missingMaps, type MapUse } from './core/maps'
-import { coreMessages } from './core/messages'
 import { Editor } from './editor'
 import { joinFiles } from './feedback'
 import { initFeedback } from './feedback-ui'
@@ -133,10 +132,6 @@ function countConversion(opts: object): void {
 }
 
 const FILE_NAME: Record<Direction, string> = { apache2nginx: 'nginx-rules.conf', nginx2apache: '.htaccess' }
-
-function tr(text: string): { text: string; complete: boolean } {
-  return coreMessages.translate(text, lang())
-}
 
 /** Several-files mode exists only for .htaccess → nginx. */
 function multi(): boolean {
@@ -373,9 +368,9 @@ function checkRow(r: MapRow): void {
     r.entries = 0
     r.error = t('conv.maps.binary', { file: r.file })
   } else if (engine) {
-    const res = engine.parseMap(r.kind.value as MapKind, r.file, r.text)
+    const res = engine.parseMap(r.kind.value as MapKind, r.file, r.text, lang())
     r.entries = res.entries
-    r.error = res.error ? tr(res.error).text : ''
+    r.error = res.error
   }
 }
 
@@ -523,7 +518,7 @@ function phpPass(): string {
 function run(): void {
   clearTimeout(timer)
   if (!engine) return render()
-  const opts = { nginxTarget: optNginx.value as NginxTarget, headerInheritMerge: optInherit.checked, phpPass: phpPass(), maps: mapTables() }
+  const opts = { lang: lang(), nginxTarget: optNginx.value as NginxTarget, headerInheritMerge: optInherit.checked, phpPass: phpPass(), maps: mapTables() }
   dirsBad = false
   if (multi()) {
     const files = siteFiles()
@@ -586,7 +581,7 @@ function draw(): void {
     return dirsBad ? setStatus(t('conv.file.dirCheck'), 'error') : setStatus(t('conv.empty'))
   }
   if (last.error) {
-    const msg = tr(last.error.message).text
+    const msg = last.error.message
     const file = multi() ? last.error.file : undefined
     flags.add(file, last.error.line, msg)
     flags.apply()
@@ -596,13 +591,12 @@ function draw(): void {
     return
   }
 
-  output.value = coreMessages.translateOutput(last.output, lang())
+  output.value = last.output
   copyBtn.disabled = downloadBtn.disabled = output.value === ''
   for (const n of last.notes) {
-    const r = tr(n.text)
     const file = multi() ? n.file : undefined
-    flags.add(file, n.line, r.text)
-    notesEl.append(noteItem(n.line, r.text, r.complete, file, n.text))
+    flags.add(file, n.line, n.text)
+    notesEl.append(noteItem(n.line, n.text, !n.untranslated, file, n.src ?? n.text))
   }
   flags.apply()
   const count = last.notes.length

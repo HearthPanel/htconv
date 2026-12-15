@@ -26,6 +26,9 @@ var (
 	varRefRe = regexp.MustCompile(`\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?`)
 )
 
+// bigMapKeys — above this many keys the rules of a map get a note: each request goes through all of them
+const bigMapKeys = 200
+
 type vkey struct {
 	key, val string
 	re, nc   bool
@@ -129,6 +132,11 @@ func (c *acv) mapUse(name string, m *vmap) (string, error) {
 		}
 		rs = append(rs, rule{x, v})
 	}
+	if len(m.keys) > bigMapKeys {
+		c.noteOnce(m.line, "bigmap:"+name, "map $%s на %d %s: в .htaccess это %d %s, и Apache проверяет их все на каждом запросе; "+
+			"для большой таблицы быстрее RewriteMap в настройках виртуального хоста (в .htaccess его объявлять нельзя)",
+			name, len(m.keys), ruPlural(len(m.keys), "ключ", "ключа", "ключей"), len(m.keys)+1, ruPlural(len(m.keys)+1, "правило", "правила", "правил"))
+	}
 	c.emit(m.line, nil, "^", "-", []string{"E=" + name + ":" + d})
 	for _, r := range rs {
 		c.emit(0, []acond{r.cond}, "^", "-", []string{"E=" + name + ":" + r.v})
@@ -157,4 +165,15 @@ func (c *acv) mapReads(v string) bool {
 		}
 	}
 	return false
+}
+
+// ruPlural picks the Russian form for n: one (1, 21, 101), few (2–4, 22–24) or many (5–20, 25…).
+func ruPlural(n int, one, few, many string) string {
+	switch n10, n100 := n%10, n%100; {
+	case n10 == 1 && n100 != 11:
+		return one
+	case n10 >= 2 && n10 <= 4 && (n100 < 12 || n100 > 14):
+		return few
+	}
+	return many
 }

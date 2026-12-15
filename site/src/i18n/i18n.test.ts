@@ -3,8 +3,6 @@ import { describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { detectLang, LANGS, setLang, t } from './i18n'
-import { coreMessages, noteDictionaries, verbCount } from '../core/messages'
-import catalog from './core-messages.json'
 
 const placeholders = (s: string) => [...s.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort()
 
@@ -54,26 +52,3 @@ describe('interface dictionaries', () => {
   })
 })
 
-describe('core messages catalogue', () => {
-  for (const [code, dict] of Object.entries(noteDictionaries)) {
-    it(`${code}: every core message is translated with the same number of arguments`, () => {
-      const missing = (catalog as { key: string; src: string }[]).filter((m) => !dict[m.key]).map((m) => m.src)
-      expect(missing).toEqual([])
-      for (const m of catalog as { key: string; src: string }[]) {
-        const used = new Set([...dict[m.key].matchAll(/\{(\d+)\}/g)].map((x) => Number(x[1])))
-        expect(used.size, m.src).toBe(verbCount(m.src))
-      }
-    })
-  }
-
-  it('translates a templated note', () => {
-    const r = coreMessages.translate('RewriteCond %{REQUEST_FILENAME} -l не переводится', 'en')
-    expect(r.complete).toBe(true)
-    expect(r.text).not.toMatch(/[а-я]/i)
-  })
-
-  it('translates a note whose last argument is empty', () => {
-    const r = coreMessages.translate('AddType text/html .html .htm — типы и обработчики задаёт сервер назначения: проверьте вручную', 'en')
-    expect(r.text).toBe('AddType text/html .html .htm — types and handlers are set by the destination server: check manually')
-  })
-})

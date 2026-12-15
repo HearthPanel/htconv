@@ -4,6 +4,7 @@ package webrules
 
 import (
 	"fmt"
+	"path"
 	"regexp"
 	"slices"
 	"strconv"
@@ -85,6 +86,11 @@ func (c *acv) module(x NDirective, loc *nloc, gate []acond) bool {
 	}
 	if x.Name == "default_type" && locForceType(loc) != "" {
 		return true // the location's «types { }» became ForceType
+	}
+	if x.Name == "include" && loc == nil && len(x.Args) == 1 && path.Base(x.Args[0]) == "mime.types" {
+		// nginx's type table (ToNginx writes it before types {}): Apache has its own
+		c.mimeInc = true
+		return true
 	}
 	if why, ok := moduleNotes[x.Name]; ok {
 		if why == "" || x.Name == "gzip" {
@@ -232,12 +238,22 @@ func (c *acv) module(x NDirective, loc *nloc, gate []acond) bool {
 			}
 			var ext []string
 			for _, e := range t.Args {
-				ext = append(ext, "."+e)
+				// Apache's own table already has this type (css, png…): no line
+				if apacheSameMime[e] != t.Name {
+					ext = append(ext, "."+e)
+				}
 			}
-			lines = append(lines, "AddType "+t.Name+" "+strings.Join(ext, " "))
+			if len(ext) > 0 {
+				lines = append(lines, "AddType "+t.Name+" "+strings.Join(ext, " "))
+			}
+		}
+		if len(lines) == 0 {
+			return true
 		}
 		put("AddType", lines...)
-		c.note(x.Line, "types у nginx заменяет весь список типов, у Apache AddType дополняет его — проверьте")
+		if loc != nil || !c.mimeInc {
+			c.note(x.Line, "types у nginx заменяет весь список типов, у Apache AddType дополняет его — проверьте")
+		}
 	default:
 		return false
 	}
