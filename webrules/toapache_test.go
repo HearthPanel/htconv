@@ -485,7 +485,7 @@ func TestHeaderRewriteEnvValueRoundTrip(t *testing.T) {
 			t.Errorf("no %q in\n%s", want, r.Text)
 		}
 	}
-	if len(r.Notes) > 0 {
+	if len(otherNotes(r)) > 0 {
 		t.Errorf("notes: %v", r.Notes)
 	}
 }
@@ -777,6 +777,28 @@ func TestToApacheEnvHeaderNotRestored(t *testing.T) {
 	for _, f := range r.Files {
 		out += f
 	}
+	if strings.Contains(out, "REDIRECT_hp_eh") || strings.Contains(out, "hp_eh") {
+		t.Fatalf("hp_eh left in the output:\n%s", out)
+	}
+	// the header and its only reader fold back into the original line: ASSETS turns the header on,
+	// the internal redirect renames it to REDIRECT_ASSETS as nginx's reset does — no restore
+	if !strings.Contains(out, "Header add Cache-Control max-age=31536000 env=ASSETS") ||
+		strings.Contains(out, "REDIRECT_ASSETS") {
+		t.Fatalf("no «Header … env=ASSETS» back:\n%s", out)
+	}
+	// ASSETS is read by another rule: no fold, and ASSETS itself must still come back, as nginx keeps it
+	ds, err = ParseApache("RewriteEngine On\nRewriteRule ^(assets|bundles)/ - [ENV=ASSETS:true]\n" +
+		"Header set Cache-Control \"max-age=31536000\" env=ASSETS\n" +
+		"RewriteCond %{ENV:ASSETS} =true\nRewriteRule ^assets/old$ /assets/new [R=302,L]\n" +
+		"RewriteCond %{REQUEST_FILENAME} !-f\nRewriteRule ^ index.php [L]\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r = toA(t, ToNginx([]*Dir{LoadApache("/", ".htaccess", ds)}, Options{}).Text, ApacheOptions{})
+	out = r.Text
+	for _, f := range r.Files {
+		out += f
+	}
 	if strings.Contains(out, "REDIRECT_hp_eh") {
 		t.Fatalf("hp_eh restored from REDIRECT_:\n%s", out)
 	}
@@ -993,5 +1015,79 @@ func TestKeepTypeRoundTrip(t *testing.T) {
 	has(t, a, "AddType application/x-foo .foo")
 	if len(a.Notes) > 0 {
 		t.Errorf("заметки: %v", a.Notes)
+	}
+}
+
+// The short front controller next to Redirect ($hp_fcN = $hp_alias) goes back as RewriteCond + RewriteRule [L], and the
+// round gives the same nginx
+func TestFrontControllerAliasRoundTrip(t *testing.T) {
+	n1, n3, n5, late := roundTrip(t, "/", "RewriteEngine On\nRedirect 301 /old /new\n"+
+		"RewriteCond %{REQUEST_FILENAME} !-f\nRewriteCond %{REQUEST_FILENAME} !-d\nRewriteRule . /index.php [L]")
+	if !strings.Contains(n1.Text, "set $hp_fc1 $hp_alias;") {
+		t.Fatalf("нет короткой формы:\n%s", n1.Text)
+	}
+	a2 := toA(t, n1.Text, ApacheOptions{})
+	for _, want := range []string{"Redirect 301 /old /new", "RewriteCond %{REQUEST_FILENAME} !-f", "RewriteRule"} {
+		if !strings.Contains(a2.Text, want) {
+			t.Errorf("нет %q:\n%s", want, a2.Text)
+		}
+	}
+	for _, bad := range []string{"hp_fc", "hp_alias", "ENV:hp_"} {
+		if strings.Contains(a2.Text, bad) {
+			t.Errorf("лишнее %q:\n%s", bad, a2.Text)
+		}
+	}
+	for _, n := range append(a2.Notes, late...) {
+		if strings.Contains(n.Text, "hp_") || strings.Contains(n.Text, "переменная") {
+			t.Errorf("заметка о своей переменной: %s", n.Text)
+		}
+	}
+	if n3.Text != n5.Text {
+		t.Errorf("второй круг меняет nginx:\n%s\n---\n%s", n3.Text, n5.Text)
+	}
+}
+
+// %{REQUEST_URI} in a redirect without [NE] ($hp_ru) goes back without [NE]: Apache escapes the decoded path itself
+// (/пр → %D0%BF%D1%80), as in the source; with [NE] ($hp_rune) the flag stays
+func TestRequestURIRedirectEscapeRoundTrip(t *testing.T) {
+	n1, n3, _, _ := roundTrip(t, "/", "RewriteEngine On\nRewriteCond %{HTTP_HOST} !^www\\. [NC]\n"+
+		"RewriteRule ^ https://www.example.com%{REQUEST_URI} [R=301,L]")
+	a2 := toA(t, n1.Text, ApacheOptions{})
+	if !strings.Contains(a2.Text, "https://www.example.com%{REQUEST_URI} [R=301,L]\n") {
+		t.Errorf("ожидалось без NE:\n%s", a2.Text)
+	}
+	if !strings.Contains(n3.Text, `return 301 "https://www.example.com${hp_ru}"`) || strings.Contains(n3.Text, "hp_rune") {
+		t.Errorf("второй перевод должен взять $hp_ru:\n%s", n3.Text)
+	}
+	n1 = conv(t, Options{}, "/", "RewriteEngine On\nRewriteCond %{HTTP_HOST} !^www\\. [NC]\n"+
+		"RewriteRule ^ https://www.example.com%{REQUEST_URI} [R=301,L,NE]")
+	if a2 := toA(t, n1.Text, ApacheOptions{}); !strings.Contains(a2.Text, "[R=301,L,NE]") {
+		t.Errorf("с NE флаг теряется:\n%s", a2.Text)
+	}
+}
+
+// [R] with %N under [OR]: the group goes back as RewriteCond … [OR] in the source order (Apache takes %N from the
+// first matching condition), without environment variables, and the round gives the same nginx
+func TestOrPercentRedirectRoundTrip(t *testing.T) {
+	_, n3, n5, late := roundTrip(t, "/", "RewriteEngine On\n"+
+		"RewriteCond %{HTTP_HOST} ^(www\\.)?old\\.example\\.com$ [NC,OR]\nRewriteCond %{HTTP_HOST} ^(m)\\.example\\.com$ [NC]\n"+
+		"RewriteRule ^(.*)$ https://new.example.com/%1/$1 [R=301,L]")
+	a2 := toA(t, conv(t, Options{}, "/", "RewriteEngine On\n"+
+		"RewriteCond %{HTTP_HOST} ^(www\\.)?old\\.example\\.com$ [NC,OR]\nRewriteCond %{HTTP_HOST} ^(m)\\.example\\.com$ [NC]\n"+
+		"RewriteRule ^(.*)$ https://new.example.com/%1/$1 [R=301,L]").Text, ApacheOptions{})
+	i, j := strings.Index(a2.Text, "old\\.example"), strings.Index(a2.Text, "(m)\\.example")
+	if i < 0 || j < 0 || i > j || !strings.Contains(a2.Text, "[NC,OR") || strings.Contains(a2.Text, "ENV:") {
+		t.Errorf("группа [OR] с %%1 не свернулась:\n%s", a2.Text)
+	}
+	if strings.Contains(n3.Text, "hp_e_") || strings.Contains(n3.Text, "hp_r2") {
+		t.Errorf("второй перевод через переменные окружения:\n%s", n3.Text)
+	}
+	for _, n := range late {
+		if strings.Contains(n.Text, "переменная") {
+			t.Errorf("заметка о своей переменной: %s", n.Text)
+		}
+	}
+	if n3.Text != n5.Text {
+		t.Errorf("второй круг меняет nginx:\n%s\n---\n%s", n3.Text, n5.Text)
 	}
 }

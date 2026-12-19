@@ -15,6 +15,62 @@ There are two ways to use it:
 - **Command line** — the `htconv` binary for Linux, macOS and Windows. Converts a single file or a whole site
   directory with all its `.htaccess` files.
 
+## Example
+
+A redirect and a front controller, as in WordPress:
+
+```apache
+RewriteEngine On
+RewriteRule ^old-page$ /new-page [R=301,L]
+RewriteCond %{REQUEST_FILENAME} !-f
+RewriteCond %{REQUEST_FILENAME} !-d
+RewriteRule . /index.php [L]
+```
+
+`htconv convert --from apache --to nginx .htaccess` gives directives for the site's `server { }` block. Besides
+the rules themselves, the output reproduces what Apache does on its own: `.ht*` files are denied, and a directory
+requested without a trailing `/` gets a 301 to the `/` URL from mod_dir:
+
+```nginx
+# .ht* files are denied, as in Apache by default
+if ($uri ~ "/\\.ht[^/]*$") { return 403; }
+# directory without a trailing “/”: rule redirects still apply, but mod_dir replaces the result of an internal rewrite with a 301 to the “/” URL (with DirectorySlash Off — 403 unless rules rewrote the URL)
+set $hp_dsu "${request_uri}/";
+if ($request_uri ~ "^([^?]*)\?(.*)$") { set $hp_dsu "$1/?$2"; }
+set $hp_dsl 1;
+if ($uri ~ "/$") { set $hp_dsl 0; }
+if (!-d $request_filename) { set $hp_dsl 0; }
+# .htaccess:2
+rewrite "^/old-page$" "${scheme}://${http_host}/new-page" permanent;
+# .htaccess:5
+if (!-e "${request_filename}") { rewrite "^/.*?." "/index.php" last; }
+if ($hp_dsl = 1) { return 301 "$hp_dsu"; }
+```
+
+The comment above each line names the source line. The same text pasted into <https://htconv.dev> gives the same
+result.
+
+## CMS rules converted
+
+The site has a page for the stock `.htaccess` of popular CMS and frameworks: the original file, its nginx
+version made by the current converter, and the notes. All of them are listed at <https://htconv.dev/cms.html>:
+
+- [WordPress](https://htconv.dev/wordpress-htaccess-to-nginx.html)
+- [Drupal](https://htconv.dev/drupal-htaccess-to-nginx.html)
+- [Joomla](https://htconv.dev/joomla-htaccess-to-nginx.html)
+- [Laravel](https://htconv.dev/laravel-htaccess-to-nginx.html)
+- [Magento (Mage-OS)](https://htconv.dev/magento-htaccess-to-nginx.html)
+- [PrestaShop](https://htconv.dev/prestashop-htaccess-to-nginx.html)
+- [OpenCart](https://htconv.dev/opencart-htaccess-to-nginx.html)
+- [Shopware](https://htconv.dev/shopware-htaccess-to-nginx.html)
+- [TYPO3](https://htconv.dev/typo3-htaccess-to-nginx.html)
+- [Nextcloud](https://htconv.dev/nextcloud-htaccess-to-nginx.html)
+- [Grav](https://htconv.dev/grav-htaccess-to-nginx.html)
+- [DokuWiki](https://htconv.dev/dokuwiki-htaccess-to-nginx.html)
+- [phpBB](https://htconv.dev/phpbb-htaccess-to-nginx.html)
+
+The same pages in Russian are under <https://htconv.dev/ru/>.
+
 ## Command line
 
 ### Install
@@ -24,8 +80,8 @@ check it against `SHA256SUMS` and put `htconv` somewhere in your `PATH`:
 
 ```sh
 sha256sum -c SHA256SUMS --ignore-missing
-tar -xzf htconv-0.2.0-linux-amd64.tar.gz
-sudo install htconv-0.2.0-linux-amd64/htconv /usr/local/bin/
+tar -xzf htconv-0.3.0-linux-amd64.tar.gz
+sudo install htconv-0.3.0-linux-amd64/htconv /usr/local/bin/
 ```
 
 Or build it with Go 1.27+:
@@ -104,9 +160,15 @@ htconv is young. Everything below is reported in a note when it occurs, but it i
   `<Directory>` and the nginx `http` level are not read. nginx directives that `.htaccess` cannot hold (`proxy_pass`,
   `fastcgi_*`, `limit_req`, timeouts, buffers, `gzip_comp_level` and other compression settings) go to notes.
 - **mod_headers.** `Header echo` and `edit`, `edit*`, `merge`, `setifempty` that depend on request headers;
-  `RequestHeader`; formats other than `%{NAME}i`, `%{NAME}e` and `%%` (`%t`, `%D`).
+  `RequestHeader`; formats other than `%{NAME}i`, `%{NAME}e` and `%%` (`%t`, `%D`). For PHP the note on
+  `RequestHeader set|unset` gives the `fastcgi_param HTTP_…` line to paste; the note on
+  `Header edit Set-Cookie` points to PHP's `session.cookie_*` settings.
 - **mod_setenvif / mod_env.** `SetEnv`, `PassEnv`, `UnsetEnv`; a `SetEnvIf` attribute that is a regular expression
-  over header names (`^User-Ag`): nginx cannot iterate request headers by pattern.
+  over header names (`^User-Ag`): nginx cannot iterate request headers by pattern. For PHP the note on `SetEnv` gives
+  the `fastcgi_param` line to paste; the other way, the note on `fastcgi_param` gives `SetEnv` or `RequestHeader`.
+- **PHP settings.** `php_value` and `php_flag` belong to the site's PHP settings. Inside `<IfModule mod_php….c>` or
+  `<IfModule lsapi_module>` the block has no effect under PHP-FPM, so htconv skips it, and the note lists the settings
+  in case PHP ran as a module on the old server.
 - **mod_rewrite.** `RewriteMap` of types `prg:`, `rnd:`, `int:` and `dbd:` (`txt:` and `dbm:` work with `--map`);
   the `[P]` (proxy) and `[H]` (handler) flags; `[N]` loops; `TIME_*` conditions; `REDIRECT_*` variables that only
   exist after an internal redirect.
@@ -154,6 +216,9 @@ These are not bugs: the two servers behave differently, and htconv keeps the beh
   `Require` or a password are not told apart). Each comes with a note. nginx does not see symbolic links: `-l`, `-L`, `-h` are false, and the negated form
   is accepted only next to `!-f` and `!-d` on the same string (the front controller pattern), where only a dangling
   link differs; elsewhere the rule is not converted.
+- **Success codes without a body.** `return 204` and `RewriteRule … - [R=204]` are the same. For other 2xx codes
+  (`return 200;`, `[R=200]`) Apache sends its own HTML page (“200 OK”), nginx an empty body; a note says so. For an
+  answer to `OPTIONS` this usually makes no difference.
 - **Error pages from PHP.** A missing `.php` file is answered by PHP-FPM in nginx and by Apache itself, so headers
   set without `always` may differ on that 404.
 - **Precompressed files.** `file.js.gz` served through a rewrite gets the right `Content-Encoding` and, when `.gz` has

@@ -10,7 +10,9 @@ import { resolve } from 'node:path'
 import type { Plugin } from 'vite'
 import type { ConvertResult } from './src/core/engine.ts'
 import { formatDates, pageHash, resolveDates, today, type DatesFile } from './src/sitemap-dates.ts'
-import { CMS_ID_RE, cmsFile, cmsListHtml, cmsPageHtml, cmsRules, cmsText, convertCms, loadCms, plainText, type CmsPage } from './cms-pages.ts'
+import { CMS_ID_RE, cmsEngine, cmsFile, cmsListHtml, cmsPageHtml, cmsRules, cmsText, convertCms, loadCms, plainText, type CmsPage } from './cms-pages.ts'
+import { examplesFor } from './src/core/examples.ts'
+import { loadNews, nestLinks, newsFeed, newsFile, newsListHtml, newsPageHtml, newsText, NEWS_SLUG_RE, type NewsPost } from './news-pages.ts'
 
 const root = import.meta.dirname
 
@@ -35,15 +37,67 @@ let cmsConv: Map<string, Record<string, ConvertResult>> | null = null
 
 export async function prepareCms(): Promise<void> {
   cmsConv ??= await convertCms(CMS, LANG_CODES)
+  firstConv ??= await convertFirst()
+}
+
+/** The converter page's first example and its translation in every language: they go into the fields of the built page,
+ *  so the result is on screen before the .wasm is loaded (it is the page's largest element, its LCP). */
+let firstConv: { input: string; output: Record<string, string> } | null = null
+
+async function convertFirst(): Promise<{ input: string; output: Record<string, string> }> {
+  const e = await cmsEngine()
+  const input = examplesFor('apache2nginx')[0].text
+  const output: Record<string, string> = {}
+  for (const lang of LANG_CODES) {
+    const r = e.convert('apache2nginx', input, { lang })
+    if (r.error) throw new Error(`converter: the first example: line ${r.error.line}: ${r.error.message}`)
+    output[lang] = r.output
+  }
+  return { input, output }
+}
+
+/** The fields of the converter page with the first example and its translation (before prepareCms — as they are). The leading
+ *  line break is dropped by the HTML parser, so a text that starts with one keeps it. */
+export function fillConverter(html: string, lang: LangCode, first = firstConv): string {
+  if (!first) return html
+  const fill = (id: string, text: string) => {
+    html = html.replace(new RegExp(`(<textarea id="${id}"[^>]*>)[\\s\\S]*?(</textarea>)`), (_m, open: string, close: string) => `${open}\n${esc(text)}${close}`)
+  }
+  fill('input', first.input)
+  fill('output', first.output[lang])
+  return html
 }
 
 function cmsOf(page: string): CmsPage | undefined {
   return page.startsWith('cms:') ? CMS.find((p) => p.id === page.slice(4)) : undefined
 }
 
-/** All page keys: the sitemap and checks. */
-export function allPages(): string[] {
-  return [...Object.keys(PAGES), ...CMS.map((p) => `cms:${p.id}`)]
+/** News entries (news/*.md), drafts included: page key "news:<slug>", the list — "news". */
+export const NEWS: NewsPost[] = loadNews(LANG_CODES)
+
+/** Entries of a build: drafts only where nobody but us sees them (preview, dev, tests), not in the root build, the offline
+ *  archive or npm run dates (their dates are not written). */
+export function newsFor(cfg: SeoConfig, all = NEWS): NewsPost[] {
+  const drafts = !cfg.index && !cfg.offline && !cfg.updateDates
+  return all.filter((p) => drafts || !p.draft)
+}
+
+function newsOf(page: string): NewsPost | undefined {
+  return page.startsWith('news:') ? NEWS.find((p) => p.slug === page.slice(5)) : undefined
+}
+
+/** All page keys: the sitemap and checks. news — the entries of the build: without them there are no news pages. */
+export function allPages(news: NewsPost[] = []): string[] {
+  return [...Object.keys(PAGES), ...CMS.map((p) => `cms:${p.id}`), ...(news.length ? ['news', ...news.map((p) => `news:${p.slug}`)] : [])]
+}
+
+/** Address of a page from the language's root: index ('' for the converter), cms/…, news/… */
+function pagePath(page: string): string {
+  const cms = cmsOf(page)
+  if (cms) return cmsFile(cms.id)
+  if (page === 'news') return 'news/'
+  if (page.startsWith('news:')) return newsFile(page.slice(5))
+  return PAGES[page] ?? ''
 }
 
 /** offline: the build for running without network (npm run offline): no report form, it has nowhere to send. */
@@ -59,8 +113,7 @@ const attr = (s: string) => esc(s).replace(/"/g, '&quot;')
 const plain = (s: string) => s.replace(/<[^>]+>/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
 
 export function pageUrl(page: string, lang: LangCode, base: string): string {
-  const cms = cmsOf(page)
-  return `${ORIGIN}${base}${lang === 'en' ? '' : `${lang}/`}${cms ? cmsFile(cms.id) : (PAGES[page] ?? '')}`
+  return `${ORIGIN}${base}${lang === 'en' ? '' : `${lang}/`}${pagePath(page)}`
 }
 
 function needer(dict: Record<string, string>) {
@@ -76,9 +129,11 @@ export function seoHead(page: string, lang: LangCode, dict: Record<string, strin
   const need = needer(dict)
   const url = pageUrl(page, lang, cfg.base)
   const cms = cmsOf(page)
-  const title = cms ? cmsText(cms, lang).title : need(`meta.title.${page}`)
-  const desc = cms ? cmsText(cms, lang).desc : need(`meta.desc.${page}`)
+  const post = newsOf(page)
+  const title = cms ? cmsText(cms, lang).title : post ? newsText(post, lang).title : need(`meta.title.${page}`)
+  const desc = cms ? cmsText(cms, lang).desc : post ? newsText(post, lang).description : need(`meta.desc.${page}`)
   const image = `${ORIGIN}${cfg.base}og.png`
+  const feed = `${ORIGIN}${cfg.base}${lang === 'en' ? '' : `${lang}/`}news/feed.xml`
   const lines = [
     cfg.index
       ? '<meta name="robots" content="index, follow, max-snippet:-1, max-image-preview:large">'
@@ -87,7 +142,8 @@ export function seoHead(page: string, lang: LangCode, dict: Record<string, strin
     `<link rel="canonical" href="${url}">`,
     ...LANG_CODES.map((l) => `<link rel="alternate" hreflang="${l}" href="${pageUrl(page, l, cfg.base)}">`),
     `<link rel="alternate" hreflang="x-default" href="${pageUrl(page, 'en', cfg.base)}">`,
-    '<meta property="og:type" content="website">',
+    `<meta property="og:type" content="${post ? 'article' : 'website'}">`,
+    ...(post?.date ? [`<meta property="article:published_time" content="${post.date}">`] : []),
     '<meta property="og:site_name" content="htconv">',
     `<meta property="og:title" content="${attr(title)}">`,
     `<meta property="og:description" content="${attr(desc)}">`,
@@ -106,6 +162,7 @@ export function seoHead(page: string, lang: LangCode, dict: Record<string, strin
     `<link rel="icon" href="${cfg.base}favicon.svg" type="image/svg+xml">`,
     `<link rel="apple-touch-icon" href="${cfg.base}apple-touch-icon.png">`,
     `<link rel="manifest" href="${cfg.base}${lang === 'en' ? '' : `${lang}/`}manifest.webmanifest">`,
+    ...(page === 'news' || post ? [`<link rel="alternate" type="application/atom+xml" title="${attr(need('news.feed.title'))}" href="${feed}">`] : []),
   ]
   if (page === 'converter') {
     const faq = Object.keys(dict)
@@ -165,6 +222,34 @@ export function seoHead(page: string, lang: LangCode, dict: Record<string, strin
     }
     lines.push(`<script type="application/ld+json">${JSON.stringify(ld).replace(/</g, '\\u003c')}</script>`)
   }
+  if (post) {
+    const ld = {
+      '@context': 'https://schema.org',
+      '@graph': [
+        {
+          '@type': 'BreadcrumbList',
+          itemListElement: [
+            { '@type': 'ListItem', position: 1, name: 'htconv', item: pageUrl('converter', lang, cfg.base) },
+            { '@type': 'ListItem', position: 2, name: need('news.crumb'), item: pageUrl('news', lang, cfg.base) },
+            { '@type': 'ListItem', position: 3, name: title, item: url },
+          ],
+        },
+        {
+          '@type': 'BlogPosting',
+          headline: title,
+          description: desc,
+          inLanguage: lang,
+          url,
+          mainEntityOfPage: url,
+          ...(post.date ? { datePublished: post.date } : {}),
+          image,
+          author: { '@type': 'Organization', name: 'HearthPanel' },
+          publisher: { '@type': 'Organization', name: 'HearthPanel' },
+        },
+      ],
+    }
+    lines.push(`<script type="application/ld+json">${JSON.stringify(ld).replace(/</g, '\\u003c')}</script>`)
+  }
   return `<!--seo-->\n${lines.join('\n')}\n<!--/seo-->`
 }
 
@@ -213,8 +298,13 @@ function pageOf(html: string): string {
     if (!CMS.some((p) => p.id === cms)) throw new Error(`html: unknown data-cms "${cms}"`)
     return `cms:${cms}`
   }
+  const post = /<body[^>]*\sdata-news="([^"]+)"/.exec(html)?.[1]
+  if (post !== undefined) {
+    if (!NEWS.some((p) => p.slug === post)) throw new Error(`html: unknown data-news "${post}"`)
+    return `news:${post}`
+  }
   const page = /<body[^>]*\sdata-page="([^"]+)"/.exec(html)?.[1]
-  if (!page || !(page in PAGES)) throw new Error(`html: unknown data-page "${page}"`)
+  if (!page || !(page in PAGES || page === 'news')) throw new Error(`html: unknown data-page "${page}"`)
   return page
 }
 
@@ -252,6 +342,9 @@ export function renderHtml(html: string, lang: LangCode, cfg: SeoConfig): string
   html = html.replace('<!--@seo-->', seoHead(pageOf(html), lang, dict, cfg))
   html = html.replace(/<!--@support:(\w+)-->/g, (_, kind: string) => `<!--support:${kind}-->${supportHtml(kind, lang, dict)}<!--/support-->`)
   html = html.replace('<!--@cms-->', `<!--cms--><!--/cms-->`)
+  html = html.replace('<!--@news-->', `<!--news--><!--/news-->`)
+  // the footer's "News" link: only when the build has entries
+  html = html.replace('<!--@news-link-->', newsFor(cfg).length ? '<a href="news/" data-i18n="footer.news"></a> · ' : '')
   if (cfg.offline) html = stripReport(html)
   return localize(html, lang, cfg, dict)
 }
@@ -268,11 +361,36 @@ export function localize(html: string, lang: LangCode, cfg: SeoConfig, dict = lo
   html = html.replace(/<!--support:(\w+)-->[\s\S]*?<!--\/support-->/g, (_, kind: string) => `<!--support:${kind}-->${supportHtml(kind, lang, dict)}<!--/support-->`)
   const page = pageOf(html)
   html = html.replace(/<!--cms-->[\s\S]*?<!--\/cms-->/, () => `<!--cms-->\n${cmsBlock(page, lang, dict)}\n<!--/cms-->`)
+  html = html.replace(/<!--news-->[\s\S]*?<!--\/news-->/, () => `<!--news-->\n${newsBlock(page, lang, dict, cfg)}\n<!--/news-->`)
   html = fillI18n(html, dict)
+  if (page === 'converter') html = fillConverter(html, lang)
   const cms = cmsOf(page)
-  // the list page's <title> is the template: a CMS page has its own
-  if (cms) html = html.replace(/<title[^>]*>[^<]*<\/title>/, `<title>${esc(cmsText(cms, lang).title)}</title>`)
+  const post = newsOf(page)
+  // the list page's <title> is the template: a CMS page and a news entry have their own
+  const own = cms ? cmsText(cms, lang).title : post ? newsText(post, lang).title : undefined
+  if (own) html = html.replace(/<title[^>]*>[^<]*<\/title>/, `<title>${esc(own)}</title>`)
   return html
+}
+
+/** Content of the news block: the list on news/, the entry on its page. */
+function newsBlock(page: string, lang: LangCode, dict: Record<string, string>, cfg: SeoConfig): string {
+  if (page === 'news') return newsListHtml(newsFor(cfg), lang, needer(dict))
+  const post = newsOf(page)
+  return post ? newsPageHtml(post, lang, needer(dict)) : ''
+}
+
+/** An entry's page from the built (or source) news.html: the same header, styles and scripts, another body. */
+export function newsPageSource(listHtml: string, slug: string): string {
+  if (!NEWS_SLUG_RE.test(slug)) throw new Error(`news: bad slug "${slug}"`)
+  return listHtml
+    .replace(/<body([^>]*)\sdata-page="news"/, `<body$1 data-page="news" data-news="${slug}"`)
+    .replace(/\s*<h1 data-i18n="news\.title">[^<]*<\/h1>\s*<p class="lead" data-i18n-html="news\.lead">[\s\S]*?<\/p>/, '')
+}
+
+/** Atom feed of a language for the build's entries. */
+export function feedOf(news: NewsPost[], lang: LangCode, cfg: SeoConfig, day = today()): string {
+  const site = `${ORIGIN}${cfg.base}${lang === 'en' ? '' : `${lang}/`}`
+  return newsFeed(news, lang, needer(loadDict(lang)), site, `${ORIGIN}${cfg.base}favicon.svg`, day)
 }
 
 /** Content of the CMS block: the list on cms.html, the page itself on a CMS page; empty on other pages. */
@@ -296,13 +414,13 @@ export function cmsPageSource(listHtml: string, id: string): string {
 
 /** Built file of a page in a language: index.html, ru/index.html, ru/wordpress-htaccess-to-nginx.html. */
 export function pageFile(page: string, lang: LangCode): string {
-  const cms = cmsOf(page)
-  return `${lang === 'en' ? '' : `${lang}/`}${cms ? cmsFile(cms.id) : (PAGES[page] || 'index.html')}`
+  const path = pagePath(page)
+  return `${lang === 'en' ? '' : `${lang}/`}${path === '' || path.endsWith('/') ? `${path}index.html` : path}`
 }
 
 /** dates: built file → <lastmod> date (src/sitemap-dates.json); a page without a date goes without <lastmod>. */
-export function sitemap(base: string, dates: Record<string, string> = {}): string {
-  const urls = allPages().flatMap((page) =>
+export function sitemap(base: string, dates: Record<string, string> = {}, news: NewsPost[] = []): string {
+  const urls = allPages(news).flatMap((page) =>
     LANG_CODES.map((lang) => {
       const alts = [...LANG_CODES.map((l) => [l, pageUrl(page, l, base)]), ['x-default', pageUrl(page, 'en', base)]]
         .map(([l, href]) => `    <xhtml:link rel="alternate" hreflang="${l}" href="${href}"/>`)
@@ -320,7 +438,14 @@ export const DATES_FILE = resolve(root, 'src/sitemap-dates.json')
 export function gitDate(file: string): string | undefined {
   const name = file.replace(/^[a-z]{2}\//, '')
   const cms = CMS.find((p) => cmsFile(p.id) === name)
-  const sources = cms ? [`cms/${cms.id}.json`, `cms/${cms.id}.htaccess`] : [name]
+  const post = /^news\/([a-z0-9-]+)\.html$/.exec(name)?.[1]
+  const sources = cms
+    ? [`cms/${cms.id}.json`, `cms/${cms.id}.htaccess`]
+    : name === 'news/index.html'
+      ? ['news.html', 'news']
+      : post
+        ? LANG_CODES.map((l) => `news/${post}.${l}.md`)
+        : [name]
   try {
     return execFileSync('git', ['log', '-1', '--format=%cs', '--', ...sources], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() || undefined
   } catch {
@@ -380,7 +505,8 @@ export function htmlPages(cfg: SeoConfig): Plugin {
     name: 'htconv-html',
     transformIndexHtml: {
       order: 'pre',
-      handler(html, ctx) {
+      async handler(html, ctx) {
+        await prepareCms()
         // in dev mode /preview/ru/… is served by the middleware below, the path tells the language
         const m = /^\/(?:[^?]*\/)?(ru)\//.exec(ctx.originalUrl ?? '')
         return renderHtml(html, (m?.[1] as LangCode) ?? 'en', cfg)
@@ -400,6 +526,22 @@ export function htmlPages(cfg: SeoConfig): Plugin {
         }
         const m = new RegExp(`^${cfg.base}(?:(${other.join('|')})/)?(.*)$`).exec(url)
         if (!m) return next()
+        const news = /^news\/(?:(?:index\.html)?|([a-z0-9-]+)\.html|(feed\.xml))$/.exec(m[2])
+        const posts = newsFor(cfg)
+        if (news && posts.length) {
+          const lang = (m[1] as LangCode | undefined) ?? 'en'
+          if (news[2]) {
+            res.setHeader('Content-Type', 'application/atom+xml; charset=utf-8')
+            return res.end(feedOf(posts, lang, cfg))
+          }
+          if (news[1] && !posts.some((p) => p.slug === news[1])) return next()
+          await prepareCms()
+          let src = readFileSync(resolve(root, 'news.html'), 'utf8')
+          if (news[1]) src = newsPageSource(src, news[1])
+          const html = await server.transformIndexHtml(req.url!, src, req.originalUrl)
+          res.setHeader('Content-Type', 'text/html; charset=utf-8')
+          return res.end(nestLinks(html))
+        }
         const file = m[2] === '' ? 'index.html' : m[2]
         const cms = CMS.find((p) => cmsFile(p.id) === file)
         if (!m[1] && !cms) return next()
@@ -423,9 +565,16 @@ export function htmlPages(cfg: SeoConfig): Plugin {
         hashes[fileName] = pageHash(source)
         this.emitFile({ type: 'asset', fileName, source })
       }
-      for (const asset of Object.values(bundle)) {
+      let newsHtml: string | undefined
+      for (const [key, asset] of Object.entries(bundle)) {
         if (asset.type !== 'asset' || !asset.fileName.endsWith('.html') || asset.fileName.includes('/')) continue
         const en = String(asset.source)
+        // news.html is the template of news/ and the entries' pages: it does not go out as it is
+        if (asset.fileName === 'news.html') {
+          newsHtml = en
+          delete bundle[key]
+          continue
+        }
         hashes[asset.fileName] = pageHash(en)
         for (const lang of other) emit(`${lang}/${asset.fileName}`, localize(en, lang, cfg))
         if (asset.fileName !== 'cms.html') continue
@@ -433,6 +582,15 @@ export function htmlPages(cfg: SeoConfig): Plugin {
         for (const p of CMS) {
           const src = cmsPageSource(en, p.id)
           for (const lang of LANG_CODES) emit(`${lang === 'en' ? '' : `${lang}/`}${cmsFile(p.id)}`, localize(src, lang, cfg))
+        }
+      }
+      const news = newsFor(cfg)
+      if (newsHtml && news.length) {
+        for (const lang of LANG_CODES) {
+          const dir = lang === 'en' ? '' : `${lang}/`
+          emit(`${dir}news/index.html`, nestLinks(localize(newsHtml, lang, cfg)))
+          for (const p of news) emit(`${dir}${newsFile(p.slug)}`, nestLinks(localize(newsPageSource(newsHtml, p.slug), lang, cfg)))
+          this.emitFile({ type: 'asset', fileName: `${dir}news/feed.xml`, source: feedOf(news, lang, cfg) })
         }
       }
       // standard rules for "Open in the converter" (the converter fetches them from the same address)
@@ -443,7 +601,7 @@ export function htmlPages(cfg: SeoConfig): Plugin {
         const fileName = `${lang === 'en' ? '' : `${lang}/`}manifest.webmanifest`
         this.emitFile({ type: 'asset', fileName, source: manifest(lang, loadDict(lang), cfg.base) })
       }
-      this.emitFile({ type: 'asset', fileName: 'sitemap.xml', source: sitemap(cfg.base, sitemapDates(hashes, cfg)) })
+      this.emitFile({ type: 'asset', fileName: 'sitemap.xml', source: sitemap(cfg.base, sitemapDates(hashes, cfg), news) })
       if (cfg.index && cfg.base === '/') {
         this.emitFile({ type: 'asset', fileName: 'robots.txt', source: `User-agent: *\nAllow: /\n\nSitemap: ${ORIGIN}/sitemap.xml\n` })
       }

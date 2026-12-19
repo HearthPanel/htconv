@@ -377,6 +377,9 @@ func (c *acv) expires(x NDirective, loc *nloc, gate []acond) {
 	case a == "epoch":
 		sec = -1
 	case strings.HasPrefix(a, "@") || strings.Contains(a, "$"):
+		if loc == nil && c.ctExpires(x, a, mod) {
+			return
+		}
 		c.note(x.Line, "expires %s (время суток или переменная) не переводится", a)
 		return
 	default:

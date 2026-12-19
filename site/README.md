@@ -6,7 +6,7 @@ number and a reason. The converter core is Go compiled to WebAssembly; the rules
 
 ## Requirements
 
-- Node.js and npm (checked with Node.js 26);
+- Node.js 26+ and npm (`engines` in `package.json`; the site is built and tested on Node.js 26);
 - Go 1.27+ — only to build the core (`npm run wasm`).
 
 ## Commands

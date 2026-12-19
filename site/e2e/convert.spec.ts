@@ -18,14 +18,16 @@ test('paste .htaccess → nginx with a note on the line that is not converted', 
   await expect(page.locator('#status')).not.toHaveText(/Loading/)
   await page.locator('#input').fill(HTACCESS)
   const out = page.locator('#output')
-  await expect(out).toHaveValue(/rewrite "\^\/" "https:\/\/\$\{http_host\}\$\{hp_ru\}\?" permanent;/)
+  await expect(out).toHaveValue(/return 301 "https:\/\/\$\{http_host\}\$\{hp_ru\}";/)
   await expect(out).toHaveValue(/# \.htaccess:3/)
-  await expect(page.locator('#status')).toHaveText(/1 note/)
-  const note = page.locator('#notes li')
-  await expect(note).toHaveCount(1)
+  // two notes: %2F in the redirected path (line 3) and php_value (line 4)
+  await expect(page.locator('#status')).toHaveText(/2 notes/)
+  await expect(page.locator('#notes li')).toHaveCount(2)
+  await expect(page.locator('#notes li').first()).toContainText('%2F')
+  const note = page.locator('#notes li').filter({ hasText: 'php_value' })
   await expect(note).toContainText('Line 4')
   await expect(note).toContainText('php_value')
-  await expect(page.locator('#input-editor .gutter .flag')).toHaveText('4')
+  await expect(page.locator('#input-editor .gutter .flag')).toHaveText(['3', '4'])
   // go to line
   await note.getByRole('button').click()
   const sel = await page.locator('#input').evaluate((el: HTMLTextAreaElement) => el.value.slice(el.selectionStart, el.selectionEnd))
@@ -109,6 +111,103 @@ test('examples, parse error and Russian UI', async ({ page }) => {
   await page.goto('./')
   await expect(page.locator('html')).toHaveAttribute('lang', 'en')
   await expect(page.locator('#lang-hint')).toBeHidden()
+})
+
+test('the first example and its translation come with the page, before the core is loaded', async ({ page }) => {
+  // the .wasm is held back until the fields are checked: what is on screen is the built page itself
+  let release = () => {}
+  const held = new Promise<void>((r) => (release = r))
+  await page.route('**/*.wasm', async (route) => {
+    await held
+    await route.continue()
+  })
+  await page.goto('./')
+  const out = page.locator('#output')
+  await expect(page.locator('#status')).toHaveText(/Loading/)
+  await expect(page.locator('#input')).toHaveValue(/^# BEGIN WordPress\n/)
+  await expect(out).toHaveValue(/^# \.ht\* files are denied/)
+  const built = await out.inputValue()
+  release()
+  await expect(page.locator('#status')).not.toHaveText(/Loading/)
+  // the core gives the same translation: the field does not change
+  expect(await out.inputValue()).toBe(built)
+  // the Russian page brings the Russian translation
+  await page.goto('ru/')
+  await expect(out).toHaveValue(/^# \.ht\* закрыты/)
+})
+
+test('the core runs in a Web Worker: the .wasm is loaded and compiled off the page', async ({ page }) => {
+  const worker = page.waitForEvent('worker')
+  await page.goto('./')
+  expect((await worker).url()).toMatch(/engine-worker/)
+  await expect(page.locator('#status')).not.toHaveText(/Loading/)
+  await page.locator('#input').fill('Redirect 301 /old /new')
+  await expect(page.locator('#output')).toHaveValue(/rewrite "\^\/old/)
+  // the page's own scripts do not carry the Go runtime: wasm_exec.js is in the worker's bundle
+  expect(await page.evaluate(() => typeof (globalThis as { Go?: unknown }).Go)).toBe('undefined')
+})
+
+test('without Web Workers the core is loaded in the page and converts as usual', async ({ page }) => {
+  await page.addInitScript(() => {
+    // a browser that cannot make the worker
+    ;(globalThis as { Worker?: unknown }).Worker = function () {
+      throw new Error('no workers here')
+    }
+  })
+  await page.goto('./')
+  await expect(page.locator('#status')).not.toHaveText(/Loading/)
+  await page.locator('#input').fill('Redirect 301 /old /new')
+  await expect(page.locator('#output')).toHaveValue(/rewrite "\^\/old/)
+  expect(await page.evaluate(() => typeof (globalThis as { Go?: unknown }).Go)).toBe('function')
+})
+
+test('a late answer of the core does not overwrite a newer one', async ({ page }) => {
+  await page.goto('./')
+  await expect(page.locator('#status')).not.toHaveText(/Loading/)
+  const input = page.locator('#input')
+  // two quick changes: only the last text's translation stays
+  await input.fill('Redirect 301 /first /a')
+  await input.fill('Redirect 301 /second /b')
+  await expect(page.locator('#output')).toHaveValue(/rewrite "\^\/second/)
+  await page.waitForTimeout(400)
+  await expect(page.locator('#output')).not.toHaveValue(/\/first/)
+})
+
+test('a direction switch while the core is busy carries the fresh answer and keeps text typed after the click', async ({ page }) => {
+  // every answer of the core comes 600 ms late
+  await page.addInitScript(() => {
+    const W = window.Worker
+    window.Worker = class extends W {
+      addEventListener(type: string, fn: EventListenerOrEventListenerObject, o?: boolean | AddEventListenerOptions) {
+        const f = typeof fn === 'function' ? fn : fn.handleEvent.bind(fn)
+        const late = (e: Event) => {
+          if ((e as MessageEvent).data?.type === 'result') setTimeout(() => f.call(this, e), 600)
+          else f.call(this, e)
+        }
+        super.addEventListener(type, type === 'message' ? late : f, o)
+      }
+    } as typeof Worker
+  })
+  await page.goto('./')
+  const input = page.locator('#input')
+  // the core is up: this answer comes from it, not from the page HTML
+  await input.fill('Redirect 301 /warm /new')
+  await expect(page.locator('#output')).toHaveValue(/rewrite "\^\/warm/, { timeout: 15000 })
+  await input.fill('Redirect 301 /fresh /new')
+  await page.waitForTimeout(300)
+  await page.locator('#swap').click()
+  await expect(page.locator('input[value="nginx2apache"]')).toBeChecked()
+  await expect(input).toHaveValue(/rewrite "\^\/fresh/)
+  // back, then a new text typed right after the click is not replaced by the carried answer
+  await page.getByRole('radio', { name: '.htaccess → nginx' }).check()
+  await expect(input).toHaveValue('Redirect 301 /fresh /new')
+  await input.fill('Redirect 301 /busy /new')
+  await page.waitForTimeout(300)
+  await page.getByRole('radio', { name: 'nginx → .htaccess' }).check()
+  await input.fill('location /typed { return 301 /new; }')
+  await expect(page.locator('#output')).toHaveValue(/RewriteRule.*\/new/, { timeout: 10000 })
+  await expect(input).toHaveValue('location /typed { return 301 /new; }')
+  await expect(page.locator('input[value="nginx2apache"]')).toBeChecked()
 })
 
 test('Russian pages are prerendered and offered to Russian browsers', async ({ page, request }) => {

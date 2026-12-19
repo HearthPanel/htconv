@@ -3,12 +3,13 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { DATES_FILE, allPages, LANG_CODES, pageFile, renderHtml, sitemap } from '../html-plugin.ts'
+import { DATES_FILE, allPages, LANG_CODES, newsFor, pageFile, renderHtml, sitemap } from '../html-plugin.ts'
 import { pageHash, resolveDates, today, type DatesFile } from './sitemap-dates.ts'
 
 const root = resolve(import.meta.dirname, '..')
+// updateDates: a build without news drafts (preview shows them, and with them the footer's "News" link — other text)
 const how = (base: string, lang: 'en' | 'ru' = 'en') =>
-  renderHtml(readFileSync(resolve(root, 'how-it-works.html'), 'utf8'), lang, { base, index: base === '/' })
+  renderHtml(readFileSync(resolve(root, 'how-it-works.html'), 'utf8'), lang, { base, index: base === '/', updateDates: true })
 
 describe('page hash', () => {
   it('does not change with asset hashes, the base address or indexing', () => {
@@ -73,7 +74,8 @@ describe('sitemap <lastmod>', () => {
 
   it('the committed dates file covers every page in every language', () => {
     const dates: DatesFile = JSON.parse(readFileSync(DATES_FILE, 'utf8'))
-    const files = allPages().flatMap((p) => LANG_CODES.map((l) => pageFile(p, l))).sort()
+    // published news are in the root build, drafts are not
+    const files = allPages(newsFor({ base: '/', index: true })).flatMap((p) => LANG_CODES.map((l) => pageFile(p, l))).sort()
     expect(Object.keys(dates).sort()).toEqual(files)
     for (const e of Object.values(dates)) expect(e.date).toMatch(/^\d{4}-\d{2}-\d{2}$/)
   })

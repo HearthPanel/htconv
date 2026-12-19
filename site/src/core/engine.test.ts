@@ -29,7 +29,7 @@ describe('convert', () => {
     const r = engine.convert('apache2nginx', EXAMPLES[0].text)
     expect(r.error).toBeUndefined()
     expect(r.output).toMatch(/index\.php/)
-    expect(r.output).toMatch(/-f "\$\{request_filename\}"|try_files/)
+    expect(r.output).toMatch(/-[fe] "\$\{request_filename\}"|try_files/)
   })
 
   it('redirects keep their status codes', () => {

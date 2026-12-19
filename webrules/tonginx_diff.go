@@ -65,9 +65,14 @@ func (g *gen) diffNotes(d *Dir, rules []Rule) {
 			g.note(r.File, r.Line, "срок кэша файла после внутренней перезаписи (*.%s): Apache ставит его по типу "+
 				"отданного файла, nginx — нет", ext)
 		}
-		if query != "" && strings.ContainsAny(query, "$%") && d.DirSlash != 1 && !g.chainsInto(d, abs) {
+		if query != "" && strings.ContainsAny(query, "$%") && d.DirSlash != 1 && !g.chainsInto(d, abs) && !notDir(r) &&
+			!g.dsqNoted[r.File] {
+			if g.dsqNoted == nil {
+				g.dsqNoted = map[string]bool{}
+			}
+			g.dsqNoted[r.File] = true
 			g.note(r.File, r.Line, "если адрес — каталог без «/» в конце, Apache отдаёт 301 со строкой запроса "+
-				"из цели правила, nginx — с исходной")
+				"из цели правила, nginx — с исходной (здесь и в остальных правилах файла)")
 		}
 	}
 }
@@ -198,22 +203,7 @@ func prefixMayMatch(re string, nocase bool, lit string) bool {
 	if !strings.HasPrefix(re, "^") || strings.Contains(re, "|") {
 		return true
 	}
-	var pre []byte
-	for k := 1; k < len(re); k++ {
-		c := re[k]
-		if c == '\\' && k+1 < len(re) && strings.IndexByte(`.\/-+*?()[]{}^$|`, re[k+1]) >= 0 {
-			pre = append(pre, re[k+1])
-			k++
-		} else if strings.IndexByte(`.\[](){}*+?^$|`, c) >= 0 {
-			if (c == '*' || c == '?' || c == '{') && len(pre) > 0 {
-				pre = pre[:len(pre)-1] // the last character is optional
-			}
-			break
-		} else {
-			pre = append(pre, c)
-		}
-	}
-	a, b := string(pre), lit
+	a, b := litHead(re[1:]), lit
 	if nocase {
 		a, b = strings.ToLower(a), strings.ToLower(b)
 	}
@@ -438,6 +428,17 @@ func (g *gen) passOn(d *Dir, rules []Rule, i int) bool {
 			continue // sets only variables or headers
 		}
 		return true
+	}
+	return false
+}
+
+// notDir reports whether the rule never fires on an existing directory: it has «!-d» (or «!-f» with «!-d») on
+// %{REQUEST_FILENAME} outside an [OR] chain.
+func notDir(r Rule) bool {
+	for i, c := range r.Conds {
+		if c.Negate && c.Pattern == "-d" && strings.EqualFold(c.Test, "%{REQUEST_FILENAME}") && !c.Or && (i == 0 || !r.Conds[i-1].Or) {
+			return true
+		}
 	}
 	return false
 }

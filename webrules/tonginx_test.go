@@ -43,6 +43,32 @@ func hasNot(t *testing.T, r Result, bad ...string) {
 // htDeny is the .ht* deny that the translation always adds.
 const htDeny = "# .ht* закрыты, как у Apache по умолчанию\nif ($uri ~ \"/\\\\.ht[^/]*$\") { return 403; }"
 
+// otherNotes — notes without the one every rule set gets (%2F in the path, AllowEncodedSlashes)
+func otherNotes(r Result) []Note {
+	var out []Note
+	for _, n := range r.Notes {
+		if !strings.Contains(n.Text, "AllowEncodedSlashes") {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// %2F in the path: Apache answers 404 before the rules; the translation does not add the check, it notes it once.
+func TestEncodedSlashNote(t *testing.T) {
+	r := conv(t, Options{}, "/", "RewriteEngine On\nRewriteRule ^a$ /b [L]\n", "/sub/", "RewriteEngine On\nRewriteRule ^c$ /d [L]\n")
+	if noteWith(r, "AllowEncodedSlashes") != 1 || strings.Contains(r.Text, "%2F") {
+		t.Errorf("одна заметка о %%2F и без проверки в выводе:\n%s\n%+v", r.Text, r.Notes)
+	}
+	if noteWith(r, `if ($request_uri ~* "^[^?]*%2F") { return 404; }`) != 1 {
+		t.Errorf("в заметке нет примера: %+v", r.Notes)
+	}
+	r = conv(t, Options{}, "/", "Header set X-A 1\n")
+	if noteWith(r, "AllowEncodedSlashes") != 0 {
+		t.Errorf("без правил заметка не нужна: %+v", r.Notes)
+	}
+}
+
 func hasNote(t *testing.T, r Result, sub string) {
 	t.Helper()
 	for _, n := range r.Notes {
@@ -53,7 +79,8 @@ func hasNote(t *testing.T, r Result, sub string) {
 	t.Errorf("нет заметки с %q: %v", sub, r.Notes)
 }
 
-const wordpress = `# BEGIN WordPress
+const wordpress = `# Front controller in the WordPress manner (our own text): Authorization goes to PHP, existing files and
+# directories are served as they are, every other request goes to /index.php.
 <IfModule mod_rewrite.c>
 RewriteEngine On
 RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
@@ -62,22 +89,20 @@ RewriteRule ^index\.php$ - [L]
 RewriteCond %{REQUEST_FILENAME} !-f
 RewriteCond %{REQUEST_FILENAME} !-d
 RewriteRule . /index.php [L]
-</IfModule>
-# END WordPress`
+</IfModule>`
 
 func TestWordPress(t *testing.T) {
 	r := conv(t, Options{}, "/", wordpress)
 	has(t, r,
 		`if ($uri ~ "^/index\\.php$") { break; }`,
-		`if (-f "${request_filename}") { set $hp_r3 0; }`,
-		`if (-d "${request_filename}") { set $hp_r3 0; }`,
-		`if ($hp_r3 = 1) { rewrite "^" "/index.php" last; }`)
+		`if (!-e "${request_filename}") { rewrite "^/.*?." "/index.php" last; }`)
+	hasNot(t, r, "hp_r3")
 	hasNote(t, r, "HTTP_AUTHORIZATION")
 }
 
 func TestWordPressSubdir(t *testing.T) {
 	r := conv(t, Options{}, "/blog", strings.Replace(wordpress, "RewriteBase /", "RewriteBase /blog/", 1))
-	has(t, r, `"^/blog/index\\.php$"`, `"^/blog/.*?."`, `rewrite "^" "/index.php" last;`)
+	has(t, r, `"^/blog/index\\.php$"`, `if (!-e "${request_filename}") { rewrite "^/blog/.*?." "/index.php" last; }`)
 }
 
 func TestRelativeTargetUsesBase(t *testing.T) {
@@ -135,12 +160,47 @@ RewriteCond %{HTTP_HOST} ^www\.(.+)$ [NC]
 RewriteRule ^ https://example.com%{REQUEST_URI} [R=301,L,NE]
 RewriteCond %{SERVER_PORT} !^443$
 RewriteRule (.*) https://%{HTTP_HOST}/$1 [R=301,L]`)
+	// one [OR] group and a redirect: one if per condition, no $hp_r1 flag
 	has(t, r,
-		`if ($https != on) { set $hp_r1_g0 1; }`,
-		`if ($http_host ~* "^www\\.(.+)$") { set $hp_r1_g0 1; }`,
-		`rewrite "^" "https://example.com${hp_rune}?" permanent;`, `set $hp_rune "${request_uri}";`,
-		`\\x80-\\xff-]*$") { set $hp_rune "${uri}${is_args}${args}"; }`,
+		"if ($https != on) { return 301 \"https://example.com${hp_rune}\"; }\n"+
+			"if ($http_host ~* \"^www\\\\.(.+)$\") { return 301 \"https://example.com${hp_rune}\"; }\n",
+		`set $hp_rune "${request_uri}";`,
+		`"^[^\\x00-\\x08\\x0a-\\x1f\\x7f?]*$") { set $hp_rune "${uri}${is_args}${args}"; }`,
 		`if ($https != on) { rewrite "^/.*?(.*)" "https://${http_host}/$1" permanent; }`)
+}
+
+func TestOrRedirectShort(t *testing.T) {
+	// %1 from an [OR] condition needs the saved capture: the general form stays
+	r := conv(t, Options{}, "/", `RewriteEngine On
+RewriteCond %{HTTPS} off [OR]
+RewriteCond %{HTTP_HOST} ^www\.(.+)$ [NC]
+RewriteRule ^ https://%1%{REQUEST_URI} [R=301,L]`)
+	has(t, r, "$hp_r1_g0")
+	// an internal rewrite under [OR] is not terminal for the other rules' variables: the general form stays
+	r = conv(t, Options{}, "/", `RewriteEngine On
+RewriteCond %{HTTPS} off [OR]
+RewriteCond %{HTTP_HOST} ^www\. [NC]
+RewriteRule ^ /index.php [L]`)
+	has(t, r, "$hp_r1_g0")
+}
+
+func TestFrontControllerAlias(t *testing.T) {
+	r := conv(t, Options{}, "/", `RewriteEngine On
+Redirect 301 /old /new
+RewriteCond %{REQUEST_FILENAME} !-f
+RewriteCond %{REQUEST_FILENAME} !-d
+RewriteRule . /index.php [L]`)
+	has(t, r, "set $hp_fc1 $hp_alias;\nif (-e \"${request_filename}\") { set $hp_fc1 1; }\n",
+		`if ($hp_fc1 = 0) { rewrite "^/.*?." "/index.php" last; }`)
+	hasNot(t, r, "hp_end", "hp_dsk", "hp_r1")
+	// not the last rule: the rules after it need $hp_end, the general form stays
+	r = conv(t, Options{}, "/", `RewriteEngine On
+Redirect 301 /old /new
+RewriteCond %{REQUEST_FILENAME} !-f
+RewriteCond %{REQUEST_FILENAME} !-d
+RewriteRule . /index.php [L]
+RewriteRule ^x$ /y [R=301,L]`)
+	has(t, r, "hp_end1", `if ($hp_r1 = 1a) { set $hp_end1 1; }`)
 }
 
 func TestPercentBackrefs(t *testing.T) {
@@ -257,7 +317,7 @@ func TestRequestURIWithoutNE(t *testing.T) {
 	r := conv(t, Options{}, "/", `RewriteEngine On
 RewriteCond %{HTTPS} off
 RewriteRule ^ https://example.com%{REQUEST_URI} [R=301,L]`)
-	has(t, r, `rewrite "^/" "https://example.com${hp_ru}?" permanent;`, `set $hp_ru "${request_uri}";`,
+	has(t, r, `return 301 "https://example.com${hp_ru}";`, `set $hp_ru "${request_uri}";`,
 		`if ($uri ~ "^[A-Za-z0-9/._~!&'()*+,;=:@-]*$") { set $hp_ru "${uri}${is_args}${args}"; }`)
 	hasNot(t, r, "hp_rune")
 }
@@ -484,6 +544,25 @@ RewriteRule ^ index.php [L]`)
 	}
 }
 
+// Header add … env= with the variable from a rule goes the same way as Header set: nginx adds the header in both
+// cases. ToApache gives back Header add (nginx does not replace the application's header) and the round keeps it.
+func TestHeaderAddEnvFromRewrite(t *testing.T) {
+	src := "RewriteEngine On\nRewriteRule ^static/ - [E=ST:1]\nHeader add X-Static \"1\" env=ST\n"
+	r := conv(t, Options{}, "/", src)
+	has(t, r, `if ($hp_r1 = 1) { set $hp_eh1 "1"; }`, "add_header X-Static $hp_ho1 always;")
+	for _, n := range r.Notes {
+		if strings.Contains(n.Text, "env=ST") {
+			t.Errorf("header must be translated: %s", n.Text)
+		}
+	}
+	_, n3, n5, _ := roundTrip(t, "/", src)
+	a2 := toA(t, r.Text, ApacheOptions{})
+	has(t, a2, "RewriteRule ^static/ - [E=ST:1]", "Header add X-Static 1 env=ST")
+	if n3.Text != n5.Text {
+		t.Errorf("второй круг меняет nginx:\n%s\n---\n%s", n3.Text, n5.Text)
+	}
+}
+
 func TestErrorDocsAndHeaders(t *testing.T) {
 	src := `ErrorDocument 404 /404.html
 ErrorDocument 500 "Ошибка \"сервера\""
@@ -601,7 +680,7 @@ RewriteCond %{REQUEST_FILENAME} !-f
 RewriteCond %{REQUEST_FILENAME} !-d
 RewriteCond %{REQUEST_FILENAME} !-l
 RewriteRule .* index.php [L]`)
-	has(t, r, `rewrite "^" "/index.php" last;`)
+	has(t, r, `if (!-e "${request_filename}") { rewrite "^/" "/index.php" last; }`)
 	hasNot(t, r, "-l")
 }
 
@@ -1047,7 +1126,7 @@ func TestCaptureResetOrderStable(t *testing.T) {
 		"RewriteCond $0#%{REQUEST_URI} ([^#]*)#(.*)\\1$\n" +
 		"RewriteRule ^.*$ - [E=CWD:%2]\n" +
 		"RewriteCond %{REQUEST_FILENAME} !-f\n" +
-		"RewriteCond %{REQUEST_FILENAME} !-d\n" +
+		"RewriteCond %{QUERY_STRING} !^nocache\n" +
 		"RewriteRule ^(.+)\\.(\\d+)\\.(js|css)$ %{ENV:CWD}$1.$3 [L]\n"
 	first := conv(t, Options{}, "/", src).Text
 	if i, j := strings.Index(first, `_1 "";`), strings.Index(first, `_3 "";`); i < 0 || j < 0 || i > j {
@@ -1142,7 +1221,7 @@ func TestRewriteChainSameDir(t *testing.T) {
 	// WordPress: the second pass over /index.php stops at «^index\.php$ - [L]» — last stays
 	r = conv(t, Options{}, "/", "RewriteEngine On\nRewriteRule ^index\\.php$ - [L]\nRewriteCond %{REQUEST_FILENAME} !-f\n"+
 		"RewriteCond %{REQUEST_FILENAME} !-d\nRewriteRule . /index.php [L]\n")
-	has(t, r, `rewrite "^" "/index.php" last;`)
+	has(t, r, `if (!-e "${request_filename}") { rewrite "^/.*?." "/index.php" last; }`)
 }
 
 // Header always … "expr=%{REQUEST_STATUS} == 404" → map on $status; Header merge before Header set in <If> → one
@@ -1198,5 +1277,93 @@ func TestLexRegex(t *testing.T) {
 				t.Errorf("%s на %q: %v, нужно %v (%s)", p, v, !want, want, re)
 			}
 		}
+	}
+}
+
+// Front controller with PATH_INFO (CodeIgniter): «!-f» and «!-d» become one «!-e», the rule one if without
+// $hp_rN, and no directory-slash check (the rule never fires on a directory).
+func TestFrontControllerShort(t *testing.T) {
+	src := "Options +FollowSymLinks -MultiViews\nRewriteEngine On\nRewriteBase /\n" +
+		"RewriteCond %{REQUEST_FILENAME} !-f\nRewriteCond %{REQUEST_FILENAME} !-d\nRewriteRule ^(.*)$ index\\.php/$1 [L,QSA]\n"
+	r := conv(t, Options{PHPPass: "unix:/run/php/site.sock"}, "/", src)
+	has(t, r, `if (!-e "${request_filename}") { rewrite "^/(.*)$" "/index.php/$1" last; }`, "location ^~ /index.php/ {")
+	hasNot(t, r, "hp_r1", "hp_lk", "hp_dsk")
+	// «!-f» alone keeps its meaning: a directory still goes to the rule
+	r = conv(t, Options{}, "/", "RewriteEngine On\nRewriteCond %{REQUEST_FILENAME} !-f\nRewriteRule ^ index.php [L]\n")
+	hasNot(t, r, "!-e")
+	// [OR] between them is not merged
+	r = conv(t, Options{}, "/", "RewriteEngine On\nRewriteCond %{REQUEST_FILENAME} !-f [OR]\nRewriteCond %{REQUEST_FILENAME} !-d\nRewriteRule ^ index.php [L]\n")
+	hasNot(t, r, "!-e")
+}
+
+// The «directory without «/»: 301 with the target's query string» note: once per file, none for «not a directory» rules.
+func TestDirSlashQueryNoteOnce(t *testing.T) {
+	r := conv(t, Options{}, "/", "RewriteEngine On\nRewriteRule ^a$ /x.cgi?op=a&id=$0 [L]\nRewriteRule ^b(.*)$ /x.cgi?op=b&p=$1 [L]\n")
+	if n := strings.Count(strings.Join(noteTexts(r), "\n"), "каталог без «/» в конце"); n != 1 {
+		t.Errorf("notes: %d, want 1:\n%s", n, strings.Join(noteTexts(r), "\n"))
+	}
+	r = conv(t, Options{}, "/", "RewriteEngine On\nRewriteCond %{REQUEST_FILENAME} !-d\nRewriteRule ^b(.*)$ /x.cgi?p=$1 [L]\n")
+	if strings.Contains(strings.Join(noteTexts(r), "\n"), "каталог без «/» в конце") {
+		t.Errorf("note for a rule that never fires on a directory")
+	}
+}
+
+func noteTexts(r Result) []string {
+	var s []string
+	for _, n := range r.Notes {
+		s = append(s, n.Text)
+	}
+	return s
+}
+
+// php_value under <IfModule mod_php7.c> (Wordfence's auto_prepend_file, say) is skipped as on PHP-FPM, but the
+// note names the settings: they did apply if the old server ran PHP as an Apache module.
+func TestPHPModuleBlockNote(t *testing.T) {
+	r := conv(t, Options{}, "/", "<IfModule mod_php7.c>\nphp_value auto_prepend_file '/w/waf.php'\n</IfModule>\n"+
+		"<IfModule lsapi_module>\nphp_flag display_errors Off\n</IfModule>\n<IfModule mod_php.c>\nHeader set X-A 1\n</IfModule>\n"+
+		"<IfModule !mod_php7.c>\nphp_value memory_limit 1G\n</IfModule>\n")
+	hasNote(t, r, "<IfModule mod_php7.c> пропущен")
+	hasNote(t, r, "php_value auto_prepend_file /w/waf.php")
+	hasNote(t, r, "<IfModule lsapi_module> пропущен")
+	noNote(t, r, "<IfModule mod_php.c>")
+	hasNote(t, r, "php_value memory_limit 1G — перенесите")
+	hasNot(t, r, "X-A")
+}
+
+// Directives without a translation that have a usual nginx counterpart get it in the note, ready to paste.
+func TestUntranslatedHints(t *testing.T) {
+	r := conv(t, Options{}, "/", "SetEnv APP_ENV production\nSetEnv CI_ENVIRONMENT\nRequestHeader unset Proxy\n"+
+		"RequestHeader set X-Forwarded-Proto \"https\"\nRequestHeader append X-A b\n"+
+		"Header always edit Set-Cookie ^(.*)$ \"$1; HttpOnly; Secure\"\nCGIPassAuth On\n")
+	hasNote(t, r, `fastcgi_param APP_ENV "production";`)
+	hasNote(t, r, "CGIPassAuth не нужен")
+	hasNote(t, r, `fastcgi_param CI_ENVIRONMENT "";`)
+	hasNote(t, r, `fastcgi_param HTTP_PROXY "";`)
+	hasNote(t, r, `fastcgi_param HTTP_X_FORWARDED_PROTO "https";`)
+	hasNote(t, r, "директива RequestHeader не переводится")
+	hasNote(t, r, "session.cookie_secure")
+	if strings.Contains(r.Text, "fastcgi_param") {
+		t.Errorf("fastcgi_param только в заметках:\n%s", r.Text)
+	}
+}
+
+// SSLRequireSSL: 403 to plain HTTP before the rules, as «<If "%{HTTPS} != 'on'"> Require all denied»; Require all
+// granted of <Files> or of a subdirectory does not lift it, and in <Files> it covers those files only. The round gives
+// the same nginx.
+func TestSSLRequireSSL(t *testing.T) {
+	n1, n3, n5, _ := roundTrip(t, "/sec/", "SSLRequireSSL\n<Files open.txt>\nRequire all granted\n</Files>\n"+
+		"RewriteEngine On\nRewriteRule ^a$ b.html [L]\n",
+		"/pub/", "<Files x.txt>\nSSLRequireSSL\n</Files>\n")
+	has(t, n1, `if ($https ~ "^on$") { set $hp_a`, `if ($uri !~ "^/sec(?:/|$)") { set $hp_a`,
+		`if ($uri !~ "^/pub/(?:.*/)?x\\.txt$") { set $hp_a`)
+	if strings.Count(n1.Text, "$https") != 2 {
+		t.Errorf("по проверке $https на каталог и на <Files>:\n%s", n1.Text)
+	}
+	noNote(t, n1, "SSLRequireSSL")
+	if i, j := strings.Index(n1.Text, "return 403"), strings.Index(n1.Text, "rewrite "); i < 0 || j < i {
+		t.Errorf("запрет не раньше правил:\n%s", n1.Text)
+	}
+	if n3.Text != n5.Text {
+		t.Errorf("второй круг меняет nginx:\n%s\n---\n%s", n3.Text, n5.Text)
 	}
 }

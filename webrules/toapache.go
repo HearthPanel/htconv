@@ -56,6 +56,7 @@ func ToApache(ds []NDirective, o ApacheOptions) Result {
 type acond struct {
 	test, pat string
 	flags     []string
+	vary      bool // a request header that mod_rewrite adds to Vary by itself (ToNginx's $hp_mhN of the rule): no [NV]
 }
 
 type nloc struct {
@@ -65,20 +66,21 @@ type nloc struct {
 }
 
 type acv struct {
-	keptExt map[string]bool // extensions of «# htconv: AddType» comments (keepTypes)
-	mimeInc bool            // server-level «include mime.types»: types {} there only adds to the table
-	lkReset map[string]bool // variables reset under «if ($hp_lk = 1)»: not restored from REDIRECT_…
-	srvLoop bool            // server-level statements are being translated
-	uriLast int             // line of the last server-level «if» that tests $uri (0: none)
-	uriEnv  bool            // a server-level rewrite without a flag moved the path: later $uri tests read %{ENV:hp_uri}
-	o       ApacheOptions
-	rules   []string // RewriteCond / RewriteRule
-	other   []string // ErrorDocument, Header, DirectoryIndex
-	notes   []Note
-	setVars map[string]bool
-	srvDirs []NDirective // the server block's directives (inherited settings such as charset_types)
-	ifN     int
-	srv     []acond // guard for server rules on a repeated pass after rewrite last
+	selFrom, selTo int             // c.rules lines of selectLoc (selTo 0: none); dropSelect removes them when nothing reads the flags
+	keptExt        map[string]bool // extensions of «# htconv: AddType» comments (keepTypes)
+	mimeInc        bool            // server-level «include mime.types»: types {} there only adds to the table
+	lkReset        map[string]bool // variables reset under «if ($hp_lk = 1)»: not restored from REDIRECT_…
+	srvLoop        bool            // server-level statements are being translated
+	uriLast        int             // line of the last server-level «if» that tests $uri (0: none)
+	uriEnv         bool            // a server-level rewrite without a flag moved the path: later $uri tests read %{ENV:hp_uri}
+	o              ApacheOptions
+	rules          []string // RewriteCond / RewriteRule
+	other          []string // ErrorDocument, Header, DirectoryIndex
+	notes          []Note
+	setVars        map[string]bool
+	srvDirs        []NDirective // the server block's directives (inherited settings such as charset_types)
+	ifN            int
+	srv            []acond // guard for server rules on a repeated pass after rewrite last
 
 	top     []string // rules at the top: nginx variables Apache lacks ($arg_*, $cookie_*)
 	capKeys map[string]bool
@@ -98,6 +100,7 @@ type acv struct {
 	// ToNginx's own output (toapache_own.go)
 	ands    []andRule
 	andPat  string   // RewriteRule pattern of the hp_and rule: source of $1…$9 in return and set
+	inAnd   bool     // andEmit is writing the hp_and rule: $hp_pcN / $hp_prN are its %N / $N (avar)
 	extra   []string // flags that emit appends to every rule (NS)
 	hdefs   map[string][]hdef
 	hbad    map[string]bool
@@ -112,8 +115,11 @@ type acv struct {
 	errName map[string]string   // errHdr key → header name as written
 	errUsed map[string]bool     // errHdr keys a root add_header of the same name and value already covers
 	hok     map[string]string   // map $upstream_status:$status $hp_hN (Header without always, okHeader) → value
+	envHdr  map[string]envHdrv  // $hp_ehN of ToNginx's «Header set … env=VAR» → VAR and the value (ownEnvHdr)
 	hstat   map[string][]hstatv // map $status $hp_hN { default ""; NNN value; } (Header always … by status) by variable
 	vmaps   map[string]*vmap    // map $src $name { … } with plain keys and values: rules at each use (vmap.go)
+	mhVary  map[string]bool     // $hp_mhN that only «add_header Vary» reads (ToNginx's Vary of a fired rule)
+	mhDone  map[string]bool     // those of them folded back into their rule (andSeq): Apache adds the Vary by itself
 	setGen  int                 // count of set directives translated so far
 	setAt   map[string]int      // variable → setGen of its last set: a map is evaluated again after its source changes
 }
@@ -184,9 +190,29 @@ func (c *acv) dropSubLoc() {
 	}
 }
 
+// dropSelect removes the location selection rules when no other line reads HP_LOC / HP_PFX / HP_SUBLOC: locations whose
+// directives all went into <If> (ap_expr repeats the selection on %{REQUEST_URI}) or nowhere. The server's built-in PHP
+// location keeps them: its 404 rule is inside the block.
+func (c *acv) dropSelect() {
+	if c.selTo == 0 || len(c.o.BuiltinRegex) > 0 {
+		return
+	}
+	reads := func(l string) bool {
+		return strings.Contains(l, "HP_LOC") || strings.Contains(l, "HP_PFX") || strings.Contains(l, "HP_SUBLOC")
+	}
+	for _, ls := range [][]string{c.rules[:c.selFrom], c.rules[c.selTo:], c.top, c.other, c.ifText()} {
+		if slices.ContainsFunc(ls, reads) {
+			return
+		}
+	}
+	c.rules = append(c.rules[:c.selFrom:c.selFrom], c.rules[c.selTo:]...)
+	c.selTo = 0
+}
+
 func (c *acv) text() string {
 	c.dropUnused("hp_request_uri")
 	c.dropUnused("hp_is_args")
+	c.dropSelect()
 	c.dropSubLoc()
 	var b strings.Builder
 	if len(c.rules) > 0 || len(c.top) > 0 {
@@ -254,7 +280,7 @@ func rq(s string) string {
 func condLine(x acond) string {
 	l := "RewriteCond " + rq(x.test) + " " + rq(x.pat)
 	flags := x.flags
-	if varyTestRe.MatchString(x.test) && !slices.Contains(flags, "NV") {
+	if varyTestRe.MatchString(x.test) && !x.vary && !slices.Contains(flags, "NV") {
 		flags = append(slices.Clone(flags), "NV")
 	}
 	if len(flags) > 0 {
@@ -367,8 +393,12 @@ func (c *acv) avar(name string) (string, error) {
 		// the decoded path with merged slashes and without the query. The original comes from the request line.
 		return c.capture("hp_request_uri", []acond{{test: "%{THE_REQUEST}", pat: `^\S+\s+(?:https?://[^/]+)?(\S+)`, flags: []string{"NC"}}}, "%1"), nil
 	}
-	if len(n) == 6 && strings.HasPrefix(n, "hp_pc") && n[5] >= '0' && n[5] <= '9' {
+	// only inside the hp_and rule: elsewhere a variable of that name is an ordinary one (%{ENV:…} below)
+	if c.inAnd && len(n) == 6 && strings.HasPrefix(n, "hp_pc") && n[5] >= '0' && n[5] <= '9' {
 		return "%" + n[5:6], nil // condition %N of the hp_and rule (toapache_own.go)
+	}
+	if c.inAnd && len(n) == 6 && strings.HasPrefix(n, "hp_pr") && n[5] >= '0' && n[5] <= '9' {
+		return "$" + n[5:6], nil // rule pattern group $N in a condition of the hp_and rule (andTests)
 	}
 	if n == "hp_rs" {
 		return "%{ENV:REDIRECT_STATUS}", nil
@@ -697,6 +727,8 @@ func (c *acv) parseLoc(x NDirective) (nloc, bool) {
 
 // selectLoc — environment flags HP_LOC (selected location) and HP_PFX (longest prefix), selected as nginx does.
 func (c *acv) selectLoc(locs []nloc) {
+	c.selFrom = len(c.rules)
+	defer func() { c.selTo = len(c.rules) }()
 	line := locs[0].line
 	empty := acond{test: "%{ENV:HP_LOC}", pat: "^$"}
 	c.rules = append(c.rules, "# выбор location, как у nginx")
@@ -798,12 +830,49 @@ func (c *acv) stmt(x NDirective, gate []acond, lcaps capSrc, lpat string) {
 		c.andEmit(x, gate)
 	case "limit_except", "internal":
 		c.note(x.Line, "%s бывает только в location", x.Name)
+	case "fastcgi_param":
+		c.note(x.Line, "директива %s не переводится%s", x.Name, fcgiHint(x.Args))
 	default:
 		c.note(x.Line, "директива %s не переводится", x.Name)
 	}
 }
 
+var fcgiNameRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+// fcgiHint — the .htaccess line for a constant fastcgi_param (an application variable or a request header), for
+// the note: with PHP-FPM Apache passes SetEnv variables and request headers to the script the same way.
+func fcgiHint(a []string) string {
+	if len(a) != 2 || strings.ContainsAny(a[1], `$\"`) || !fcgiNameRe.MatchString(a[0]) {
+		return ""
+	}
+	if h, ok := strings.CutPrefix(a[0], "HTTP_"); ok && h != "" {
+		ws := strings.Split(strings.ToLower(h), "_")
+		for i, w := range ws {
+			if w != "" {
+				ws[i] = strings.ToUpper(w[:1]) + w[1:]
+			}
+		}
+		h = strings.Join(ws, "-")
+		if a[1] == "" {
+			return fmt.Sprintf(": в .htaccess для PHP — RequestHeader unset %s", h)
+		}
+		return fmt.Sprintf(": в .htaccess для PHP — RequestHeader set %s %s", h, aq(a[1]))
+	}
+	switch a[0] {
+	case "SCRIPT_FILENAME", "SCRIPT_NAME", "PATH_INFO", "PATH_TRANSLATED", "DOCUMENT_ROOT", "QUERY_STRING",
+		"REQUEST_METHOD", "CONTENT_TYPE", "CONTENT_LENGTH", "REQUEST_URI", "DOCUMENT_URI", "SERVER_PROTOCOL",
+		"REQUEST_SCHEME", "HTTPS", "GATEWAY_INTERFACE", "SERVER_SOFTWARE", "REMOTE_ADDR", "REMOTE_PORT",
+		"SERVER_ADDR", "SERVER_PORT", "SERVER_NAME", "REDIRECT_STATUS":
+		return ""
+	}
+	return fmt.Sprintf(": в .htaccess для PHP — SetEnv %s %s", a[0], aq(a[1]))
+}
+
 func (c *acv) rewrite(x NDirective, gate, ifc []acond) {
+	esc := len(x.Args) > 0 && x.Args[len(x.Args)-1] == escMark
+	if esc {
+		x.Args = x.Args[:len(x.Args)-1]
+	}
 	if len(x.Args) < 2 || len(x.Args) > 3 {
 		c.note(x.Line, "rewrite: нужно выражение, замена и флаг")
 		return
@@ -859,6 +928,11 @@ func (c *acv) rewrite(x NDirective, gate, ifc []acond) {
 		c.note(x.Line, "rewrite: %v", err)
 		return
 	}
+	if esc && strings.HasSuffix(t, "%{REQUEST_URI}") && !strings.ContainsAny(strings.NewReplacer("%{HTTP_HOST}", "",
+		"%{HTTP:Host}", "", "%{REQUEST_URI}", "", "%{REQUEST_SCHEME}", "").Replace(t), "$%") {
+		// the path from $hp_ru: Apache escapes the decoded %{REQUEST_URI} without [NE], as the source rule did
+		flags = slices.DeleteFunc(flags, func(f string) bool { return f == "NE" })
+	}
 	if flag == "" && !isURL && strings.HasPrefix(t, "/") && !strings.HasPrefix(t, "//") && !slices.ContainsFunc(gate, func(a acond) bool {
 		return strings.Contains(a.test, "HP_LOC") // in a location nginx selects a location anew after a changed URI
 	}) {
@@ -881,6 +955,9 @@ func (c *acv) rewrite(x NDirective, gate, ifc []acond) {
 			c.emit(x.Line, conds, p, t, flags)
 			c.uriEnv = true
 			return
+		} else if c.srvLoop && x.Line < c.uriLast {
+			// a comma or a space would break the flag list of [E=…]
+			c.note(x.Line, "rewrite на путь с запятой или пробелом: следующие условия по $uri в .htaccess проверяют прежний путь, а nginx — новый")
 		}
 	}
 	c.emit(x.Line, conds, p, t, flags)
@@ -942,10 +1019,23 @@ func (c *acv) ret(x NDirective, gate, ifc []acond, lcaps capSrc, lpat string) {
 		c.note(x.Line, "return 444 (закрыть соединение) переведён как 403")
 	case code >= 400 && code <= 599 && target == "":
 		c.emit(x.Line, conds, pat, "-", []string{"R=" + strconv.Itoa(c.errStatus(x.Line, code))})
+	case target == "" && apacheSuccess[code]:
+		// [R=N] outside 3xx stops rewriting with that status, as return does; only 204 has no body in Apache
+		c.emit(x.Line, conds, pat, "-", []string{"R=" + strconv.Itoa(code)})
+		if code != 204 {
+			c.note(x.Line, "return %d: Apache отвечает на [R=%d] своей HTML-страницей «%d …», а nginx — пустым телом "+
+				"(для ответа на OPTIONS это обычно неважно)", code, code, code)
+		}
+	case target == "":
+		c.note(x.Line, "return %d без текста не переводится", code)
 	default:
 		c.note(x.Line, "return %d с текстом ответа не переводится (у Apache — ErrorDocument)", code)
 	}
 }
+
+// apacheSuccess — the 2xx codes Apache knows (RewriteRule [R=N] with another one fails the whole .htaccess).
+var apacheSuccess = map[int]bool{200: true, 201: true, 202: true, 203: true, 204: true, 205: true, 206: true,
+	207: true, 208: true, 226: true}
 
 // apacheErrors — the 4xx/5xx codes Apache knows: RewriteRule [R=N] with any other code makes the whole .htaccess
 // fail with 500 ("invalid HTTP response code").
@@ -1597,6 +1687,18 @@ func (c *acv) header(list []NDirective, expr string) {
 					}
 				}
 			}
+			if eh, ok := c.envHdr[strings.Trim(strings.TrimPrefix(val, "$"), "{}")]; ok && expr == "" && strings.HasPrefix(val, "$") {
+				// back to «Header … Name value env=VAR» (ownEnvHdr): the rule's [E=VAR:…] turns the header on. ToNginx
+				// does not hide the application's header here, so nginx adds a second one: act, as for the other headers
+				p := "Header "
+				if always {
+					p = "Header always "
+				}
+				v, _ := c.hval(eh.val)
+				add(x.Line, p+act+" "+name+" "+aq(v)+" env="+eh.env, "")
+				seen[strings.ToLower(name)] = true
+				continue
+			}
 			if vs, ok := c.hstat[strings.Trim(strings.TrimPrefix(val, "$"), "{}")]; ok && always && strings.HasPrefix(val, "$") {
 				// back to «Header always set Name value "expr=%{REQUEST_STATUS} == NNN"»
 				for _, v := range vs {
@@ -1621,6 +1723,11 @@ func (c *acv) header(list []NDirective, expr string) {
 					p = pre
 				}
 				add(x.Line, p+m.act+" "+name+" "+aq(m.val), andExpr(expr, "expr=%{resp:Cache-Control} == 'max-age="+m.sec+"'"))
+				seen[strings.ToLower(name)] = true
+				continue
+			}
+			if c.ctHeader(x, pre, act, e) {
+				// map by the response type: a line per value on %{CONTENT_TYPE} (toapache_ctmap.go)
 				seen[strings.ToLower(name)] = true
 				continue
 			}

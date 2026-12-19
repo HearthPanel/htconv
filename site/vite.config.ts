@@ -16,6 +16,8 @@ export default defineConfig({
   base,
   plugins: [htmlPages({ base, index, offline, updateDates })],
   define: { __HTCONV_OFFLINE__: JSON.stringify(offline) },
+  // the core's worker (src/core/engine-worker.ts) is an ES module: remote.ts loads wasm_exec.js on demand
+  worker: { format: 'es' },
   build: {
     target: 'es2022',
     assetsInlineLimit: 0,
@@ -26,6 +28,7 @@ export default defineConfig({
         supported: resolve(import.meta.dirname, 'supported.html'),
         privacy: resolve(import.meta.dirname, 'privacy.html'),
         cms: resolve(import.meta.dirname, 'cms.html'),
+        news: resolve(import.meta.dirname, 'news.html'),
       },
     },
   },

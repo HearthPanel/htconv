@@ -20,7 +20,7 @@ describe('interface dictionaries', () => {
 
   it('every key used in HTML and code exists', () => {
     const root = resolve(import.meta.dirname, '../..')
-    const files = ['index.html', 'how-it-works.html', 'supported.html', 'privacy.html', 'partials/header.html', 'partials/footer.html', 'partials/head.html']
+    const files = ['index.html', 'how-it-works.html', 'supported.html', 'privacy.html', 'news.html', 'partials/header.html', 'partials/footer.html', 'partials/head.html']
     const keys = new Set<string>()
     for (const f of files) {
       const html = readFileSync(resolve(root, f), 'utf8')
@@ -29,6 +29,8 @@ describe('interface dictionaries', () => {
     }
     const code = readFileSync(resolve(root, 'src/converter.ts'), 'utf8')
     for (const m of code.matchAll(/\bt\('([\w.]+)'/g)) keys.add(m[1])
+    for (const f of ['news-pages.ts', 'html-plugin.ts']) for (const m of readFileSync(resolve(root, f), 'utf8').matchAll(/\bneed\('([\w.]+)'\)/g)) keys.add(m[1])
+    keys.add('footer.news')
     for (const d of ['apache2nginx', 'nginx2apache']) for (const p of ['conv.input.', 'conv.output.', 'conv.input.placeholder.']) keys.add(p + d)
     for (const id of ['wordpress', 'laravel', 'redirects', 'deny', 'cache']) keys.add(`examples.${id}`)
     for (const th of ['auto', 'light', 'dark']) keys.add(`theme.${th}`)

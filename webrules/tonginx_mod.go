@@ -1168,3 +1168,65 @@ func (g *gen) indexLocs() string {
 	}
 	return b.String()
 }
+
+// ifTypeLocs translates ForceType inside <If> on %{REQUEST_URI} (ToApache writes a regex location with «types { }
+// default_type T» so) into such a location. The chain «!(earlier) && this» of ToApache's location selection is nginx's
+// own order of regex locations: a negated condition equal to an earlier location of the same directory is dropped.
+func (g *gen) ifTypeLocs() {
+	for _, d := range g.dirs {
+		var prev []IfCond
+		for _, x := range d.IfTypes {
+			if strings.EqualFold(x.Type, "none") || strings.ContainsAny(x.Type, "$%{}; \t\"'") {
+				g.note(d.File, x.Line, "ForceType %s внутри <If> не переводится", x.Type)
+				continue
+			}
+			var pos, neg []IfCond
+			ok := true
+			for _, c := range x.If {
+				if !strings.EqualFold(c.Var, "REQUEST_URI") {
+					g.note(d.File, x.Line, "ForceType внутри <If>: условие по %%{%s} не переводится — у nginx тип файла задаёт только location по адресу", c.Var)
+					ok = false
+					break
+				}
+				switch {
+				case !c.Neg:
+					pos = append(pos, c)
+				case !slices.ContainsFunc(prev, func(p IfCond) bool { return p.Re == c.Re && p.NC == c.NC }):
+					neg = append(neg, c)
+				}
+			}
+			if !ok || len(pos) == 0 && len(neg) == 0 {
+				if ok {
+					g.note(d.File, x.Line, "ForceType внутри <If> без условия по адресу не переводится")
+				}
+				continue
+			}
+			op, re := "~", ""
+			if d.Path == "/" && len(pos) == 1 && len(neg) == 0 {
+				re = pos[0].Re
+				if pos[0].NC {
+					op = "~*"
+				}
+				prev = append(prev, pos[0])
+			} else {
+				re = "^"
+				if d.Path != "/" {
+					re += "(?=" + strings.TrimPrefix(regionPattern(d.Path), "^") + ")"
+				}
+				for _, c := range append(pos, neg...) {
+					r := c.Re
+					if c.NC {
+						r = "(?i:" + r + ")"
+					}
+					la := "(?="
+					if c.Neg {
+						la = "(?!"
+					}
+					re += la + ".*?(?:" + r + "))"
+				}
+			}
+			g.typeLocs = append(g.typeLocs, fmt.Sprintf("# %s:%d — ForceType внутри <If>: тип файла по адресу\n"+
+				"location %s %s { types { } default_type %s; }\n", d.File, x.Line, op, q(re), x.Type))
+		}
+	}
+}

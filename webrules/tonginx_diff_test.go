@@ -46,7 +46,7 @@ func TestDiffNotes(t *testing.T) {
 			"RewriteRule ^ %1 [L,R=301]\nRewriteCond %{REQUEST_FILENAME} !-d\nRewriteCond %{REQUEST_FILENAME} !-f\n" +
 			"RewriteRule ^ index.php [L]\n",
 	} {
-		if r := conv(t, Options{}, "/", ht); len(r.Notes) != 0 {
+		if r := conv(t, Options{}, "/", ht); len(otherNotes(r)) != 0 {
 			t.Errorf("лишние заметки: %+v", r.Notes)
 		}
 	}

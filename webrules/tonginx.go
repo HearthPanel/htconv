@@ -71,10 +71,16 @@ func ToNginx(dirs []*Dir, o Options) Result {
 	}
 	o.HeadersMore = o.NginxTarget == NginxHeadersMore
 	g := &gen{o: o}
+	uriEnv := ownUriEnvOK(dirs)
 	for _, d := range dirs {
 		if hs, ok := collapseHeaders(d.Headers); ok {
 			c := *d
 			c.Headers = hs
+			d = &c
+		}
+		if rs, ok := ownUriEnv(d); ok && uriEnv {
+			c := *d
+			c.Rules = rs
 			d = &c
 		}
 		g.dirs = append(g.dirs, d)
@@ -222,15 +228,17 @@ func ToNginx(dirs []*Dir, o Options) Result {
 			"if ($uri ~ \"^[A-Za-z0-9/._~!&'()*+,;=:@-]*$\") { set $hp_ru \"${uri}${is_args}${args}\"; }\n" + text
 	}
 	if g.usedRUNE {
-		// With [NE] Apache sends the decoded path as is, UTF-8 bytes included; spaces, control and other
-		// characters that need encoding only in their original form (otherwise CR/LF would get into the header).
-		text = "# %{REQUEST_URI} в цели редиректа с [NE]: раскодированный путь, если в нём нет символов, которые надо кодировать\n" +
+		// With [NE] Apache sends the decoded path as is: UTF-8 bytes, spaces, «"», «#», «%» and tabs included
+		// (checked on Apache 2.4.72). A path with other control characters stays in its original form: Apache
+		// answers 500 there, and CR/LF must not get into the header. «?» from %3F too: Apache 2.4.60+ answers 403.
+		text = "# %{REQUEST_URI} в цели редиректа с [NE]: раскодированный путь, если в нём нет управляющих символов и «?»\n" +
 			"set $hp_rune \"${request_uri}\";\n" +
-			"if ($uri ~ " + q(`^[A-Za-z0-9/._~!&'()*+,;=:@\x80-\xff-]*$`) + ") { set $hp_rune \"${uri}${is_args}${args}\"; }\n" + text
+			"if ($uri ~ " + q(`^[^\x00-\x08\x0a-\x1f\x7f?]*$`) + ") { set $hp_rune \"${uri}${is_args}${args}\"; }\n" + text
 	}
 	text = g.authAtTarget(text)
 	text = dropAdjacentDup(text)
 	g.encTypeLocs()
+	g.ifTypeLocs()
 	text = g.varyRefs(g.pathInfoLocs() + strings.Join(g.typeLocs, "") + g.indexLocs() + text)
 	if len(g.mapBlocks) > 0 {
 		h := mapsHeaderGen
@@ -377,7 +385,11 @@ func lastGuards(seg string, ds, dsOn, off bool, fileHdr, envHdr []string, early 
 		// headers, expiry and access for the new URL
 		chn := m != nil && m[3] != "" && m[5] == ""
 		hdr := m != nil && m[5] != "" && (reset != "" || ehReset != "")
-		dsHere := ds && (dsOn || brk)
+		// a rule that never fires on a directory (!-e / !-d of the requested file) needs no slash check
+		noDir := m != nil && (strings.HasPrefix(m[2], `!-e "${request_filename}"`) ||
+			strings.HasPrefix(m[2], `!-d "${request_filename}"`) ||
+			strings.HasPrefix(m[2], "$hp_fc"))
+		dsHere := ds && (dsOn || brk) && !noDir
 		xf := exf != "" && (brk || m != nil && m[5] == "last")
 		if m != nil && strings.HasPrefix(strings.TrimSpace(l), "if (") == (m[2] != "") && (dsHere || !chn && (hdr || exr || xf)) {
 			ind := m[1]
@@ -580,26 +592,29 @@ type contKey struct {
 }
 
 type gen struct {
-	linkSafe     map[string]bool  // tests with !-f and !-d in the current rule (see conds)
-	condRefused  bool             // the last conds call met a condition it cannot translate
-	cont         map[contKey]bool // internal rewrites that go without last: a later rule takes the target (passOn)
-	qNoted       map[string]bool  // files that already have a noteQuery note
-	dsOn         bool             // there are directories with DirectorySlash On (301)
-	dsFrom, dsTo int              // 301 lines for a directory without «/» (dirSlash); removed if no rules are translated
-	o            Options
-	plainNoted   bool               // the NginxPlain note is already there
-	hdrVar       map[*Header]string // conditional header variables chosen in advance for the error page (errHeaders)
-	expNote      map[int]string     // notes on cache expiry after an internal rewrite: index in notes → target
-	piScripts    []string           // scripts of PATH_INFO targets (Options.PHPPass): they get their own location
-	dirs         []*Dir
-	b            strings.Builder
-	notes        []Note
-	n            int // number of the last rule: variable names $hp_rN
-	m            int // number of other variables
+	linkSafe      map[string]bool  // tests with !-f and !-d in the current rule (see conds)
+	condRefused   bool             // the last conds call met a condition it cannot translate
+	cont          map[contKey]bool // internal rewrites that go without last: a later rule takes the target (passOn)
+	qNoted        map[string]bool  // files that already have a noteQuery note
+	dsqNoted      map[string]bool  // files that already have the «directory 301 query string» note
+	dsOn          bool             // there are directories with DirectorySlash On (301)
+	dsFrom, dsTo  int              // 301 lines for a directory without «/» (dirSlash); removed if no rules are translated
+	o             Options
+	plainNoted    bool               // the NginxPlain note is already there
+	encSlashNoted bool               // the note on %2F in the path (AllowEncodedSlashes) is already there
+	hdrVar        map[*Header]string // conditional header variables chosen in advance for the error page (errHeaders)
+	expNote       map[int]string     // notes on cache expiry after an internal rewrite: index in notes → target
+	piScripts     []string           // scripts of PATH_INFO targets (Options.PHPPass): they get their own location
+	dirs          []*Dir
+	b             strings.Builder
+	notes         []Note
+	n             int // number of the last rule: variable names $hp_rN
+	m             int // number of other variables
 
 	hasAlias bool                // there is a Redirect: $hp_alias
 	canBreak bool                // «- [L]» can be translated to break
 	end      string              // variable that stops the rules of the current set
+	lastRule bool                // the rule being translated is the last of its set: nothing after it reads end
 	usedRU   bool                // $hp_ru is needed: %{REQUEST_URI} at the end of a redirect target
 	usedSub  bool                // $hp_sub is needed: a pass after an internal redirect via index
 	usedRUNE bool                // $hp_rune is needed: same as $hp_ru, for a redirect with [NE]
@@ -997,6 +1012,107 @@ func (g *gen) effRules(d *Dir) []Rule {
 	return append(append([]Rule{}, pr...), rules...)
 }
 
+// uriEnvName is ToApache's carrier of the current path within one pass of the rules (see ownUriEnv).
+const uriEnvName = "hp_uri"
+
+// ownUriEnvOK: only the root directory mentions hp_uri (ToApache writes it there), nowhere in headers.
+func ownUriEnvOK(dirs []*Dir) bool {
+	for _, d := range dirs {
+		for _, h := range d.Headers {
+			if strings.Contains(h.Value, uriEnvName) || strings.Contains(h.Env, uriEnvName) {
+				return false
+			}
+			for _, c := range h.If {
+				if strings.Contains(c.Var, uriEnvName) {
+					return false
+				}
+			}
+		}
+		if d.Path == "/" {
+			continue
+		}
+		for _, r := range d.Rules {
+			if ruleMentions(r, uriEnvName) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func ruleMentions(r Rule, s string) bool {
+	if strings.Contains(r.Pattern, s) || strings.Contains(r.Subst, s) || slices.ContainsFunc(r.F.Env, func(e string) bool {
+		return strings.Contains(e, s)
+	}) {
+		return true
+	}
+	return slices.ContainsFunc(r.Conds, func(c Cond) bool { return strings.Contains(c.Test, s) || strings.Contains(c.Pattern, s) })
+}
+
+// ownUriEnv recognizes ToApache's carrier of the current path in the root .htaccess: «RewriteRule ^ - [E=hp_uri:
+// %{REQUEST_URI}]» before the first server-level rewrite without a flag, «E=hp_uri:/<target path>» on each such
+// rewrite ([DPI], relative target), and %{ENV:hp_uri} in the conditions after them. nginx's $uri already is that
+// path, so the reads become %{REQUEST_URI} ($uri) and the sets go: otherwise the next round would carry hp_uri as a
+// variable of the site and add a layer of rules every time.
+func ownUriEnv(d *Dir) ([]Rule, bool) {
+	if d.Path != "/" {
+		return nil, false
+	}
+	ref := "%{ENV:" + uriEnvName + "}"
+	var out []Rule
+	init, set := false, false
+	for _, r := range d.Rules {
+		var vals, rest []string
+		for _, e := range r.F.Env {
+			if es := parseEnvFlag(e); es.name == uriEnvName && !es.del {
+				vals = append(vals, es.val)
+			} else {
+				rest = append(rest, e)
+			}
+		}
+		if len(vals) > 1 || strings.Contains(r.Pattern, uriEnvName) || strings.Contains(r.Subst, uriEnvName) ||
+			slices.ContainsFunc(rest, func(e string) bool { return strings.Contains(e, uriEnvName) }) {
+			return nil, false
+		}
+		var conds []Cond
+		for _, c := range r.Conds {
+			if strings.Contains(c.Pattern, uriEnvName) {
+				return nil, false
+			}
+			if strings.Contains(c.Test, uriEnvName) {
+				if !init || c.Test != ref {
+					return nil, false
+				}
+				c.Test = "%{REQUEST_URI}"
+			}
+			conds = append(conds, c)
+		}
+		r.Conds = conds
+		plain := r.F.R == 0 && !r.F.L && !r.F.End && !r.F.F && !r.F.G && !r.F.Chain && r.F.Skip == 0 && !r.Negate
+		switch {
+		case len(vals) == 0:
+		case vals[0] == "%{REQUEST_URI}":
+			// the start value: before any rewrite, a rule of its own with the repeated-pass gate only
+			if init || !plain || r.Pattern != "^" || r.Subst != "-" || len(rest) > 0 || len(r.F.Other) > 0 ||
+				slices.ContainsFunc(r.Conds, func(c Cond) bool { return !strings.EqualFold(c.Test, "%{ENV:REDIRECT_HP_SRV}") }) {
+				return nil, false
+			}
+			init = true
+			continue
+		default:
+			path, _, _ := strings.Cut(r.Subst, "?")
+			if !init || !plain || !r.F.DPI || r.Subst == "-" || strings.HasPrefix(r.Subst, "/") ||
+				strings.Contains(r.Subst, "://") || vals[0] != "/"+path {
+				return nil, false
+			}
+			r.F.Env = rest
+			set = true
+		}
+		out = append(out, r)
+	}
+	return out, set
+}
+
 // stopRule reports «RewriteRule … - [L]»: stop the rules without a rewrite.
 func stopRule(r Rule) bool {
 	return r.Subst == "-" && (r.F.L || r.F.End) && r.F.R == 0 && !r.F.F && !r.F.G
@@ -1045,6 +1161,16 @@ func (g *gen) rewrites() {
 			g.note(d.File, rules[0].Line, "RewriteEngine выключен — правила каталога не действуют и не переводятся")
 			continue
 		}
+		if !g.encSlashNoted {
+			// Apache answers 404 to an encoded «/» in the path before any rules (AllowEncodedSlashes Off, the default);
+			// nginx decodes %2F into «/» and hands the request to the rules. A server-wide check would break sites
+			// that need %2F, so the translation only tells how to add it.
+			g.encSlashNoted = true
+			g.note(d.File, rules[0].Line, "%%2F в пути: Apache по умолчанию отвечает 404 ещё до правил (AllowEncodedSlashes Off), "+
+				"а nginx раскодирует %%2F в «/» и передаёт запрос правилам. Перевод такую проверку не добавляет: она сломает "+
+				"адреса, которым %%2F нужен (путь или имя в части адреса, API с закодированным «/»). Чтобы было как у Apache, "+
+				"добавьте в начало server: if ($request_uri ~* \"^[^?]*%%2F\") { return 404; }")
+		}
 		var excl []ncond
 		if sub := g.below(d, func(x *Dir) bool { return x.RewriteSet }); len(sub) > 0 {
 			// A subdirectory's rule set replaces this directory's rules.
@@ -1058,7 +1184,9 @@ func (g *gen) rewrites() {
 			if g.end != "" {
 				guards[i] = append(guards[i], "$"+g.end+" = 1")
 			}
-			if (!g.canBreak && stopRule(r)) || (g.hasAlias && internalLast(r)) {
+			// the last rule needs end only as a «- [L]» stop: an alias hit merely skips it, nothing follows
+			last := i == len(rules)-1
+			if (!g.canBreak && stopRule(r)) || (g.hasAlias && internalLast(r) && !last) {
 				if g.end == "" {
 					g.m++
 					g.end = fmt.Sprintf("hp_end%d", g.m)
@@ -1099,8 +1227,10 @@ func (g *gen) rewrites() {
 				g.line("# %s:%d: запрет строки %d и для цели — Apache после перезаписи проходит правила каталога заново",
 					file, r.Line, c.line)
 				extra++
+				g.lastRule = false
 				g.rule(d, c.rule, first+len(rules)-1+extra, guards[i], false, excl)
 			}
+			g.lastRule = i == len(rules)-1
 			g.rule(d, r, first+i, guards[i], referenced[i], excl)
 		}
 		g.n += len(rules) + extra
@@ -1267,12 +1397,13 @@ func (g *gen) collectRwEnv() {
 	for _, n := range names {
 		g.line("set $%s \"\";", envVarName(n))
 	}
-	// Header set … env=NAME: the header is sent when a rule of its area has set NAME (Apache checks the variable
-	// when the response goes out, so the order of Header and RewriteRule in the file does not matter).
+	// Header set|add … env=NAME: the header is sent when a rule of its area has set NAME (Apache checks the variable
+	// when the response goes out, so the order of Header and RewriteRule in the file does not matter). add_header adds
+	// in both cases; ToApache gives the header back as add (header in toapache.go), the next round keeps it.
 	g.envHdr = map[string][]envHdr{}
 	for _, d := range g.dirs {
 		for _, h := range d.Headers {
-			if h.Env == "" || !g.rwEnv[h.Env] || g.envSets(h.Env) || h.Action != "set" || h.Files != "" || len(h.If) > 0 ||
+			if h.Env == "" || !g.rwEnv[h.Env] || g.envSets(h.Env) || h.Action != "set" && h.Action != "add" || h.Files != "" || len(h.If) > 0 ||
 				strings.Contains(h.Value, "%{") || strings.Contains(h.Value, "$") {
 				continue
 			}
@@ -1558,6 +1689,72 @@ func (g *gen) rule(d *Dir, r Rule, id int, guards []string, referenced bool, exc
 		return "${" + fmt.Sprintf("hp_r%d_%d", id, n) + "}"
 	}
 
+	// Short forms that the single-if paths below cannot take, both without the $hp_rN flag:
+	//  orTerm — one [OR] group and a terminal action (redirect, return): one if per condition, the first true one ends
+	//           the request, exactly as Apache's OR (canonical host and HTTPS redirects);
+	//  aliasFC — an internal [L] rewrite that only has to yield to Redirect ($hp_alias), with plain AND conditions
+	//            (the front controller next to Redirect): the flag starts from $hp_alias and any failed condition sets it.
+	plainConds := len(envs) == 0 && !extra && !condRefs && !targetPercent && len(guards) == 0 && !referenced && !r.Negate &&
+		!strings.Contains(r.Subst, "${")
+	for _, grp := range groups {
+		for _, c := range grp {
+			plainConds = plainConds && len(c.saves) == 0
+		}
+	}
+	orTerm := plainConds && !alias && len(groups) == 1 && len(groups[0]) > 1
+	aliasFC := plainConds && alias && g.lastRule && len(groups) > 0
+	for _, grp := range groups {
+		aliasFC = aliasFC && len(grp) == 1
+	}
+	if orTerm || aliasFC {
+		a, ok := g.action(d, r, direct, file)
+		if !ok {
+			return
+		}
+		terminal := a.kind == aRewrite && (a.flag == "permanent" || a.flag == "redirect") || a.kind == aReturn && trivial
+		switch {
+		case orTerm && terminal:
+			g.from(file, r.Line)
+			for _, p := range a.pre {
+				g.line("%s", p)
+			}
+			// a group without %N saves keeps the source order (conds). A rewrite takes the pattern as in the
+			// one-condition form (simple1).
+			for _, c := range groups[0] {
+				for _, s := range c.setup {
+					g.line("%s", s)
+				}
+				if a.kind == aRewrite {
+					g.line("if (%s) { %s }", c.pos, a.render(abs))
+				} else {
+					g.line("if (%s) { %s }", c.pos, a.render("^"))
+				}
+			}
+			return
+		case aliasFC && a.kind == aRewrite && a.flag == "last" && !a.chain:
+			// $hp_fcN: the flag of a rule that never fires on a directory (!-e / !-d): lastGuards adds no slash check
+			v := fmt.Sprintf("hp_r%d", id)
+			for _, grp := range groups {
+				if strings.HasPrefix(grp[0].pos, `!-e "${request_filename}"`) || strings.HasPrefix(grp[0].pos, `!-d "${request_filename}"`) {
+					v = fmt.Sprintf("hp_fc%d", id)
+				}
+			}
+			g.from(file, r.Line)
+			for _, p := range a.pre {
+				g.line("%s", p)
+			}
+			g.line("set $%s $hp_alias;", v)
+			for _, grp := range groups {
+				for _, s := range grp[0].setup {
+					g.line("%s", s)
+				}
+				g.line("if (%s) { set $%s 1; }", grp[0].neg, v)
+			}
+			g.line("if ($%s = 0) { %s }", v, a.render(abs))
+			return
+		}
+	}
+
 	if simple0 || simple1 {
 		a, ok := g.action(d, r, direct, file)
 		if !ok {
@@ -1661,7 +1858,9 @@ func (g *gen) rule(d *Dir, r Rule, id int, guards []string, referenced bool, exc
 	if alias {
 		// The request will hit a Redirect: the rewrite is skipped, but the rules after it no longer apply.
 		g.line("if ($hp_alias = 1) { set $%s \"${%s}a\"; }", v, v)
-		g.line("if ($%s = 1a) { set $%s 1; }", v, g.end)
+		if g.end != "" {
+			g.line("if ($%s = 1a) { set $%s 1; }", v, g.end)
+		}
 	}
 	for _, p := range a.pre {
 		g.line("%s", p)
@@ -1753,6 +1952,66 @@ func (g *gen) chainsInto(d *Dir, tgt string) bool {
 		}
 	}
 	return false
+}
+
+// gateInto reports whether a rewrite target of directory d may land in the area of an <If> access denial of d by
+// %{REQUEST_URI} (ToApache's form of an access gate): a target without references is matched against the gate's
+// regex, otherwise its constant prefix («/public/» of «/public/$1») against the gate's literal start. Apache evaluates
+// <If> again after the internal redirect, so nginx rechecks access after such a rewrite (the chain block).
+func (g *gen) gateInto(d *Dir, tgt string) bool {
+	pre := tgt
+	if i := strings.IndexAny(pre, "$?"); i >= 0 {
+		pre = pre[:i]
+	}
+	if len(pre) < 2 || !strings.HasPrefix(pre, "/") {
+		return false
+	}
+	for _, a := range d.Access {
+		if !a.Deny || a.Files != "" {
+			continue
+		}
+		for _, c := range a.If {
+			if c.Neg || !strings.EqualFold(c.Var, "REQUEST_URI") || !strings.HasPrefix(c.Re, "^/") || topAlt(c.Re) {
+				continue
+			}
+			if pre == tgt {
+				rx := c.Re
+				if c.NC {
+					rx = "(?i)" + rx
+				}
+				if re, err := regexp.Compile(rx); err == nil {
+					if re.MatchString(pre) {
+						return true
+					}
+					continue
+				}
+			}
+			if len(litHead(c.Re[1:])) > 1 && prefixMayMatch(c.Re, c.NC, pre) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// litHead — the literal text a regex starts with («/public/» of «/public/(?:.*/)?x»); a character followed by a
+// quantifier is not part of it.
+func litHead(re string) string {
+	var b strings.Builder
+	for i := 0; i < len(re); i++ {
+		ch := re[i]
+		if ch == '\\' && i+1 < len(re) && !isAlnum(re[i+1]) {
+			i++
+			ch = re[i]
+		} else if strings.IndexByte(`.[](){}*+?|^$\\`, ch) >= 0 {
+			break
+		}
+		if i+1 < len(re) && strings.IndexByte("?*{", re[i+1]) >= 0 {
+			break
+		}
+		b.WriteByte(ch)
+	}
+	return b.String()
 }
 
 func joinSp(s []string) string {
@@ -1856,7 +2115,9 @@ func (g *gen) conds(d *Dir, r Rule, id, shift int, file string) ([][]ncond, bool
 		if len(cur) == 0 {
 			return false
 		}
-		if !orderNote {
+		// Only a group that saves %N needs the reverse order; without saves the order does not matter, and keeping
+		// the source one makes the round through ToApache stable (it reverses back only a group with saves).
+		if !orderNote && slices.ContainsFunc(cur, func(c ncond) bool { return len(c.saves) > 0 }) {
 			for a, b := 0, len(cur)-1; a < b; a, b = a+1, b-1 {
 				cur[a], cur[b] = cur[b], cur[a]
 			}
@@ -1903,7 +2164,42 @@ func (g *gen) conds(d *Dir, r Rule, id, shift int, file string) ([][]ncond, bool
 		g.note(file, r.Line, "последний RewriteCond с [OR]: Apache считает такую цепочку выполненной — так и переведено")
 	}
 	_ = shift
-	return groups, true
+	return mergeNotFileNotDir(groups), true
+}
+
+// mergeNotFileNotDir — «!-f X» and «!-d X» as separate conditions (the front controller of most CMSs) become one
+// «!-e X», as in FallbackResource: the rule then fits the short form, one if without the $hp_rN flag. They differ
+// only on a special file (socket, FIFO), which no site keeps in its document root.
+func mergeNotFileNotDir(groups [][]ncond) [][]ncond {
+	single := func(i int, op string) (string, bool) {
+		g := groups[i]
+		if len(g) != 1 || len(g[0].setup) > 0 || len(g[0].saves) > 0 || !strings.HasPrefix(g[0].pos, op+" ") {
+			return "", false
+		}
+		return strings.TrimPrefix(g[0].pos, op+" "), true
+	}
+	for i := range groups {
+		fv, ok := single(i, "!-f")
+		if !ok {
+			continue
+		}
+		for j := range groups {
+			if dv, ok := single(j, "!-d"); ok && dv == fv {
+				out := make([][]ncond, 0, len(groups)-1)
+				for k, g := range groups {
+					switch k {
+					case i:
+						out = append(out, []ncond{{pos: "!-e " + fv, neg: "-e " + fv}})
+					case j:
+					default:
+						out = append(out, g)
+					}
+				}
+				return mergeNotFileNotDir(out)
+			}
+		}
+	}
+	return groups
 }
 
 // refsPct reports whether the string has %N references.
@@ -2256,13 +2552,21 @@ func (g *gen) absTarget(subst, t string, d *Dir, pre *[]string, host string) str
 	up := strings.ToUpper(subst)
 	lead := len(subst) > 1 && ((subst[0] == '$' || subst[0] == '%') && subst[1] >= '0' && subst[1] <= '9' ||
 		strings.HasPrefix(subst, "%{") && !strings.HasPrefix(up, "%{REQUEST_URI}") || strings.HasPrefix(subst, "${"))
-	if !lead || directRef.MatchString(t) {
+	if !lead {
 		return host + absPath(subst, t, d)
 	}
 	base := absPath("x", "", d)
 	path := t
 	if i := strings.IndexByte(path, '?'); i >= 0 {
 		path = path[:i]
+	}
+	if loc := directRef.FindStringIndex(path); loc != nil {
+		// $N of the rewrite itself cannot be read before it: the check looks at the path up to it
+		// (%{ENV:BASE}/$1 — the leading value and the «/» after it decide)
+		path = path[:loc[0]]
+		if path == "" {
+			return host + absPath(subst, t, d)
+		}
 	}
 	pv, tv := g.nextVar("p"), g.nextVar("t")
 	*pre = append(*pre, fmt.Sprintf("set $%s %s;", pv, q(host+base)), fmt.Sprintf("set $%s %s;", tv, q(path)),
@@ -2301,6 +2605,10 @@ func (g *gen) action(d *Dir, r Rule, res resolver, file string) (action, bool) {
 	case r.F.G:
 		return action{kind: aReturn, code: 410}, true
 	case code != 0 && (code < 300 || code > 399):
+		if code < 300 && code != 204 {
+			g.note(file, r.Line, "[R=%d]: Apache отвечает своей HTML-страницей «%d …», а nginx на return %d — пустым телом "+
+				"(для ответа на OPTIONS это обычно неважно)", code, code, code)
+		}
 		return action{kind: aReturn, code: code}, true
 	}
 	if r.Subst == "-" {
@@ -2337,7 +2645,7 @@ func (g *gen) action(d *Dir, r Rule, res resolver, file string) (action, bool) {
 			if !r.F.End && (g.chainsInto(d, tgt) || g.cont[contKey{r.File, r.Line}]) {
 				a.flag, a.chain = "", true
 			}
-		} else if g.chainsInto(d, tgt) {
+		} else if g.chainsInto(d, tgt) || g.gateInto(d, tgt) {
 			// without [L] Apache also reprocesses .htaccess for the new URL once the directory's rules end: access and
 			// headers of the subdirectory are rechecked (Silverstripe: «RewriteRule ^(.*)$ public/$1» and <Files> in public/)
 			a.chain = true
@@ -2358,14 +2666,9 @@ func (g *gen) action(d *Dir, r Rule, res resolver, file string) (action, bool) {
 		} else {
 			g.usedRU = true
 		}
+		// return, not rewrite: rewrite … permanent decodes part of a variable in its result (%3C → «<», %3F → «?»),
+		// return sends the value as is.
 		t = strings.TrimSuffix(t, "${uri}") + "${" + ru + "}"
-		if code == 301 || code == 302 {
-			flag := "redirect"
-			if code == 301 {
-				flag = "permanent"
-			}
-			return action{kind: aRewrite, target: t + "?", flag: flag, pre: pre}, true
-		}
 		return action{kind: aReturn, code: code, target: t, pre: pre}, true
 	}
 	if code == 301 || code == 302 {

@@ -12,7 +12,9 @@ import (
 // TestRoundTrip: translation rounds .htaccess → nginx → .htaccess → ...: the core recognizes its own helper output ($hp_*, HP_LOC,
 // the .ht deny), so from the fourth round on the text no longer changes (the third may merge headers the second set separately), nginx has exactly one .ht deny, and notes don't multiply.
 func TestRoundTrip(t *testing.T) {
-	files, err := filepath.Glob("testdata/roundtrip/*")
+	files, err := filepath.Glob("testdata/roundtrip/*.htaccess")
+	confs, _ := filepath.Glob("testdata/roundtrip/*.conf")
+	files = append(files, confs...)
 	if err != nil || len(files) == 0 {
 		t.Fatalf("нет примеров: %v", err)
 	}

@@ -7,6 +7,89 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-19
+
+### Added
+
+- `.htaccess` → nginx: one note per translation with `RewriteRule`s about `%2F` in the path. Apache answers 404 to it
+  before any rules (`AllowEncodedSlashes Off`), nginx decodes it into `/`. The check is not added: it would break URLs
+  that need `%2F`; the note shows how to add it by hand.
+- nginx → `.htaccess`: `map $sent_http_content_type` (the h5bp server configs) with `add_header` becomes one `Header`
+  line per value on `%{CONTENT_TYPE}`, in nginx's order of keys; with `expires` it becomes `ExpiresDefault` and
+  `ExpiresByType` (`epoch` and `-1` through `Header`). It was a note.
+- nginx → `.htaccess`: `return 204;` and other 2xx codes without a text become `RewriteRule … - [R=N]` (204 exactly;
+  for 200, 202 and the like a note: Apache answers with its own HTML page, nginx with an empty body). `.htaccess` →
+  nginx notes the same difference for `[R=200]`. It was "not converted".
+- Notes with a line to paste: `SetEnv` and `RequestHeader set|unset` → the `fastcgi_param` for PHP; nginx
+  `fastcgi_param` → `SetEnv` or `RequestHeader` for PHP; `Header edit Set-Cookie` → PHP's `session.cookie_*`
+  settings.
+- `.htaccess` → nginx: `SSLRequireSSL` is converted. A request over plain HTTP gets 403 before any rules, as mod_ssl
+  answers in the access phase; `Require all granted` of `<Files>` or of a subdirectory does not lift it, as in Apache,
+  and inside `<Files>` it covers those files only. nginx → `.htaccess` gives it back as
+  `<If "%{HTTPS} !~ m#^on$# …"> Require all denied </If>`, the same rule. It was a note with a line to paste.
+- `.htaccess` → nginx: `CGIPassAuth` gets the same note as `[E=HTTP_AUTHORIZATION]`: nginx passes `Authorization`
+  to PHP itself. It was "move it manually".
+- `.htaccess` → nginx: `<IfModule mod_php….c>` / `<IfModule lsapi_module>` with `php_value` / `php_flag` was skipped
+  silently; now a note lists the settings to move to the site's PHP settings.
+
+### Changed
+
+- `.htaccess` → nginx: `!-f` and `!-d` on the same `%{REQUEST_FILENAME}` (the front controller of CodeIgniter,
+  WordPress, Laravel) become one `!-e`, as `FallbackResource` does. The rule is now a single
+  `if (!-e "${request_filename}") { rewrite … last; }` without the `$hp_rN` flag and without the
+  "directory without a trailing slash" check, which cannot fire there. Not merged under `[OR]` or for `!-f` alone.
+- `.htaccess` → nginx: a rule that answers at once (`[R]`, `[F]`, `[G]`) with `[OR]` conditions, such as the redirect
+  to `https://www.`, becomes one `if` per condition without the `$hp_rN` flag and its `$hp_rN_gJ` groups.
+- `.htaccess` → nginx: the front controller as the last rule next to `Redirect`/`RedirectMatch` becomes
+  `set $hp_fcN $hp_alias; if (-e …) { set $hp_fcN 1; } if ($hp_fcN = 0) { rewrite … last; }` without `$hp_endN`.
+  nginx → `.htaccess` folds it back into `RewriteCond` + `RewriteRule [L]`.
+
+### Fixed
+
+- Round trips `.htaccess` → nginx → `.htaccess` no longer grow with every round (Contao 27 → 45 → 53 nginx variables,
+  now 27 → 25 → 25; SilverStripe 5 → 10 → 13, now 5 → 6 → 6):
+  - nginx → `.htaccess` reads back its own form of complex rules: groups of the rule in conditions (`$hp_prN`) as `$N`,
+    test strings of conditions (`$hp_tK`) in the condition itself, targets led by the directory base or a variable
+    (`$hp_pK` / `$hp_tN`) as relative ones;
+  - nginx → `.htaccess` folds a header turned on by an environment variable (`$hp_ehN`) back into
+    `Header add Name value env=VAR`, without `hp_ehN` variables and without restoring `REDIRECT_VAR` (`add`, as
+    nginx's `add_header` does not replace the application's header);
+  - `.htaccess` → nginx reads back `hp_uri`, which nginx → `.htaccess` sets for checks after a rewrite without a flag,
+    as `$uri`.
+- More round trips settle by the third round, with the same nginx on the third and fifth (Joomla, WordPress
+  Multisite, BulletProof Security, SilverStripe):
+  - Joomla's precompressed files (`RewriteRule "\.js\.gz$" "-" [T=text/javascript]`): the locations with only
+    `types { } default_type` go back as `ForceType` inside `<If>` without the location selection rules, and come
+    back to nginx as the same locations;
+  - an `[OR]` chain without `%N` keeps the source order in nginx (`-f [OR] -d` was reversed on every round);
+  - the `Vary` that mod_rewrite adds for the headers its conditions read folds back into the rule instead of a
+    `$hp_mhN` variable and an `[NV]` condition;
+  - an `[S=N]` skip goes back as one rule with `[E=…]` instead of doubled guards and resets;
+  - a rewrite without `[L]` into an area denied by `<If>` (SilverStripe's `.ss` files in `public/`): nginx checks
+    access again after the rewrite, as Apache evaluates `<If>` again after the internal redirect, and the round no
+    longer adds a second `<If>` for the same files.
+- `.htaccess` → nginx: a target `%{ENV:BASE}/$1` in the root no longer gets an extra `/` before the variable.
+- `.htaccess` → nginx: `Header add … env=VAR` with `VAR` set by a `RewriteRule [E=…]` was not converted; now it is
+  converted as `Header set … env=VAR` is.
+- nginx → `.htaccess`: an nginx variable named `$hp_pcN` or `$hp_prN` outside the converter's own folded rule became a
+  backreference (`RewriteCond $1 =x`, which never matches); now it is `%{ENV:…}`.
+- nginx → `.htaccess`: a flagless `rewrite` to a path with a comma or a space gets a note: the path cannot go into
+  `[E=hp_uri:…]`, so later `$uri` conditions in `.htaccess` test the old path.
+
+- nginx → `.htaccess`: a redirect to `…${hp_ru}?` (`%{REQUEST_URI}` without `[NE]` in the source) goes back without
+  `[NE]`, so Apache escapes a non-ASCII path as before instead of sending raw UTF-8 in `Location`.
+- nginx → `.htaccess`: `[R]` with `%N` and `[OR]` conditions folds back into `RewriteCond … [OR]` in the source order
+  instead of environment variables.
+- `.htaccess` → nginx: the short redirect with `[OR]` conditions lists its `if` lines in the source order (they were
+  reversed, so the order flipped on every round trip) and its `rewrite` takes `^/`, as the one-condition form does.
+- `.htaccess` → nginx: a 301/302 redirect to `%{REQUEST_URI}` becomes `return 301 "…${hp_ru}"` instead of
+  `rewrite … permanent`, which decoded part of the path (`%3C` → `<`, `%3F` → `?`) in `Location`. nginx → `.htaccess`
+  folds it back into `RewriteRule … [R=301,L]`.
+- `.htaccess` → nginx: with `[NE]`, spaces, `"`, `#`, `%` and tabs of the path go to `Location` decoded, as Apache
+  sends them (`/x%20y` → `/x y`); other control characters and `?` keep their original encoding.
+- `.htaccess` → nginx: the note about the query string of the directory 301 appears once per file instead of on
+  every rule, and not on rules that never match a directory.
+
 ## [0.2.0] - 2026-12-15
 
 ### Added
@@ -102,6 +185,7 @@ First public release.
 - `htconv convert` command line for Linux, macOS and Windows (amd64, arm64).
 - Website <https://htconv.dev> with the converter in WebAssembly, and its offline version.
 
-[Unreleased]: https://github.com/HearthPanel/htconv/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/HearthPanel/htconv/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/HearthPanel/htconv/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/HearthPanel/htconv/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/HearthPanel/htconv/releases/tag/v0.1.0

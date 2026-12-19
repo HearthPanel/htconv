@@ -70,6 +70,7 @@ type Dir struct {
 	Indexes    int       // line of Options +Indexes
 	IfIndexes  []IfOpt   // Options ±Indexes inside <If>
 	IfIdx      []IfIndex // DirectoryIndex inside <If>
+	IfTypes    []IfType  // ForceType inside <If>
 	BodyLimits []BodyLimit
 	DirSlash   int // 1: DirectorySlash Off, -1: On, 0: not set
 	DirSlashAt int
@@ -370,6 +371,25 @@ func moduleName(arg string) (string, bool) {
 	return m, neg
 }
 
+// phpModule — the module runs PHP inside the web server (mod_php, LiteSpeed's lsapi): php_value applies only there.
+func phpModule(m string) bool {
+	return m == "lsapi" || strings.HasPrefix(m, "php") && strings.Trim(m[3:], "0123456789") == ""
+}
+
+// phpSettings lists the php_value / php_flag lines of a block (nested <IfModule> included).
+func phpSettings(ds []Directive) []string {
+	var r []string
+	for _, x := range ds {
+		switch n := strings.ToLower(x.Name); {
+		case n == "php_value" || n == "php_flag" || n == "php_admin_value" || n == "php_admin_flag":
+			r = append(r, strings.Join(append([]string{x.Name}, x.Args...), " "))
+		case n == "<ifmodule":
+			r = append(r, phpSettings(x.Block)...)
+		}
+	}
+	return r
+}
+
 // LoadApache builds the model of directory dirPath from a parsed .htaccess.
 func LoadApache(dirPath, file string, ds []Directive) *Dir {
 	if !strings.HasSuffix(dirPath, "/") {
@@ -391,6 +411,13 @@ func LoadApache(dirPath, file string, ds []Directive) *Dir {
 type IfOpt struct {
 	Line int
 	On   bool
+	If   []IfCond
+}
+
+// IfType is ForceType inside <If> (ToApache's «types { } default_type T» of a regex location).
+type IfType struct {
+	Line int
+	Type string
 	If   []IfCond
 }
 
@@ -495,11 +522,15 @@ func (d *Dir) load(ds []Directive, files string, filesRegex bool, pending *[]Con
 			}
 			continue
 		}
+		if len(d.curIf) > 0 && files == "" && name == "forcetype" && len(x.Args) == 1 {
+			d.IfTypes = append(d.IfTypes, IfType{Line: x.Line, Type: x.Args[0], If: slices.Clone(d.curIf)})
+			continue
+		}
 		if len(d.curIf) > 0 && files == "" && name == "directoryindex" && len(x.Args) > 0 {
 			d.IfIdx = append(d.IfIdx, IfIndex{Line: x.Line, If: slices.Clone(d.curIf), Names: x.Args})
 			continue
 		}
-		if len(d.curIf) > 0 && !(name == "require" || name == "header" || name == "<ifmodule" || name == "<ifversion" ||
+		if len(d.curIf) > 0 && !(name == "require" || name == "sslrequiressl" || name == "header" || name == "<ifmodule" || name == "<ifversion" ||
 			name == "<if" || name == "<elseif" || name == "<else") {
 			d.note(x.Line, "%s внутри <If> не переводится", x.Name)
 			continue
@@ -556,6 +587,9 @@ func (d *Dir) load(ds []Directive, files string, filesRegex bool, pending *[]Con
 			m, neg := moduleName(x.Args[0])
 			if modules[m] != neg {
 				d.load(x.Block, files, filesRegex, pending)
+			} else if ps := phpSettings(x.Block); !neg && phpModule(m) && len(ps) > 0 {
+				d.note(x.Line, "<IfModule %s> пропущен: с PHP-FPM этот блок не действует. Если на старом сервере PHP работал "+
+					"модулем Apache или LiteSpeed, перенесите в настройки PHP сайта: %s", x.Args[0], strings.Join(ps, "; "))
 			}
 		case name == "<ifversion":
 			ok, err := ifVersion(x.Args)
@@ -681,7 +715,17 @@ func (d *Dir) load(ds []Directive, files string, filesRegex bool, pending *[]Con
 		case name == "header":
 			h, ok := parseHeader(x)
 			if !ok {
-				d.note(x.Line, "Header %s не переводится", strings.Join(x.Args, " "))
+				hint := ""
+				a := x.Args
+				if len(a) > 0 && (strings.EqualFold(a[0], "always") || strings.EqualFold(a[0], "onsuccess")) {
+					a = a[1:]
+				}
+				if len(a) >= 2 && strings.HasPrefix(strings.ToLower(a[0]), "edit") && strings.EqualFold(a[1], "Set-Cookie") {
+					// the usual "Header always edit Set-Cookie ^(.*)$ $1;HttpOnly;Secure": PHP sets these flags itself
+					hint = ": nginx не правит Set-Cookie ответа PHP — флаги cookie сессии задают настройки PHP сайта " +
+						"session.cookie_httponly, session.cookie_secure и session.cookie_samesite"
+				}
+				d.note(x.Line, "Header %s не переводится%s", strings.Join(x.Args, " "), hint)
 				continue
 			}
 			h.Files, h.Regex, h.If = files, filesRegex, append(append([]IfCond{}, d.curIf...), h.If...)
@@ -858,10 +902,36 @@ func (d *Dir) load(ds []Directive, files string, filesRegex bool, pending *[]Con
 			// The table itself comes from --map; a rule using a map without one gets its own note.
 		case name == "serversignature" || name == "fileetag" || name == "limitrequestbody":
 			d.note(x.Line, "%s: настраивается сервером, не переводится", x.Name)
+		case name == "setenv" && (len(x.Args) == 1 || len(x.Args) == 2):
+			d.note(x.Line, "SetEnv %s не переводится: для PHP в nginx это %s в location, который передаёт запрос "+
+				"PHP-FPM (после include fastcgi_params)", strings.Join(x.Args, " "), fcgiParam(x.Args[0], x.Args[1:]))
+		case name == "requestheader" && len(x.Args) >= 2 && len(x.Args) <= 3 && !strings.Contains(x.Name+strings.Join(x.Args, ""), "%{") &&
+			(strings.EqualFold(x.Args[0], "set") && len(x.Args) == 3 || strings.EqualFold(x.Args[0], "unset") && len(x.Args) == 2):
+			// RequestHeader unset Proxy is the httpoxy mitigation: fastcgi_param HTTP_PROXY "" does the same for PHP
+			hn := "HTTP_" + strings.ToUpper(strings.ReplaceAll(x.Args[1], "-", "_"))
+			d.note(x.Line, "RequestHeader %s не переводится: для PHP в nginx это %s в location, который передаёт запрос "+
+				"PHP-FPM (после include fastcgi_params)", strings.Join(x.Args, " "), fcgiParam(hn, x.Args[2:]))
+		case name == "cgipassauth":
+			d.note(x.Line, "CGIPassAuth не нужен: заголовок Authorization nginx передаёт в PHP сам")
+		case name == "sslrequiressl" && len(x.Args) == 0:
+			// mod_ssl answers 403 to plain HTTP in the access phase, before the rules, as Require does; nothing lifts it:
+			// not Require all granted of <Files> or of a subdirectory. «<If "%{HTTPS} != 'on'"> Require all denied» is the
+			// same (<If> merges last, a nested .htaccess keeps the parent's), and the access blocks translate it.
+			d.Access = append(d.Access, Access{Line: x.Line, Files: files, Regex: filesRegex, Deny: true,
+				If: append(slices.Clone(d.curIf), IfCond{Var: "HTTPS", Re: "^on$", Neg: true})})
 		default:
 			d.note(x.Line, "директива %s не переводится: перенесите вручную, если она нужна", x.Name)
 		}
 	}
+}
+
+// fcgiParam — the nginx line passing variable name with the value (empty if none) to PHP-FPM, for notes.
+func fcgiParam(name string, v []string) string {
+	val := ""
+	if len(v) > 0 {
+		val = v[0]
+	}
+	return "fastcgi_param " + name + " " + `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(val) + `";`
 }
 
 func parseCond(x Directive) (Cond, error) {

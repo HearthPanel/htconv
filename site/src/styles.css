@@ -349,13 +349,12 @@ main.wide > .options { width: fit-content; max-width: 100%; margin-left: auto; m
   padding: 10px 8px 10px 0;
   text-align: right;
   color: var(--muted);
-  opacity: 0.75;
   user-select: none;
   border-right: 1px solid var(--line);
   will-change: transform;
 }
 .gutter div { height: var(--code-lh); padding-left: 8px; }
-.gutter .flag { color: var(--warn); opacity: 1; font-weight: 700; background: var(--warn-bar); cursor: help; }
+.gutter .flag { color: var(--warn); font-weight: 700; background: var(--warn-bar); cursor: help; }
 .code { position: relative; flex: 1; min-width: 0; overflow: hidden; }
 .backdrop { position: absolute; top: 10px; left: 0; right: 0; pointer-events: none; will-change: transform; }
 .flag-bar { position: absolute; left: 0; width: 100000px; background: var(--warn-bar); }
@@ -548,6 +547,15 @@ pre.cms-code code { font-size: inherit; }
 .cms-list a:focus-visible { outline: none; }
 .cms-list a:focus-visible::after { outline: 2px solid var(--accent); outline-offset: 2px; }
 .cms-list span { color: var(--muted); font-size: 0.9rem; }
+
+/* — News — */
+.news-list { grid-template-columns: 1fr; }
+.prose .news-list .news-meta { margin: 0 0 4px; }
+.news-meta { color: var(--muted); font-size: 0.9rem; }
+.news-meta time + .news-draft { margin-left: 6px; }
+.prose .news-draft { display: inline-block; padding: 0 8px; border: 1px solid var(--accent); border-radius: 999px; color: var(--accent); font-size: 0.8rem; }
+.news-post h1 { margin-bottom: 0.2em; }
+.news-feed a { color: var(--accent); }
 
 /* Attached files in the report dialog */
 .fb-file-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }

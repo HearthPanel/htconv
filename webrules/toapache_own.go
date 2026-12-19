@@ -25,6 +25,47 @@ type andRule struct {
 	items  []andItem // conditions in order
 	ns     bool      // the rule does not apply to subrequests ([NS], [R]): $hp_sub
 	relPfx string    // base of a relative target in a subdirectory (ToNginx absTarget): Apache's root .htaccess has "/"
+	relInt bool      // relPfx of an internal rewrite (not a redirect)
+	vary   []string  // request headers of the rule's Vary ($hp_mhN): their conditions go without [NV]
+	mh     string    // that $hp_mhN
+	flag   bool      // no action of its own: later rules read the flag ([S=N] skips) — it becomes [E=v:1]
+}
+
+var httpVarRe = regexp.MustCompile(`\$\{?http_([A-Za-z0-9_]+)\}?`)
+
+// varyHdrKey — a request header name as nginx's $http_… spells it: lower case, «_» for «-».
+func varyHdrKey(n string) string {
+	return strings.ToLower(strings.ReplaceAll(n, "-", "_"))
+}
+
+// varyCovered: every name of the rule's Vary is a request header that one of its conditions reads, and no condition
+// reads both a Vary header and another one ([NV] is per condition). Otherwise the Vary does not come from the
+// conditions alone, and the rule stays as it is.
+func varyCovered(items []andItem, vary []string) bool {
+	want := map[string]bool{}
+	for _, n := range vary {
+		want[varyHdrKey(n)] = true
+	}
+	seen := map[string]bool{}
+	for _, it := range items {
+		for _, y := range it.xs {
+			in, out := false, false
+			for _, a := range y.Args {
+				for _, m := range httpVarRe.FindAllStringSubmatch(a, -1) {
+					k := strings.ToLower(m[1])
+					if want[k] {
+						in, seen[k] = true, true
+					} else if k != "host" {
+						out = true
+					}
+				}
+			}
+			if in && out {
+				return false
+			}
+		}
+	}
+	return len(seen) == len(want)
 }
 
 type andItem struct {
@@ -67,8 +108,8 @@ func envExpr(a []string) (string, bool) {
 
 var (
 	hpRefRe   = regexp.MustCompile(`\$\{?(hp_[A-Za-z0-9_]+)\}?`)
-	hpRuleRe  = regexp.MustCompile(`^hp_r(\d+)$`)
-	hpHdrRe   = regexp.MustCompile(`^hp_h\d+(?:_e)?$`)
+	hpRuleRe  = regexp.MustCompile(`^hp_(?:r|fc)(\d+)$`)
+	hpHdrRe   = regexp.MustCompile(`^hp_h\d+(?:_e|_t\d+)?$`)
 	hpExtRe   = regexp.MustCompile(`^\\\.\(\?:([A-Za-z0-9|]+)\)\$$`)
 	hpHtDeny  = `/\.ht[^/]*$`
 	hpMaskPre = "^/(?:.*/)?"
@@ -79,11 +120,13 @@ var (
 var ownDrop = map[string]bool{
 	"hp_dsu": true, "hp_dsl": true, "hp_dsk": true, "hp_lk": true, "hp_dsx": true, "hp_rs": true, "hp_seen": true,
 	"hp_cw": true, "hp_sub": true, "hp_sub_t": true, "hp_exr": true, "hp_ru": true, "hp_rune": true, "hp_exp": true,
-	"hp_alias": true,
+	"hp_alias": true, "hp_hu": true,
 }
 
+// hp_hu: the target of an internal rewrite whose headers ToNginx recomputes ($hp_hN_tK); Apache does it by itself.
 var ownCondDrop = map[string]bool{
 	"hp_dsk": true, "hp_dsl": true, "hp_lk": true, "hp_seen": true, "hp_sub_t": true, "hp_cw": true, "hp_alias": true,
+	"hp_hu": true,
 }
 
 func setVar(x NDirective) (name, val string, ok bool) {
@@ -395,8 +438,91 @@ func (c *acv) own(ds []NDirective) []NDirective {
 	ds = c.ownIndex(ds)
 	ds = c.ownExpires(ds)
 	ds = c.ownMaxAge(ds)
+	ds = c.ownEnvHdr(ds)
 	ds = c.ownFilter(ds, true)
-	return c.ownRules(ds)
+	c.mhVary = mhVaryVars(ds, c.hok, c.vmaps)
+	return c.ownMhVary(c.ownRules(ds))
+}
+
+var (
+	hpMhRe     = regexp.MustCompile(`^hp_mh\d+$`)
+	varyNameRe = regexp.MustCompile(`%\{HTTP:([A-Za-z0-9_-]+)\}`)
+)
+
+// mhVaryVar resolves the variable of «add_header Vary $X always» to the $hp_mhN behind it: X itself, the okHeader map
+// $hp_hoK over it, or varyDedup's map $hp_mhN_v (default $hp_mhN) behind either.
+func mhVaryVar(x NDirective, hok map[string]string, vmaps map[string]*vmap) string {
+	if x.Name != "add_header" || len(x.Args) != 3 || !strings.EqualFold(x.Args[0], "Vary") || x.Args[2] != "always" ||
+		!pureVarRe.MatchString(x.Args[1]) {
+		return ""
+	}
+	n := strings.Trim(x.Args[1][1:], "{}")
+	if v, ok := hok[n]; ok {
+		if !pureVarRe.MatchString(v) {
+			return ""
+		}
+		n = strings.Trim(v[1:], "{}")
+	}
+	if b, ok := strings.CutSuffix(n, "_v"); ok && hpMhRe.MatchString(b) {
+		if m := vmaps[n]; m == nil || m.def != "$"+b {
+			return ""
+		}
+		n = b
+	}
+	if hpMhRe.MatchString(n) {
+		return n
+	}
+	return ""
+}
+
+// mhVaryVars — the $hp_mhN variables that ToNginx's Vary of a fired rule (matchSet, varyDedup) reads and nothing else:
+// besides its own set lines only an «add_header Vary» and the varyDedup maps mention it.
+func mhVaryVars(ds []NDirective, hok map[string]string, vmaps map[string]*vmap) map[string]bool {
+	out := map[string]bool{}
+	for _, x := range ds {
+		if n := mhVaryVar(x, hok, vmaps); n != "" {
+			out[n] = true
+		}
+	}
+	var walk func([]NDirective)
+	walk = func(list []NDirective) {
+		for _, x := range list {
+			if mhVaryVar(x, hok, vmaps) != "" {
+				continue
+			}
+			args := x.Args
+			if n, _, ok := setVar(x); ok && hpMhRe.MatchString(n) {
+				args = args[1:]
+			}
+			for _, a := range args {
+				for _, m := range hpRefRe.FindAllStringSubmatch(a, -1) {
+					delete(out, m[1])
+				}
+			}
+			walk(x.Block)
+		}
+	}
+	walk(ds)
+	return out
+}
+
+// ownMhVary drops what is left of a Vary folded back into its rule (andSeq): the empty start value and the
+// add_header. The varyDedup maps then have no reader, and Apache merges repeated Vary names by itself.
+func (c *acv) ownMhVary(ds []NDirective) []NDirective {
+	if len(c.mhDone) == 0 {
+		return ds
+	}
+	var out []NDirective
+	for _, x := range ds {
+		if n, v, ok := setVar(x); ok && v == "" && c.mhDone[n] {
+			continue
+		}
+		if n := mhVaryVar(x, c.hok, c.vmaps); n != "" && c.mhDone[n] {
+			continue
+		}
+		out = append(out, x)
+	}
+	return out
 }
 
 var accessVarRe = regexp.MustCompile(`^hp_(?:a|lm)\d+$`)
@@ -434,8 +560,14 @@ func (c *acv) ownAccess(ds []NDirective) []NDirective {
 			out = append(out, ds[i])
 			continue
 		}
-		c.other = append(c.other, fmt.Sprintf("# %s:%d", c.o.File, ds[i].Line),
-			"<If "+aqq(strings.Join(terms, " && "))+">", "    Require all denied", "</If>")
+		head := "<If " + aqq(strings.Join(terms, " && ")) + ">"
+		if j := slices.Index(c.other, head); j >= 0 && j+1 < len(c.other) && c.other[j+1] == "    Require all denied" {
+			// the same gate again («access by the new address» after a rewrite): Apache evaluates <If> anew after the
+			// internal redirect, the first block covers it
+			i = k
+			continue
+		}
+		c.other = append(c.other, fmt.Sprintf("# %s:%d", c.o.File, ds[i].Line), head, "    Require all denied", "</If>")
 		i = k
 	}
 	return out
@@ -625,6 +757,254 @@ func (c *acv) ownMaxAge(ds []NDirective) []NDirective {
 		out = append(out, x)
 	}
 	return out
+}
+
+// envHdrv is «Header set NAME VALUE env=VAR» that ToNginx spelled out through a value variable (envHdr in tonginx.go).
+type envHdrv struct{ env, val string }
+
+var hpEhRe = regexp.MustCompile(`^hp_eh\d+$`)
+
+// ownEnvHdr restores «Header set NAME VALUE env=VAR» from ToNginx's envHdr: the value variable $hp_ehN is empty
+// (`set $hp_ehN "";` at the top and in «if ($hp_lk = 1)» before rewrite … last, where Apache loses VAR) until a rule
+// that sets VAR (`if ($hp_rK = 1) { set $hp_e_VAR …; }`) gives it VALUE on the next lines; add_header NAME $hp_ehN
+// (through the okHeader map $hp_hoM for a plain Header) sends it. The literal translation carried each value in an
+// environment variable of its own, set by a RewriteRule of its own, and grew with every round. VAR then gets no
+// REDIRECT_ restore (lkReset): the header must not follow it through an internal redirect, and nothing else reads it.
+func (c *acv) ownEnvHdr(ds []NDirective) []NDirective {
+	cands := map[string]bool{}
+	hdrVar := func(x NDirective) string {
+		if x.Name != "add_header" || len(x.Args) != 3 || x.Args[2] != "always" || !pureVarRe.MatchString(x.Args[1]) {
+			return ""
+		}
+		n := x.Args[1][1:]
+		if v, ok := c.hok[n]; ok {
+			n = strings.TrimPrefix(v, "$")
+			if !pureVarRe.MatchString(v) {
+				return ""
+			}
+		}
+		if hpEhRe.MatchString(n) {
+			return n
+		}
+		return ""
+	}
+	for _, x := range ds {
+		if e := hdrVar(x); e != "" {
+			cands[e] = true
+		}
+	}
+	if len(cands) == 0 || (!c.o.HeaderInheritMerge && locHeaders(ds)) {
+		// a location's own add_header cancels the server ones: the header would need expr=, which env= excludes
+		return ds
+	}
+	type ehUse struct{ env, val string }
+	bad := map[string]bool{}
+	uses := map[string][]ehUse{}
+	follow := map[int][]string{} // line index of a rule's «set $hp_e_VAR» → the hp_eh variables set right after it
+	envOf := map[int]string{}
+	drop := map[int]bool{}
+	rSet := func(x NDirective) (r, n, v string, ok bool) {
+		a := ifArgs(x)
+		if x.Name != "if" || len(x.Block) != 1 || len(a) != 3 || a[1] != "=" || a[2] != "1" || !strings.HasPrefix(a[0], "$hp_r") {
+			return "", "", "", false
+		}
+		n, v, ok = setVar(x.Block[0])
+		return a[0], n, v, ok
+	}
+	for i, x := range ds {
+		if n, v, ok := setVar(x); ok && cands[n] && v == "" {
+			drop[i] = true
+			continue
+		}
+		if a := ifArgs(x); x.Name == "if" && slices.Equal(a, []string{"$hp_lk", "=", "1"}) {
+			continue // the resets there are checked below
+		}
+		r, n, _, ok := rSet(x)
+		if !ok {
+			continue
+		}
+		if e, ok := strings.CutPrefix(n, "hp_e_"); ok && e != "" {
+			envOf[i] = e
+			for k := i + 1; k < len(ds); k++ {
+				r2, n2, v2, ok := rSet(ds[k])
+				if !ok || r2 != r || !hpEhRe.MatchString(n2) {
+					break
+				}
+				follow[i] = append(follow[i], n2)
+				if cands[n2] {
+					uses[n2] = append(uses[n2], ehUse{e, v2})
+					drop[k] = true
+				}
+			}
+		}
+		if cands[n] && !drop[i] {
+			bad[n] = true // a value set without the rule's environment variable right before it
+		}
+	}
+	// every other mention of a candidate (or of its okHeader map variable) stops the fold
+	okVar := map[string]bool{}
+	for o, v := range c.hok {
+		if cands[strings.TrimPrefix(v, "$")] {
+			okVar[o] = true
+		}
+	}
+	var walk func(ds []NDirective, top bool)
+	walk = func(ds []NDirective, top bool) {
+		for i, x := range ds {
+			if top && (drop[i] || hdrVar(x) != "") {
+				continue
+			}
+			if a := ifArgs(x); top && x.Name == "if" && slices.Equal(a, []string{"$hp_lk", "=", "1"}) {
+				for _, y := range x.Block {
+					if n, v, ok := setVar(y); ok && cands[n] && v == "" {
+						continue
+					}
+					walk([]NDirective{y}, false)
+				}
+				continue
+			}
+			for _, a := range append([]string{x.Name}, x.Args...) {
+				for _, m := range hpRefRe.FindAllStringSubmatch(a, -1) {
+					if cands[m[1]] {
+						bad[m[1]] = true
+					}
+					if okVar[m[1]] {
+						bad[strings.TrimPrefix(c.hok[m[1]], "$")] = true
+					}
+				}
+			}
+			walk(x.Block, false)
+		}
+	}
+	walk(ds, true)
+	// one environment variable and one constant value per header variable
+	byEnv := map[string][]string{}
+	for e := range cands {
+		us := uses[e]
+		if len(us) == 0 {
+			bad[e] = true
+		}
+		for _, u := range us {
+			if u.env != us[0].env || u.val != us[0].val || u.val == "" || strings.Contains(u.val, "$") {
+				bad[e] = true
+			}
+		}
+		if !bad[e] {
+			byEnv[us[0].env] = append(byEnv[us[0].env], e)
+		}
+	}
+	// each rule that sets VAR sets all its header variables, and VAR is only ever set: the rule's own
+	// [E=VAR:…] stays, the header reads it through env=
+	envBad := map[string]bool{}
+	for i, e := range envOf {
+		if len(byEnv[e]) == 0 {
+			continue
+		}
+		got := slices.Clone(follow[i])
+		slices.Sort(got)
+		want := slices.Clone(byEnv[e])
+		slices.Sort(want)
+		var gotC []string
+		for _, n := range got {
+			if cands[n] && !bad[n] {
+				gotC = append(gotC, n)
+			}
+		}
+		if !slices.Equal(gotC, want) {
+			envBad[e] = true
+		}
+	}
+	var reads func(ds []NDirective, top bool)
+	reads = func(ds []NDirective, top bool) {
+		for i, x := range ds {
+			if n, v, ok := setVar(x); ok && strings.HasPrefix(n, "hp_e_") && len(byEnv[n[5:]]) > 0 && !(top && v == "") {
+				envBad[n[5:]] = true
+			}
+			if _, ok := envOf[i]; top && ok {
+				continue
+			}
+			args := x.Args
+			if x.Name == "set" && len(args) == 2 {
+				args = args[1:]
+			}
+			for _, a := range append([]string{x.Name}, args...) {
+				for _, m := range hpRefRe.FindAllStringSubmatch(a, -1) {
+					if e, ok := strings.CutPrefix(m[1], "hp_e_"); ok && len(byEnv[e]) > 0 {
+						envBad[e] = true
+					}
+				}
+			}
+			reads(x.Block, false)
+		}
+	}
+	reads(ds, true)
+	fold := map[string]bool{}
+	for env, es := range byEnv {
+		if envBad[env] {
+			continue
+		}
+		for _, e := range es {
+			fold[e] = true
+			if c.envHdr == nil {
+				c.envHdr = map[string]envHdrv{}
+			}
+			c.envHdr[e] = envHdrv{env: env, val: uses[e][0].val}
+		}
+		c.lkReset[env] = true
+	}
+	if len(fold) == 0 {
+		return ds
+	}
+	var out []NDirective
+	for i, x := range ds {
+		if n, _, ok := setVar(x); ok && fold[n] && drop[i] {
+			continue
+		}
+		if _, n, _, ok := rSet(x); ok && fold[n] && drop[i] {
+			continue
+		}
+		if a := ifArgs(x); x.Name == "if" && slices.Equal(a, []string{"$hp_lk", "=", "1"}) {
+			var b []NDirective
+			for _, y := range x.Block {
+				if n, v, ok := setVar(y); ok && fold[n] && v == "" {
+					continue
+				}
+				b = append(b, y)
+			}
+			if len(b) == 0 {
+				continue
+			}
+			x.Block = b
+		}
+		out = append(out, x)
+	}
+	return out
+}
+
+// locHeaders reports whether a location sets headers of its own (headers() then puts expr= on the server ones).
+func locHeaders(ds []NDirective) bool {
+	var has func(ds []NDirective) bool
+	has = func(ds []NDirective) bool {
+		for _, x := range ds {
+			switch x.Name {
+			case "add_header", "more_set_headers", "more_clear_headers", "fastcgi_hide_header", "proxy_hide_header":
+				return true
+			}
+			if has(x.Block) {
+				return true
+			}
+		}
+		return false
+	}
+	for _, x := range ds {
+		if x.Name == "location" && !phpHandler(x) && has(x.Block) {
+			return true
+		}
+		if x.Name != "location" && locHeaders(x.Block) {
+			return true
+		}
+	}
+	return false
 }
 
 // statusMap reads ToNginx's «map $status $hp_hN { default ""; 404 value; … }» (Header always … by status code):
@@ -838,6 +1218,10 @@ func unquoteMeta(s string) string {
 	return u
 }
 
+// escMark — an extra rewrite argument from ownTargets: the target ends with the path that Apache escapes by itself
+// (no [NE]).
+const escMark = "\x00hp_esc"
+
 // ownTargets — $hp_ru / $hp_rune (the path as in the request, with the query string) in a redirect target: in Apache
 // this is %{REQUEST_URI}, to which Apache appends the query string by itself.
 func (c *acv) ownTargets(ds []NDirective) {
@@ -850,11 +1234,35 @@ func (c *acv) ownTargets(ds []NDirective) {
 				for _, v := range []string{"${hp_ru}?", "${hp_rune}?"} {
 					if strings.HasSuffix(a[1], v) {
 						a[1] = strings.TrimSuffix(a[1], v) + "${uri}"
+						if v == "${hp_ru}?" && len(a) <= 3 {
+							// $hp_ru is the escaped path (the source rule had no [NE]): the reverse rule needs none
+							a = append(a, escMark)
+						}
 					}
 				}
 				x.Args = a
 			}
 		case "return":
+			if len(x.Args) == 2 && (x.Args[0] == "301" || x.Args[0] == "302") {
+				// return 301 "…${hp_ru}" is the redirect to %{REQUEST_URI}: as the rewrite form above
+				for _, v := range []string{"${hp_ru}", "${hp_rune}"} {
+					if strings.HasSuffix(x.Args[1], v) {
+						flag := "redirect"
+						if x.Args[0] == "301" {
+							flag = "permanent"
+						}
+						a := []string{"^/", strings.TrimSuffix(x.Args[1], v) + "${uri}", flag}
+						if v == "${hp_ru}" {
+							a = append(a, escMark)
+						}
+						x.Name, x.Args = "rewrite", a
+						break
+					}
+				}
+				if x.Name == "rewrite" {
+					continue
+				}
+			}
 			if len(x.Args) == 2 {
 				a := append([]string{}, x.Args...)
 				a[1] = strings.NewReplacer("${hp_ru}", "${request_uri}", "${hp_rune}", "${request_uri}").Replace(a[1])
@@ -1191,17 +1599,25 @@ func aqq(s string) string {
 // ($hp_rN = 1) { action }" back into a single rule with RewriteCond (see hp_and in stmt). If other rules read the flag
 // or the pattern is not recognized, the rule is translated as is (through environment variables).
 func (c *acv) ownRules(ds []NDirective) []NDirective {
+	ds = ownFrontAlias(ds)
+	ds = c.ownRelTarget(ds)
 	var out []NDirective
 	for i := 0; i < len(ds); i++ {
 		x := ds[i]
 		if n, v, ok := setVar(x); ok && (v == "0" || v == "1") {
 			if m := hpRuleRe.FindStringSubmatch(n); m != nil {
 				r, pass, body, k, ok := c.andSeq(ds[i:], n)
-				if ok && !usedOutside(ds, i, i+k, n) && !c.mapReads(n) {
+				if ok && (r.flag && flagReads(ds, i, i+k, n) || !r.flag && !usedOutside(ds, i, i+k, n)) && !c.mapReads(n) {
 					if r.relPfx != "" {
-						c.note(x.Line, "цель редиректа начинается с переменной: если её значение окажется относительным путём, Apache дополнит его «/», а не %s, как в исходных правилах", r.relPfx)
+						c.relNote(x.Line, r.relPfx, r.relInt)
 					}
 					out = append(out, pass...)
+					if r.mh != "" {
+						if c.mhDone == nil {
+							c.mhDone = map[string]bool{}
+						}
+						c.mhDone[r.mh] = true
+					}
 					c.ands = append(c.ands, r)
 					out = append(out, NDirective{Name: "hp_and", Args: []string{strconv.Itoa(len(c.ands) - 1)}, Line: x.Line, Block: body})
 					i += k - 1
@@ -1210,6 +1626,152 @@ func (c *acv) ownRules(ds []NDirective) []NDirective {
 			}
 		}
 		out = append(out, x)
+	}
+	return out
+}
+
+func (c *acv) relNote(line int, pfx string, internal bool) {
+	if internal {
+		c.note(line, "цель перезаписи начинается с переменной: если её значение окажется относительным путём, Apache дополнит его «/», а не %s, как в исходных правилах", pfx)
+		return
+	}
+	c.note(line, "цель редиректа начинается с переменной: если её значение окажется относительным путём, Apache дополнит его «/», а не %s, как в исходных правилах", pfx)
+}
+
+var hpPfxRe = regexp.MustCompile(`^hp_p\d+$`)
+
+// ownRelTarget — a rule without conditions (or with one, «if (cond) { … }») whose target starts with a variable
+// (ToNginx absTarget): the lines `set $hp_pK base; set $hp_tN target; if ($hp_tN ~ "^/") {…} …` and then
+// `rewrite RE "${hp_pK}target" …` or `return 30x "${hp_pK}target"`. Apache adds the base by itself: the lines go, the target loses the prefix. The rules
+// with the $hp_rN flag do the same in andSeq.
+func (c *acv) ownRelTarget(ds []NDirective) []NDirective {
+	refs := func(x NDirective, vs ...string) int {
+		n := 0
+		var walk func(NDirective)
+		walk = func(x NDirective) {
+			for _, a := range x.Args {
+				for _, m := range hpRefRe.FindAllStringSubmatch(a, -1) {
+					if slices.Contains(vs, m[1]) {
+						n++
+					}
+				}
+			}
+			for _, b := range x.Block {
+				walk(b)
+			}
+		}
+		walk(x)
+		return n
+	}
+	for i := 0; i < len(ds); i++ {
+		pv, _, ok := setVar(ds[i])
+		if !ok || !hpPfxRe.MatchString(pv) {
+			continue
+		}
+		j, pfx, internal, ok := ownPrefix(ds[i:], pv)
+		if !ok {
+			continue
+		}
+		tv, _, _ := setVar(ds[i+1])
+		r := -1
+		for m := i + j; m < len(ds) && r < 0; m++ {
+			if refs(ds[m], pv, tv) > 0 {
+				r = m
+			}
+		}
+		if r < 0 {
+			continue
+		}
+		x := ds[r]
+		wrap := x.Name == "if" && len(x.Block) == 1
+		if wrap {
+			// a rule with one condition: «if (cond) { rewrite … }»
+			x = x.Block[0]
+		}
+		redirect := x.Name == "return" && len(x.Args) == 2 && slices.Contains([]string{"301", "302", "303", "307", "308"}, x.Args[0]) ||
+			x.Name == "rewrite" && len(x.Args) == 3 && (x.Args[2] == "permanent" || x.Args[2] == "redirect")
+		rewrite := x.Name == "rewrite" && (len(x.Args) == 2 || len(x.Args) == 3 && (x.Args[2] == "last" || x.Args[2] == "break"))
+		if !(internal && rewrite || !internal && redirect) || !strings.HasPrefix(x.Args[1], "${"+pv+"}") || refs(ds[r], pv, tv) != 1 {
+			continue
+		}
+		other := 0
+		for m, y := range ds {
+			if m < i || m >= i+j && m != r {
+				other += refs(y, pv, tv)
+			}
+		}
+		if other > 0 {
+			continue
+		}
+		y := x
+		y.Args = slices.Clone(x.Args)
+		y.Args[1] = strings.TrimPrefix(x.Args[1], "${"+pv+"}")
+		if wrap {
+			w := ds[r]
+			w.Block = []NDirective{y}
+			y = w
+		}
+		if pfx != "/" {
+			c.relNote(x.Line, pfx, internal)
+		}
+		out := append(slices.Clone(ds[:i]), ds[i+j:r]...)
+		out = append(append(out, y), ds[r+1:]...)
+		ds = out
+		i--
+	}
+	return ds
+}
+
+// ownFrontAlias turns ToNginx's short form of the last internal rule next to Redirect ("set $V $hp_alias; if (cond)
+// { set $V 1; } … if ($V = 0) { rewrite … last; }", $V = $hp_fcN or $hp_rN) into the usual flag form "set $V 1; if
+// (cond) { set $V 0; } … if ($V = 1) { … }" for andSeq. $hp_alias only stops the rule after a Redirect hit, which
+// mod_alias does in Apache by itself.
+func ownFrontAlias(ds []NDirective) []NDirective {
+	out := append([]NDirective{}, ds...)
+	for i, x := range out {
+		n, val, ok := setVar(x)
+		if !ok || val != "$hp_alias" || !hpRuleRe.MatchString(n) {
+			continue
+		}
+		flip := func(x NDirective, from, to string) (NDirective, bool) {
+			a := ifArgs(x)
+			if x.Name != "if" || len(a) != 3 || strings.Trim(a[0], "${}") != n || a[1] != "=" || a[2] != from {
+				return x, false
+			}
+			y := x
+			y.Args = append([]string{}, x.Args...)
+			for j := range y.Args {
+				if y.Args[j] == from || y.Args[j] == from+")" {
+					y.Args[j] = strings.Replace(y.Args[j], from, to, 1)
+				}
+			}
+			if slices.Equal(ifArgs(y), []string{a[0], "=", to}) {
+				return y, true
+			}
+			return x, false
+		}
+		var conds, rule []int
+		for j := i + 1; j < len(out); j++ {
+			y := out[j]
+			if y.Name == "if" && len(y.Block) == 1 && isSetTo(y.Block[0], n, "1") {
+				conds = append(conds, j)
+			} else if _, ok := flip(y, "0", "1"); ok {
+				rule = append(rule, j)
+			}
+		}
+		if len(conds) == 0 || len(rule) == 0 {
+			continue
+		}
+		out[i].Args = []string{"$" + n, "1"}
+		for _, j := range conds {
+			y := out[j]
+			y.Block = []NDirective{y.Block[0]}
+			y.Block[0].Args = []string{"$" + n, "0"}
+			out[j] = y
+		}
+		for _, j := range rule {
+			out[j], _ = flip(out[j], "0", "1")
+		}
 	}
 	return out
 }
@@ -1235,6 +1797,35 @@ func usedOutside(ds []NDirective, from, to int, v string) bool {
 	return walk(ds[:from]) || walk(ds[to:])
 }
 
+// flagReads: nothing before ds[from:to] mentions flag v, and after it v is only read as «if ($v = 1)» (an unset
+// environment variable is not «1» either, so the flag needs no [E=v:0]).
+func flagReads(ds []NDirective, from, to int, v string) bool {
+	refs := func(a string) bool { return refsVar(a, v) }
+	var walk func([]NDirective, bool) bool
+	walk = func(list []NDirective, read bool) bool {
+		for _, x := range list {
+			a := ifArgs(x)
+			isRead := x.Name == "if" && len(a) == 3 && strings.Trim(a[0], "${}") == v && a[1] == "=" && a[2] == "1"
+			if !(read && isRead) && slices.ContainsFunc(x.Args, refs) || !walk(x.Block, read) {
+				return false
+			}
+		}
+		return true
+	}
+	return walk(ds[:from], false) && walk(ds[to:], true)
+}
+
+// refsVar: text a refers to flag variable v or one of its own ($v_1, $v_tK), not just to a name that contains it
+// ($hp_e_hp_r1 or $hp_r10 for hp_r1).
+func refsVar(a, v string) bool {
+	for _, m := range hpRefRe.FindAllStringSubmatch(a, -1) {
+		if m[1] == v || strings.HasPrefix(m[1], v+"_") {
+			return true
+		}
+	}
+	return false
+}
+
 func isSetTo(x NDirective, name, val string) bool {
 	n, v, ok := setVar(x)
 	return ok && n == name && v == val
@@ -1249,7 +1840,8 @@ func (c *acv) andSeq(seq []NDirective, v string) (r andRule, pass, body []NDirec
 	saves := map[string]string{}
 	csaves := map[string]string{}
 	pvars := map[string]bool{}
-	if _, init, _ := setVar(seq[0]); init == "0" {
+	_, init, _ := setVar(seq[0])
+	if init == "0" {
 		// set $v_N ""; — a group of the pattern that may not match ((.*)|$), used in a target with a variable prefix
 		for k < len(seq) && func() bool {
 			n, val, ok := setVar(seq[k])
@@ -1278,18 +1870,57 @@ func (c *acv) andSeq(seq []NDirective, v string) (r andRule, pass, body []NDirec
 		a := ifArgs(x)
 		return x.Name == "if" && len(a) == 3 && strings.Trim(a[0], "${}") == v && a[1] == "=" && a[2] == "1"
 	}
+	// set $v_tK "value"; — the test string of a condition that is not a single variable (ToNginx cond setup): it goes
+	// back into the condition itself. ToNginx sets each one once and unconditionally, right before its condition.
+	tRe := regexp.MustCompile(`^` + v + `_t\d+$`)
+	tvals := map[string]string{}
+	setT := func(x NDirective) (dup, ok bool) {
+		tn, tv, ok := setVar(x)
+		if !ok || !tRe.MatchString(tn) {
+			return false, false
+		}
+		_, dup = tvals[tn]
+		tvals[tn] = tv
+		return dup, true
+	}
 loop:
 	for k < len(seq) {
 		x := seq[k]
 		n, _, isSet := setVar(x)
+		if dup, ok := setT(x); ok {
+			if dup {
+				return r, nil, nil, 0, false
+			}
+			k++
+			continue
+		}
 		switch {
-		case isSet && (strings.HasPrefix(n, v+"_t") || n == "hp_qsa"):
+		case isSet && c.mhVary[n] && func() bool { _, val, _ := setVar(x); return val == "" }() && k+1 < len(seq) &&
+			isFlag(seq[k+1]) && len(seq[k+1].Block) == 1:
+			// set $hp_mhN ""; if ($v = 1) { set $hp_mhN "Names"; } — the Vary that mod_rewrite adds for the request
+			// headers of the conditions when the rule fires (ToNginx matchSet): the conditions go back without [NV]
+			bn, bv, ok := setVar(seq[k+1].Block[0])
+			if !ok || bn != n || bv == "" || r.vary != nil {
+				return r, nil, nil, 0, false
+			}
+			for _, h := range strings.Split(bv, ",") {
+				r.vary = append(r.vary, strings.TrimSpace(h))
+			}
+			r.mh = n
+			k += 2
+			continue
+		case isSet && n == "hp_qsa":
 			pass = append(pass, x)
 		case x.Name == "if" && len(x.Block) == 1 && func() bool {
 			bn, _, ok := setVar(x.Block[0])
-			return ok && (strings.HasPrefix(bn, v+"_t") || bn == "hp_qsa")
+			return ok && bn == "hp_qsa"
 		}():
 			pass = append(pass, x)
+		case x.Name == "if" && len(x.Block) == 1 && func() bool {
+			bn, _, ok := setVar(x.Block[0])
+			return ok && strings.HasPrefix(bn, v+"_t")
+		}():
+			return r, nil, nil, 0, false
 		case x.Name == "if" && len(ifArgs(x)) == 3 && strings.Trim(ifArgs(x)[0], "${}") == v && ifArgs(x)[2] == "1a":
 			// rules do not run after Redirect (ToNginx aliasMark): that is how Apache behaves anyway
 		case x.Name == "if" && len(x.Block) == 1 && isSetTo(x.Block[0], v, "0"):
@@ -1301,12 +1932,12 @@ loop:
 			}
 		case isSet && regexp.MustCompile(`^hp_p\d+$`).MatchString(n):
 			// prefix of a relative redirect target (ToNginx absTarget): Apache adds it by itself
-			j, pfx, ok := ownPrefix(seq[k:], n)
+			j, pfx, internal, ok := ownPrefix(seq[k:], n)
 			if !ok {
 				return r, nil, nil, 0, false
 			}
 			if pfx != "/" {
-				r.relPfx = pfx
+				r.relPfx, r.relInt = pfx, internal
 			}
 			pvars[n] = true
 			k += j
@@ -1314,13 +1945,25 @@ loop:
 		case isSet && strings.HasPrefix(n, v+"_g"):
 			var grp []NDirective
 			k++
-			for k < len(seq) && seq[k].Name == "if" && len(seq[k].Block) >= 1 && isSetTo(seq[k].Block[0], n, "1") {
+			for k < len(seq) {
+				if dup, ok := setT(seq[k]); ok {
+					if dup {
+						return r, nil, nil, 0, false
+					}
+					k++
+					continue
+				}
+				if seq[k].Name != "if" || len(seq[k].Block) == 0 || !isSetTo(seq[k].Block[0], n, "1") {
+					break
+				}
 				y := seq[k]
 				if len(y.Block) > 1 {
-					// condition %N: only for a group of a single condition
+					// condition %N: $v_cN = $N of this condition. In an [OR] group every condition that matches saves
+					// them, and ToNginx writes the group in reverse, so the last write is Apache's first match.
 					for _, b := range y.Block[1:] {
 						bn, bv, ok := setVar(b)
-						if !ok || !strings.HasPrefix(bn, v+"_c") || !regexp.MustCompile(`^\$[0-9]$`).MatchString(bv) || len(grp) > 0 {
+						if !ok || !strings.HasPrefix(bn, v+"_c") || !regexp.MustCompile(`^\$[0-9]$`).MatchString(bv) ||
+							strings.TrimPrefix(bn, v+"_c") != bv[1:] || r.cItem >= 0 && r.cItem != len(r.items) {
 							return r, nil, nil, 0, false
 						}
 						csaves[bn] = bv[1:]
@@ -1330,9 +1973,6 @@ loop:
 				}
 				grp = append(grp, y)
 				k++
-			}
-			if r.cItem == len(r.items) && len(grp) != 1 {
-				return r, nil, nil, 0, false
 			}
 			if k >= len(seq) || len(grp) == 0 || !isSetTo(seq[k].Block0(), v, "0") {
 				return r, nil, nil, 0, false
@@ -1358,7 +1998,24 @@ loop:
 		k++
 	}
 	if len(body) == 0 {
+		// set $v 0; if ($uri ~ re) { set $v 1; } if (…) { set $v 0; } … with no action: a flag later rules read
+		// (ToNginx's [S=N] skips) — one rule that sets it, [E=v:1]
+		if init != "0" || r.op == "" || len(saves)+len(pvars)+len(pass) > 0 || r.cItem >= 0 || r.vary != nil {
+			return r, nil, nil, 0, false
+		}
+		r.flag = true
+		body = []NDirective{{Name: "set", Args: []string{"$" + v, "1"}, Line: seq[0].Line}}
+	}
+	if !andTests(r.items, tvals, saves, v) {
 		return r, nil, nil, 0, false
+	}
+	if r.vary != nil && !varyCovered(r.items, r.vary) {
+		return r, nil, nil, 0, false
+	}
+	for _, x := range pass {
+		if strings.Contains(strings.Join(x.Args, " "), v+"_t") || strings.Contains(fmt.Sprint(x.Block), v+"_t") {
+			return r, nil, nil, 0, false
+		}
 	}
 	// $v_N — rule pattern groups: in the action they are $N of the $uri regex, if it becomes the RewriteRule pattern.
 	rep := map[string]string{}
@@ -1379,7 +2036,7 @@ loop:
 			for from, to := range rep {
 				a[j] = strings.ReplaceAll(a[j], from, to)
 			}
-			if strings.Contains(a[j], v) || hpRefRe.MatchString(a[j]) && regexp.MustCompile(`\$\{?hp_[pt]\d+\b`).MatchString(a[j]) {
+			if !r.flag && refsVar(a[j], v) || hpRefRe.MatchString(a[j]) && regexp.MustCompile(`\$\{?hp_[pt]\d+\b`).MatchString(a[j]) {
 				return r, nil, nil, 0, false
 			}
 		}
@@ -1393,20 +2050,63 @@ loop:
 	return r, pass, body, k, true
 }
 
+// andTests puts the test strings of $v_tK back into the conditions: if ($v_tK ~ re) → if ("value" ~ re). In the value
+// ${v_N} (a group of the rule pattern) becomes ${hp_prN} — $N of RewriteCond, see avar. A value with other flag
+// variables (%N of an earlier condition, ${v_cN}) is not folded: false.
+func andTests(items []andItem, tvals, saves map[string]string, v string) bool {
+	for i := range items {
+		xs := slices.Clone(items[i].xs)
+		for j, y := range xs {
+			a := ifArgs(y)
+			if len(a) != 3 || !strings.HasPrefix(a[0], "$") {
+				continue
+			}
+			val, ok := tvals[strings.Trim(a[0], "${}")]
+			if !ok {
+				continue
+			}
+			for n, g := range saves {
+				val = strings.ReplaceAll(val, "${"+n+"}", "${hp_pr"+g[1:]+"}")
+			}
+			if strings.Contains(val, v) || regexp.MustCompile(`\$\{?hp_[pt]\d+\b`).MatchString(val) {
+				return false
+			}
+			y.Args = []string{"(", val, a[1], a[2], ")"}
+			xs[j] = y
+		}
+		for _, y := range xs {
+			if strings.Contains(strings.Join(y.Args, " "), v+"_t") {
+				return false
+			}
+		}
+		items[i].xs = xs
+	}
+	return true
+}
+
 // ownPrefix — ToNginx absTarget lines: `set $hp_pK "${scheme}://${http_host}/DIR/"; set $hp_tN target; if
-// ($hp_tN ~ "^/") {…} [if ($hp_tN ~* "^scheme://") {…}]`. Returns the number of lines and the base "/DIR/".
-func ownPrefix(seq []NDirective, pv string) (int, string, bool) {
+// ($hp_tN ~ "^/") {…} [if ($hp_tN ~* "^scheme://") {…}]`, for an internal rewrite `set $hp_pK "/DIR/"; …` with the
+// first check only. Returns the number of lines, the base "/DIR/" and whether the form is the internal one.
+func ownPrefix(seq []NDirective, pv string) (int, string, bool, bool) {
 	_, val, _ := setVar(seq[0])
 	pfx, ok := strings.CutPrefix(val, "${scheme}://${http_host}")
-	if !ok || !strings.HasPrefix(pfx, "/") || !strings.HasSuffix(pfx, "/") || strings.ContainsAny(pfx, "$\\\"") || len(seq) < 3 {
-		return 0, "", false
+	internal := !ok
+	if internal {
+		pfx = val
+	}
+	if !strings.HasPrefix(pfx, "/") || !strings.HasSuffix(pfx, "/") || strings.ContainsAny(pfx, "$\\\"") || len(seq) < 3 {
+		return 0, "", false, false
 	}
 	tv, _, ok := setVar(seq[1])
 	if !ok || !regexp.MustCompile(`^hp_t\d+$`).MatchString(tv) {
-		return 0, "", false
+		return 0, "", false, false
+	}
+	end := 4
+	if internal {
+		end = 3
 	}
 	j := 2
-	for j < len(seq) && j < 4 && seq[j].Name == "if" && len(seq[j].Block) == 1 {
+	for j < len(seq) && j < end && seq[j].Name == "if" && len(seq[j].Block) == 1 {
 		a := ifArgs(seq[j])
 		bn, _, ok := setVar(seq[j].Block[0])
 		if len(a) != 3 || strings.Trim(a[0], "${}") != tv || !ok || bn != pv {
@@ -1415,9 +2115,9 @@ func ownPrefix(seq []NDirective, pv string) (int, string, bool) {
 		j++
 	}
 	if j < 3 {
-		return 0, "", false
+		return 0, "", false, false
 	}
-	return j, pfx, true
+	return j, pfx, internal, true
 }
 
 // Block0 — the first directive of the block (empty if there is no block).
@@ -1466,6 +2166,8 @@ func negateConds(a []acond) ([]acond, bool) {
 
 // andEmit — an andRule rule: RewriteCond conditions and the action with the pattern from the $uri check.
 func (c *acv) andEmit(x NDirective, gate []acond) {
+	c.inAnd = true
+	defer func() { c.inAnd = false }()
 	idx, _ := strconv.Atoi(x.Args[0])
 	r := c.ands[idx]
 	var conds []acond
@@ -1488,7 +2190,13 @@ func (c *acv) andEmit(x NDirective, gate []acond) {
 	cIdx := -1
 	for ii, it := range r.items {
 		if ii == r.cItem {
-			cIdx = len(conds)
+			// the conditions after the one with %N must not overwrite its groups; inside an [OR] group the
+			// order goes back to the source one (see andSeq)
+			cIdx = len(conds) + len(it.xs) - 1
+			if len(it.xs) > 1 {
+				it.xs = slices.Clone(it.xs)
+				slices.Reverse(it.xs)
+			}
 		}
 		var list []acond
 		for _, y := range it.xs {
@@ -1515,6 +2223,20 @@ func (c *acv) andEmit(x NDirective, gate []acond) {
 			}
 		}
 		conds = append(conds, list...)
+	}
+	for i := range conds {
+		for _, m := range varyNameRe.FindAllStringSubmatch(conds[i].test, -1) {
+			for _, n := range r.vary {
+				if varyHdrKey(n) != varyHdrKey(m[1]) {
+					continue
+				}
+				conds[i].vary = true
+				if conds[i].test == m[0] {
+					// the name as the source spelled it: mod_rewrite puts it into Vary as written
+					conds[i].test = "%{HTTP:" + n + "}"
+				}
+			}
+		}
 	}
 	if cIdx >= 0 {
 		for _, a := range conds[cIdx+1:] {

@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-// The converter page. The core (WebAssembly) loads after the page is shown; conversion runs on every text change,
-// with a short delay. The rules text never leaves the page.
+// The converter page. The core (WebAssembly) loads after the page is shown, in a Web Worker (core/remote.ts); conversion
+// runs on every text change, with a short delay. The rules text never leaves the page (the worker is part of it).
 
-import './wasm/wasm_exec.js'
 import wasmUrl from './wasm/htconv.wasm?url'
 import {
   MAP_NAME_RE,
@@ -11,16 +10,16 @@ import {
   PHP_PASS_RE,
   cleanDir,
   fileName,
-  startEngine,
   type ConvertResult,
   type Direction,
-  type Engine,
   type MapKind,
   type MapTable,
   type NginxTarget,
   type SiteFile,
 } from './core/engine'
 import { examplesFor } from './core/examples'
+import type { AsyncEngine } from './core/remote'
+import { startRemote } from './core/start'
 import { guessKind, guessName, looksBinary, mapUse, missingMapNote, missingMaps, type MapUse } from './core/maps'
 import { Editor } from './editor'
 import { joinFiles } from './feedback'
@@ -65,7 +64,11 @@ interface Card {
   editor: Editor
 }
 
-let engine: Engine | null = null
+let engine: AsyncEngine | null = null
+/** Number of the latest conversion request: an older answer that comes later is dropped. */
+let runSeq = 0
+/** The output field still holds the translation the built page came with (see fillConverter in html-plugin.ts). */
+let prerendered = true
 let loadError = ''
 let direction: Direction = 'apache2nginx'
 let last: ConvertResult | null = null
@@ -88,6 +91,9 @@ interface MapRow {
   text: string
   entries: number
   error: string
+  /** The table's check by the core (checkRow); run() waits for it. */
+  check: Promise<void>
+  checkSeq: number
 }
 let mapRows: MapRow[] = []
 let mapSeq = 0
@@ -225,7 +231,10 @@ function addCard(dir: string, text: string): Card {
     labelCard(card)
     schedule()
   })
-  card.editor.textarea.addEventListener('input', schedule)
+  card.editor.textarea.addEventListener('input', () => {
+    edits++
+    schedule()
+  })
   li.querySelector('.file-remove')!.addEventListener('click', () => removeCard(card))
   filesEl.append(li)
   cards.push(card)
@@ -363,15 +372,20 @@ function mapTables(): MapTable[] {
   return out
 }
 
-function checkRow(r: MapRow): void {
+function checkRow(r: MapRow): Promise<void> {
+  const seq = ++r.checkSeq
   if (looksBinary(r.text)) {
     r.entries = 0
     r.error = t('conv.maps.binary', { file: r.file })
+    r.check = Promise.resolve()
   } else if (engine) {
-    const res = engine.parseMap(r.kind.value as MapKind, r.file, r.text, lang())
-    r.entries = res.entries
-    r.error = res.error
+    r.check = engine.parseMap(r.kind.value as MapKind, r.file, r.text, lang()).then((res) => {
+      if (seq !== r.checkSeq) return
+      r.entries = res.entries
+      r.error = res.error
+    })
   }
+  return r.check
 }
 
 function labelRow(r: MapRow): void {
@@ -414,6 +428,8 @@ function addMapRow(file: string, text: string, name: string, kind: MapKind): Map
     text,
     entries: 0,
     error: '',
+    check: Promise.resolve(),
+    checkSeq: 0,
   }
   r.name.value = name
   r.kind.value = kind
@@ -515,19 +531,37 @@ function phpPass(): string {
   return ok ? v : ''
 }
 
-function run(): void {
+/** The latest run: a direction switch waits for it, so it carries the answer for the current text, not an older one. */
+let current: Promise<void> = Promise.resolve()
+
+function run(): Promise<void> {
+  current = convertNow()
+  return current
+}
+
+async function convertNow(): Promise<void> {
   clearTimeout(timer)
+  prerendered = false
+  const seq = ++runSeq
   if (!engine) return render()
+  await Promise.all(mapRows.map((r) => r.check))
+  if (seq !== runSeq) return
   const opts = { lang: lang(), nginxTarget: optNginx.value as NginxTarget, headerInheritMerge: optInherit.checked, phpPass: phpPass(), maps: mapTables() }
-  dirsBad = false
+  let bad = false
+  let res: Promise<ConvertResult | null>
   if (multi()) {
     const files = siteFiles()
-    dirsBad = files === null
-    last = !files || files.length === 0 ? null : engine.convertFiles(files, opts)
+    bad = files === null
+    res = !files || files.length === 0 ? Promise.resolve(null) : engine.convertFiles(files, opts)
   } else {
     const text = input.value
-    last = text.trim() === '' ? null : engine.convert(direction, text, opts)
+    res = text.trim() === '' ? Promise.resolve(null) : engine.convert(direction, text, opts)
   }
+  const out = await res
+  // the text changed while the core was working: the newer request draws its own answer
+  if (seq !== runSeq) return
+  dirsBad = bad
+  last = out
   flash = ''
   render()
   countConversion(opts)
@@ -571,7 +605,9 @@ function draw(): void {
   copyBtn.disabled = downloadBtn.disabled = true
 
   if (!engine) {
-    output.value = ''
+    // the built page brings the first example's translation in the page's language: it stays until the core is loaded,
+    // unless the input changed, the language differs or the core failed to load
+    if (loadError || !prerendered || lang() !== document.documentElement.lang) output.value = ''
     flags.apply()
     return setStatus(loadError ? t('conv.loadFailed', { error: loadError }) : t('conv.loading'), loadError ? 'error' : '')
   }
@@ -591,7 +627,7 @@ function draw(): void {
     return
   }
 
-  output.value = last.output
+  if (output.value !== last.output) output.value = last.output
   copyBtn.disabled = downloadBtn.disabled = output.value === ''
   for (const n of last.notes) {
     const file = multi() ? n.file : undefined
@@ -680,7 +716,7 @@ function download(): void {
 initSite(() => {
   setDirection(direction)
   for (const c of cards) labelCard(c)
-  for (const r of mapRows) checkRow(r)
+  void Promise.all(mapRows.map(checkRow)).then(render)
   render()
 })
 setDirection(direction)
@@ -715,28 +751,47 @@ if (cmsId !== null) {
 // Coming from several-files mode the cards stay in place (hidden) and show again on such a return.
 // If the carried-over text was edited, it comes back as one file — "One file" mode, the cards wait.
 let origin: { dir: Direction; input: string; carried: string; multi: boolean } | null = null
-function switchDirection(next: Direction): void {
-  if (next === direction) return
+let switches: Promise<void> = Promise.resolve()
+/** Text edits by the person: a switch that waited for the core does not overwrite what they typed after the click. */
+let edits = 0
+
+/** Switches run one after another, each after the run before it has drawn its answer. */
+function switchDirection(next: Direction | 'swap'): void {
+  const at = edits
+  switches = switches
+    .then(() => current)
+    .then(() => switchNow(next === 'swap' ? (direction === 'apache2nginx' ? 'nginx2apache' : 'apache2nginx') : next, at !== edits))
+}
+
+function switchNow(next: Direction, typed = false): void {
+  if (next === direction) return setDirection(direction)
+  if (typed) {
+    // typed after the click: the text is already meant for the new direction
+    origin = null
+    if (next === 'apache2nginx') mode = 'single'
+    setDirection(next)
+    return void run()
+  }
   if (origin && origin.dir === next && input.value === origin.carried) {
     const back = origin
     origin = null
     setDirection(next)
     if (!back.multi) input.value = back.input
-    return run()
+    return void run()
   }
-  const carry = last && !last.error ? output.value : ''
+  const carry = (last && !last.error) || prerendered ? output.value : ''
   origin = { dir: direction, input: input.value, carried: carry, multi: multi() }
   if (next === 'apache2nginx') mode = 'single'
   setDirection(next)
   input.value = carry
-  run()
+  void run()
 }
 document.querySelectorAll<HTMLInputElement>('input[name="direction"]').forEach((r) =>
   r.addEventListener('change', () => {
     if (r.checked) switchDirection(r.value as Direction)
   }),
 )
-$('#swap').addEventListener('click', () => switchDirection(direction === 'apache2nginx' ? 'nginx2apache' : 'apache2nginx'))
+$('#swap').addEventListener('click', () => switchDirection('swap'))
 examplesEl.addEventListener('change', () => {
   const ex = examplesFor(direction).find((e) => e.id === examplesEl.value)
   if (ex) {
@@ -780,7 +835,10 @@ mapInput.addEventListener('change', () => {
   if (mapInput.files?.length) void loadMaps(mapInput.files)
   mapInput.value = ''
 })
-input.textarea.addEventListener('input', schedule)
+input.textarea.addEventListener('input', () => {
+  edits++
+  schedule()
+})
 optNginx.addEventListener('change', run)
 optInherit.addEventListener('change', run)
 optPhp.addEventListener('input', schedule)
@@ -797,11 +855,11 @@ if (usage) {
 }
 
 render()
-startEngine(fetch(wasmUrl))
+startRemote(wasmUrl, () => new Worker(new URL('./core/engine-worker.ts', import.meta.url), { type: 'module' }))
   .then((e) => {
     engine = e
-    for (const r of mapRows) checkRow(r)
-    run()
+    for (const r of mapRows) void checkRow(r)
+    void run()
   })
   .catch((err: unknown) => {
     loadError = err instanceof Error ? err.message : String(err)
