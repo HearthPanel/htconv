@@ -46,7 +46,18 @@ function offerLang(): void {
   const href = want !== lang() ? alternate(want) : null
   if (!href) return
   const dict = LANGS.find((l) => l.code === want)!.dict
-  hint.textContent = dict['nav.otherLang']
+  // the full text, and a short one (the language code) that the CSS shows where the header is tight;
+  // the name a screen reader reads and the tooltip are the full text either way
+  const text = dict['nav.otherLang']
+  const full = document.createElement('span')
+  full.className = 'lang-hint-full'
+  full.textContent = text
+  const short = document.createElement('span')
+  short.className = 'lang-hint-short'
+  short.textContent = want.toUpperCase()
+  hint.replaceChildren(full, short)
+  hint.title = text
+  hint.setAttribute('aria-label', text)
   hint.lang = want
   hint.href = href
   hint.hidden = false
@@ -78,7 +89,8 @@ export function initSite(onLang?: () => void): void {
 
   const select = document.querySelector<HTMLSelectElement>('#lang')
   if (select) {
-    for (const l of LANGS) select.add(new Option(l.name, l.code, false, l.code === lang()))
+    // the build writes the list into the page; filled here only where it did not (an older page, a test page)
+    if (!select.options.length) for (const l of LANGS) select.add(new Option(l.name, l.code, false, l.code === lang()))
     select.value = lang()
     select.addEventListener('change', () => {
       const href = alternate(select.value)

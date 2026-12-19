@@ -19,6 +19,7 @@
   "nav.supported": "What's supported",
   "nav.privacy": "Privacy",
   "nav.cms": "CMS",
+  "nav.news": "News",
   "nav.language": "Language",
   "theme.auto": "Theme: system",
   "theme.light": "Theme: light",
@@ -291,5 +292,11 @@
   "news.feed": "Atom feed",
   "news.feed.title": "htconv news",
   "news.all": "All news",
-  "footer.news": "News"
+  "footer.news": "News",
+  "meta.title.changelog": "Changelog: what changed in each htconv release | htconv",
+  "meta.desc.changelog": "Every release of htconv, the .htaccess ↔ nginx converter: new rules it translates, fixes and changes. The same list as CHANGELOG.md in the repository.",
+  "changelog.title": "Changelog",
+  "changelog.lead": "What changed in each release of the converter, the site and the command-line tool. The same list is in <a href=\"https://github.com/HearthPanel/htconv/blob/main/CHANGELOG.md\" rel=\"noopener\">CHANGELOG.md</a> in the repository; the format follows <a href=\"https://keepachangelog.com/en/1.1.0/\" rel=\"noopener\">Keep a Changelog</a>.",
+  "news.changelog": "Changelog",
+  "footer.changelog": "Changelog"
 }

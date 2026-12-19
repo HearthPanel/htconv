@@ -167,7 +167,7 @@ export function newsListHtml(posts: NewsPost[], lang: string, need: Need): strin
     const t = newsText(p, lang)
     return `<li><a href="${p.slug}.html">${esc(t.title)}</a><p class="news-meta">${stamp(p, lang, need)}</p><span>${esc(t.description)}</span></li>`
   })
-  return `<ul class="cms-list news-list">\n${items.join('\n')}\n</ul>\n<p class="news-feed"><a href="feed.xml" type="application/atom+xml">${esc(need('news.feed'))}</a></p>`
+  return `<ul class="cms-list news-list">\n${items.join('\n')}\n</ul>\n<p class="news-feed"><a href="feed.xml" type="application/atom+xml">${esc(need('news.feed'))}</a> · <a href="../changelog.html">${esc(need('news.changelog'))}</a></p>`
 }
 
 /** Site address "/x" from a page in news/: up one level, in the same language. */
@@ -183,7 +183,7 @@ export function newsPageHtml(p: NewsPost, lang: string, need: Need): string {
     `<p class="news-meta">${stamp(p, lang, need)}</p>`,
     markdown(t.body, fromNews),
     '</article>',
-    `<p class="news-feed"><a href="./">${esc(need('news.all'))}</a> · <a href="feed.xml" type="application/atom+xml">${esc(need('news.feed'))}</a></p>`,
+    `<p class="news-feed"><a href="./">${esc(need('news.all'))}</a> · <a href="feed.xml" type="application/atom+xml">${esc(need('news.feed'))}</a> · <a href="../changelog.html">${esc(need('news.changelog'))}</a></p>`,
   ].join('\n')
 }
 

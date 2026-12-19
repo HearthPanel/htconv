@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// Package catalog collects from the sources of package webrules all string constants with Cyrillic (notes, parse
-// errors, comments in the output) for the translation catalog i18n/messages.json. Strings of several lines are split;
+// Package catalog collects from Go sources all string constants with Cyrillic (notes, parse errors, comments in the
+// output) for a translation catalog messages.json: package webrules for i18n/messages.json, the sources of a program
+// for its own catalog. Strings of several lines are split;
 // a leading "#" (a comment in the output) is dropped. The key is the first 10 hex digits of sha1 of the string.
 package catalog
 
@@ -62,11 +63,15 @@ func fold(e ast.Expr) (string, bool) {
 	return "", false
 }
 
-// Extract reads the non-test .go files of dir and returns the catalog sorted by source string.
-func Extract(dir string) ([]Message, error) {
-	files, err := filepath.Glob(filepath.Join(dir, "*.go"))
-	if err != nil {
-		return nil, err
+// Extract reads the non-test .go files of the directories and returns the catalog sorted by source string.
+func Extract(dirs ...string) ([]Message, error) {
+	var files []string
+	for _, dir := range dirs {
+		f, err := filepath.Glob(filepath.Join(dir, "*.go"))
+		if err != nil {
+			return nil, err
+		}
+		files = append(files, f...)
 	}
 	seen := map[string]bool{}
 	fs := token.NewFileSet()

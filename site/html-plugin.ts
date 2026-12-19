@@ -12,6 +12,7 @@ import type { ConvertResult } from './src/core/engine.ts'
 import { formatDates, pageHash, resolveDates, today, type DatesFile } from './src/sitemap-dates.ts'
 import { CMS_ID_RE, cmsEngine, cmsFile, cmsListHtml, cmsPageHtml, cmsRules, cmsText, convertCms, loadCms, plainText, type CmsPage } from './cms-pages.ts'
 import { examplesFor } from './src/core/examples.ts'
+import { changelogFile, changelogHtml, loadChangelog } from './changelog-pages.ts'
 import { loadNews, nestLinks, newsFeed, newsFile, newsListHtml, newsPageHtml, newsText, NEWS_SLUG_RE, type NewsPost } from './news-pages.ts'
 
 const root = import.meta.dirname
@@ -20,6 +21,8 @@ export const ORIGIN = 'https://htconv.dev'
 export const LANG_CODES = ['en', 'ru'] as const
 export type LangCode = (typeof LANG_CODES)[number]
 const OG_LOCALE: Record<LangCode, string> = { en: 'en_US', ru: 'ru_RU' }
+/** Names in the header's language list (as LANGS in src/i18n/i18n.ts): the list is in the HTML, so it does not shift the header. */
+const LANG_NAMES: Record<LangCode, string> = { en: 'English', ru: 'Русский' }
 
 /** Page (data-page on body) → file. */
 export const PAGES: Record<string, string> = {
@@ -28,6 +31,7 @@ export const PAGES: Record<string, string> = {
   supported: 'supported.html',
   privacy: 'privacy.html',
   cms: 'cms.html',
+  changelog: 'changelog.html',
 }
 
 /** CMS pages (cms/*.json): page key "cms:<id>", address <id>-htaccess-to-nginx.html. */
@@ -343,8 +347,11 @@ export function renderHtml(html: string, lang: LangCode, cfg: SeoConfig): string
   html = html.replace(/<!--@support:(\w+)-->/g, (_, kind: string) => `<!--support:${kind}-->${supportHtml(kind, lang, dict)}<!--/support-->`)
   html = html.replace('<!--@cms-->', `<!--cms--><!--/cms-->`)
   html = html.replace('<!--@news-->', `<!--news--><!--/news-->`)
-  // the footer's "News" link: only when the build has entries
-  html = html.replace('<!--@news-link-->', newsFor(cfg).length ? '<a href="news/" data-i18n="footer.news"></a> · ' : '')
+  html = html.replace('<!--@changelog-->', `<!--changelog--><!--/changelog-->`)
+  // "News" in the header and the footer: only when the build has entries
+  const news = newsFor(cfg).length > 0
+  html = html.replace('<!--@news-nav-->', news ? '<a href="news/" data-page="news" data-i18n="nav.news"></a>' : '')
+  html = html.replace('<!--@news-link-->', news ? '<a href="news/" data-i18n="footer.news"></a> · ' : '')
   if (cfg.offline) html = stripReport(html)
   return localize(html, lang, cfg, dict)
 }
@@ -362,7 +369,10 @@ export function localize(html: string, lang: LangCode, cfg: SeoConfig, dict = lo
   const page = pageOf(html)
   html = html.replace(/<!--cms-->[\s\S]*?<!--\/cms-->/, () => `<!--cms-->\n${cmsBlock(page, lang, dict)}\n<!--/cms-->`)
   html = html.replace(/<!--news-->[\s\S]*?<!--\/news-->/, () => `<!--news-->\n${newsBlock(page, lang, dict, cfg)}\n<!--/news-->`)
+  html = html.replace(/<!--changelog-->[\s\S]*?<!--\/changelog-->/, () => `<!--changelog-->\n${changelogHtml(loadChangelog(lang), lang)}\n<!--/changelog-->`)
   html = fillI18n(html, dict)
+  html = html.replace(/(<select id="lang" class="lang-select">)[\s\S]*?(<\/select>)/, (_, open: string, close: string) =>
+    open + LANG_CODES.map((l) => `<option value="${l}"${l === lang ? ' selected' : ''}>${LANG_NAMES[l]}</option>`).join('') + close)
   if (page === 'converter') html = fillConverter(html, lang)
   const cms = cmsOf(page)
   const post = newsOf(page)
@@ -443,9 +453,11 @@ export function gitDate(file: string): string | undefined {
     ? [`cms/${cms.id}.json`, `cms/${cms.id}.htaccess`]
     : name === 'news/index.html'
       ? ['news.html', 'news']
-      : post
-        ? LANG_CODES.map((l) => `news/${post}.${l}.md`)
-        : [name]
+      : name === 'changelog.html'
+        ? [name, ...LANG_CODES.map((l) => changelogFile(l))]
+        : post
+          ? LANG_CODES.map((l) => `news/${post}.${l}.md`)
+          : [name]
   try {
     return execFileSync('git', ['log', '-1', '--format=%cs', '--', ...sources], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() || undefined
   } catch {
@@ -497,6 +509,27 @@ export function manifest(lang: LangCode, dict: Record<string, string>, base: str
       { src: `${base}favicon.svg`, sizes: 'any', type: 'image/svg+xml', purpose: 'any' },
     ],
   }, null, 2)}\n`
+}
+
+/** The style sheet into the pages as <style>: it is small (about 5 KB compressed), and a <link> would hold the first paint
+ * back by a request. Only data: URLs inside it, so it reads the same from any page. The file itself leaves the build. */
+export function inlineCss(bundle: Record<string, { type: string; fileName: string; source?: string | Uint8Array }>, base: string): void {
+  for (const [key, css] of Object.entries(bundle)) {
+    if (css.type !== 'asset' || !css.fileName.endsWith('.css')) continue
+    const text = String(css.source).trim()
+    if (/url\((?!["']?data:)/.test(text)) throw new Error(`inlineCss: ${css.fileName} refers to other files`)
+    if (text.includes('</style')) throw new Error(`inlineCss: ${css.fileName} closes <style>`)
+    const link = new RegExp(`<link rel="stylesheet"(?: crossorigin)? href="${base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}${css.fileName}">`)
+    let used = false
+    for (const page of Object.values(bundle)) {
+      if (page.type !== 'asset' || !page.fileName.endsWith('.html')) continue
+      const html = String(page.source)
+      if (!link.test(html)) continue
+      page.source = html.replace(link, () => `<style>${text}</style>`)
+      used = true
+    }
+    if (used) delete bundle[key]
+  }
 }
 
 export function htmlPages(cfg: SeoConfig): Plugin {
@@ -565,6 +598,7 @@ export function htmlPages(cfg: SeoConfig): Plugin {
         hashes[fileName] = pageHash(source)
         this.emitFile({ type: 'asset', fileName, source })
       }
+      inlineCss(bundle, cfg.base)
       let newsHtml: string | undefined
       for (const [key, asset] of Object.entries(bundle)) {
         if (asset.type !== 'asset' || !asset.fileName.endsWith('.html') || asset.fileName.includes('/')) continue

@@ -1210,9 +1210,21 @@ var locExprRe = regexp.MustCompile(`^(!)?\(?%\{ENV:HP_SUBLOC\} == '([^']+)' \|\|
 // internal redirect while the request has none of the later locations.
 var locRedirRe = regexp.MustCompile(`^\(?%\{ENV:HP_LOC\} == '([^']+)' \|\| %\{ENV:REDIRECT_HP_LOC\} == '([^']+)'(?: && %\{ENV:(?:REDIRECT_)?HP_LOC\} != '[^']+')*\)?$`)
 
+// locOwnRe — the same check as ToApache writes it back from nginx's $hp_e_HP_LOC: the label of this pass, or the
+// label before an internal redirect when this pass set none.
+var locOwnRe = regexp.MustCompile(`^(!)?\(?%\{ENV:HP_LOC\} == '([^']+)' \|\| -z %\{ENV:HP_LOC\} && %\{ENV:REDIRECT_HP_LOC\} == '([^']+)'\)?$`)
+
 // hpLocOnly reduces locExprRe (locCond) to the HP_LOC label alone: nginx has no Apache subrequests, and after an internal
 // redirect (error_page, index) it selects the location — and recomputes the label — anew.
 func hpLocOnly(e string) string {
+	if m := locOwnRe.FindStringSubmatch(e); m != nil && m[2] == m[3] && strings.HasPrefix(e, m[1]+"(") == strings.HasSuffix(e, ")") &&
+		(m[1] == "" || strings.HasPrefix(e, "!(")) {
+		op := "=="
+		if m[1] != "" {
+			op = "!="
+		}
+		return "%{ENV:HP_LOC} " + op + " '" + m[2] + "'"
+	}
 	if m := locRedirRe.FindStringSubmatch(e); m != nil && m[1] == m[2] && strings.HasPrefix(e, "(") == strings.HasSuffix(e, ")") {
 		return "%{ENV:HP_LOC} == '" + m[1] + "'"
 	}

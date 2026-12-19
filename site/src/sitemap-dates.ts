@@ -20,6 +20,10 @@ export function pageText(html: string): string {
   const desc = /<meta\s+name="description"\s+content="([^"]*)"/.exec(html)?.[1] ?? ''
   const body = (/<body[^>]*>([\s\S]*)<\/body>/.exec(html)?.[1] ?? '')
     .replace(/<(script|style|template)\b[\s\S]*?<\/\1>/g, ' ')
+    // the header's language list: the same on every page, not what the page says
+    .replace(/<select id="lang"[\s\S]*?<\/select>/g, ' ')
+    // links that every page's footer carries (data-sitewide): adding one is not a change of what each page says
+    .replace(/<a\b[^>]*\sdata-sitewide\b[^>]*>[\s\S]*?<\/a>\s*·?/g, ' ')
     .replace(/<!--[\s\S]*?-->/g, ' ')
     .replace(/<[^>]+>/g, ' ')
   const norm = (s: string) => decode(s).replace(/\s+/g, ' ').trim()

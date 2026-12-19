@@ -8,8 +8,6 @@ import (
 	"os"
 	"reflect"
 	"regexp"
-	"sort"
-	"strings"
 	"testing"
 
 	"github.com/HearthPanel/htconv/webrules/i18n/catalog"
@@ -30,81 +28,10 @@ func TestCatalogUpToDate(t *testing.T) {
 	}
 }
 
-var goVerb = regexp.MustCompile(`%[-+# 0-9.]*[a-zA-Z%]`)
-
-func verbs(s string) []string {
-	var v []string
-	for _, m := range goVerb.FindAllString(s, -1) {
-		if m != "%%" {
-			v = append(v, m)
-		}
-	}
-	return v
-}
-
-// Every language: every core message translated (Russian is the source) with the same values, no stray keys; the
-// command line messages have the same keys and the same Go verbs as the English ones.
+// Every language translates every core message; see Bundle.Check.
 func TestDictionaries(t *testing.T) {
-	en := Get(Fallback)
-	if en == nil {
-		t.Fatal("no en.json")
-	}
-	for _, lang := range Langs() {
-		d := Get(lang)
-		if d.Name == "" {
-			t.Errorf("%s: no name", lang)
-		}
-		var ck []string
-		for k := range d.CLI {
-			ck = append(ck, k)
-		}
-		var ek []string
-		for k := range en.CLI {
-			ek = append(ek, k)
-		}
-		sort.Strings(ck)
-		sort.Strings(ek)
-		if strings.Join(ck, " ") != strings.Join(ek, " ") {
-			t.Errorf("%s: cli keys differ from en:\n%v\n%v", lang, ck, ek)
-		}
-		for k, v := range d.CLI {
-			if strings.TrimSpace(v) == "" {
-				t.Errorf("%s: cli %s empty", lang, k)
-			}
-			if a, b := strings.Join(verbs(v), " "), strings.Join(verbs(en.CLI[k]), " "); a != b {
-				t.Errorf("%s: cli %s verbs %q, en %q", lang, k, a, b)
-			}
-		}
-		if lang == Source {
-			if len(d.Notes) != 0 {
-				t.Errorf("%s is the source language: notes must be empty", lang)
-			}
-			continue
-		}
-		keys := map[string]bool{}
-		for _, m := range Catalog() {
-			keys[m.Key] = true
-			v := d.Notes[m.Key]
-			if strings.TrimSpace(v) == "" {
-				t.Errorf("%s: not translated %s %q", lang, m.Key, m.Src)
-				continue
-			}
-			used := Placeholders(v)
-			n := VerbCount(m.Src)
-			if len(used) > n || len(used) < n-PluralSelectors(v) {
-				t.Errorf("%s: %s uses %d values, the source has %d: %q", lang, m.Key, len(used), n, v)
-			}
-			for i := range used {
-				if i >= n {
-					t.Errorf("%s: %s: {%d} out of range", lang, m.Key, i)
-				}
-			}
-		}
-		for k := range d.Notes {
-			if !keys[k] {
-				t.Errorf("%s: key %s is not in the catalog", lang, k)
-			}
-		}
+	for _, e := range std.Check() {
+		t.Error(e)
 	}
 }
 

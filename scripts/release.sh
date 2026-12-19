@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
 # Release binaries of htconv: linux / darwin / windows × amd64 / arm64 into dist/, one archive per platform
-# (tar.gz, zip for Windows) with LICENSE, NOTICE, THIRD_PARTY_LICENSES, README.md and README.ru.md, plus SHA256SUMS.
+# (tar.gz, zip for Windows) with LICENSE, NOTICE, THIRD_PARTY_LICENSES, README.md, README.ru.md, CHANGELOG.md and
+# CHANGELOG.ru.md, plus SHA256SUMS.
 #
 #   scripts/release.sh            # version from the VERSION file
 set -euo pipefail
@@ -19,7 +20,7 @@ for os in linux darwin windows; do
     mkdir -p "dist/$name"
     CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -trimpath -ldflags "-s -w -X main.version=$ver" \
       -o "dist/$name/$exe" ./cmd/htconv
-    cp LICENSE NOTICE THIRD_PARTY_LICENSES README.md README.ru.md "dist/$name/"
+    cp LICENSE NOTICE THIRD_PARTY_LICENSES README.md README.ru.md CHANGELOG.md CHANGELOG.ru.md "dist/$name/"
     if [[ $os == windows ]]; then
       (cd dist && zip -qrX "$name.zip" "$name")
     else

@@ -29,6 +29,7 @@ export default defineConfig({
         privacy: resolve(import.meta.dirname, 'privacy.html'),
         cms: resolve(import.meta.dirname, 'cms.html'),
         news: resolve(import.meta.dirname, 'news.html'),
+        changelog: resolve(import.meta.dirname, 'changelog.html'),
       },
     },
   },

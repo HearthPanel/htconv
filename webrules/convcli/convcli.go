@@ -37,23 +37,9 @@ type msgs func(key string) string
 
 func messages(lang Lang) msgs { return func(k string) string { return i18n.CLI(lang, k) } }
 
-// LangFromEnv picks the language like other command line tools: the first set variable of LC_ALL, LC_MESSAGES,
-// LANG gives the language of its locale ("ru_RU.UTF-8" → ru); C / POSIX or none gives def. A locale language without a
-// dictionary gives English without a warning: --lang warns, a locale does not.
-func LangFromEnv(def Lang, getenv func(string) string) Lang {
-	for _, v := range []string{"LC_ALL", "LC_MESSAGES", "LANG"} {
-		if l := getenv(v); l != "" {
-			switch code := i18n.FromLocale(l); {
-			case code == "":
-				return def
-			case i18n.Has(code):
-				return code
-			}
-			return EN
-		}
-	}
-	return def
-}
+// LangFromEnv picks the language by the locale (i18n.FromEnv): ru_RU.UTF-8 → ru; no locale, C / POSIX or a language
+// without a dictionary → English, without a warning (--lang warns, a locale does not).
+func LangFromEnv(getenv func(string) string) Lang { return i18n.FromEnv(getenv, i18n.Has) }
 
 // Langs lists the available languages for the help: "en, ru".
 func Langs() string { return strings.Join(i18n.Langs(), ", ") }

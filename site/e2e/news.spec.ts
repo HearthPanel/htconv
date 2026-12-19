@@ -34,6 +34,42 @@ test('footer link → news list → entry, and back', async ({ page }) => {
   await expect(page).toHaveURL(/\/preview\/$/)
 })
 
+test('"News" in the header of every page and language, current on the news pages', async ({ page }) => {
+  for (const [dir, name] of [['', 'News'], ['ru/', 'Новости']]) {
+    for (const p of ['', 'how-it-works.html', 'supported.html', 'cms.html', 'privacy.html']) {
+      await page.goto(`./${dir}${p}`)
+      const item = page.locator('.site-nav a[data-page="news"]')
+      await expect(item).toHaveText(name)
+      await expect(item).toHaveAttribute('href', 'news/')
+      await expect(item).not.toHaveAttribute('aria-current', 'page')
+    }
+    // on a narrow screen the header's links are behind the menu button
+    if (await page.locator('#menu-btn').isVisible()) await page.locator('#menu-btn').click()
+    await page.locator('.site-nav a[data-page="news"]').click()
+    await expect(page).toHaveURL(new RegExp(`/preview/${dir}news/$`))
+    await expect(page.locator('.site-nav a[data-page="news"]')).toHaveAttribute('aria-current', 'page')
+    await expect(page.locator('.site-nav [aria-current]')).toHaveCount(1)
+    await page.goto(`./${dir}news/${first}.html`)
+    await expect(page.locator('.site-nav a[data-page="news"]')).toHaveAttribute('aria-current', 'page')
+    await expect(page.locator('.site-nav a[data-page="news"]')).toHaveAttribute('href', '../news/')
+  }
+})
+
+test('"News" in the menu at 380px', async ({ page }) => {
+  await page.setViewportSize({ width: 380, height: 800 })
+  await page.goto('./ru/how-it-works.html')
+  const item = page.locator('.site-nav a[data-page="news"]')
+  await expect(item).toBeHidden()
+  await page.locator('#menu-btn').click()
+  await expect(item).toBeVisible()
+  const box = await item.boundingBox()
+  expect(box && box.x >= 0 && box.x + box.width <= 380).toBe(true)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(380)
+  await page.screenshot({ path: `test-results/news-menu-380-${test.info().project.name}.png` })
+  await item.click()
+  await expect(page).toHaveURL(/\/preview\/ru\/news\/$/)
+})
+
 test('Russian entry, language switch and links inside the text', async ({ page }) => {
   await page.goto(`./ru/news/${first}.html`)
   await expect(page.locator('html')).toHaveAttribute('lang', 'ru')
@@ -58,7 +94,7 @@ test('Atom feed of every language, linked from the pages', async ({ page, reques
     const feed = await (await request.get(`./${dir}news/feed.xml`)).text()
     expect(feed).toContain('<feed xmlns="http://www.w3.org/2005/Atom"')
     for (const s of slugs) expect(feed).toContain(`<id>https://htconv.dev/preview/${dir}news/${s}.html</id>`)
-    await page.locator('.news-feed a').click()
+    await page.locator('.news-feed a[type="application/atom+xml"]').click()
     await expect(page).toHaveURL(new RegExp(`/preview/${dir}news/feed\\.xml$`))
   }
 })

@@ -8,12 +8,18 @@ export class Editor {
   private backdrop: HTMLElement | null
   private flags = new Map<number, string>()
   private lines = 0
+  // whether the field may be scrolled: until it is, nothing reads its scroll position, so building the page does not
+  // force the browser to lay it out in the middle of the script (a long task on a slow phone)
+  private scrolled = false
 
   constructor(root: HTMLElement) {
     this.textarea = root.querySelector('textarea')!
     this.gutter = root.querySelector('.gutter')!
     this.backdrop = root.querySelector('.backdrop')
-    this.textarea.addEventListener('scroll', () => this.syncScroll())
+    this.textarea.addEventListener('scroll', () => {
+      this.scrolled = true
+      this.syncScroll()
+    })
     this.textarea.addEventListener('input', () => this.render())
     new ResizeObserver(() => this.syncScroll()).observe(this.textarea)
     this.render()
@@ -25,8 +31,11 @@ export class Editor {
 
   set value(v: string) {
     this.textarea.value = v
-    this.textarea.scrollTop = 0
-    this.textarea.scrollLeft = 0
+    if (this.scrolled || document.activeElement === this.textarea) {
+      this.textarea.scrollTop = 0
+      this.textarea.scrollLeft = 0
+      this.scrolled = false
+    }
     this.render()
   }
 
@@ -59,9 +68,11 @@ export class Editor {
     this.gutter.replaceChildren(g)
     if (this.backdrop) {
       const b = document.createDocumentFragment()
-      const lh = this.lineHeight()
+      // read only when there is a bar to place: reading it makes the browser lay the page out there and then
+      let lh = 0
       for (const line of this.flags.keys()) {
         if (line < 1 || line > n) continue
+        lh ||= this.lineHeight()
         const bar = document.createElement('div')
         bar.className = 'flag-bar'
         bar.style.top = `${(line - 1) * lh}px`
@@ -74,6 +85,11 @@ export class Editor {
   }
 
   private syncScroll(): void {
+    if (!this.scrolled) {
+      this.gutter.style.transform = ''
+      if (this.backdrop) this.backdrop.style.transform = ''
+      return
+    }
     const { scrollTop, scrollLeft } = this.textarea
     this.gutter.style.transform = `translateY(${-scrollTop}px)`
     if (this.backdrop) this.backdrop.style.transform = `translate(${-scrollLeft}px, ${-scrollTop}px)`
@@ -95,6 +111,7 @@ export class Editor {
     const lh = this.lineHeight()
     this.textarea.scrollTop = Math.max(0, (line - 1) * lh - this.textarea.clientHeight / 3)
     this.textarea.scrollLeft = 0
+    this.scrolled = true
     this.syncScroll()
   }
 }

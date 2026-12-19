@@ -19,6 +19,14 @@ describe('page hash', () => {
     expect(pageHash(how('/'))).toBe(pageHash(page))
   })
 
+  it('does not change with the inlined styles or the header language list', () => {
+    const page = how('/')
+    expect(page).toMatch(/<select id="lang" class="lang-select"><option/)
+    const bare = page.replace(/(<select id="lang" class="lang-select">)[\s\S]*?(<\/select>)/, '$1$2')
+    expect(pageHash(bare)).toBe(pageHash(page))
+    expect(pageHash(page.replace('</head>', '<style>a{color:red}</style></head>'))).toBe(pageHash(page))
+  })
+
   it('changes with the visible text, the title and the description', () => {
     const page = how('/')
     expect(pageHash(page.replace('<main', '<main data-x="1"'))).toBe(pageHash(page))

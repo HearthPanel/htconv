@@ -82,8 +82,8 @@ check it against `SHA256SUMS` and put `htconv` somewhere in your `PATH`:
 
 ```sh
 sha256sum -c SHA256SUMS --ignore-missing
-tar -xzf htconv-0.3.0-linux-amd64.tar.gz
-sudo install htconv-0.3.0-linux-amd64/htconv /usr/local/bin/
+tar -xzf htconv-0.3.1-linux-amd64.tar.gz
+sudo install htconv-0.3.1-linux-amd64/htconv /usr/local/bin/
 ```
 
 Or build it with Go 1.27+:

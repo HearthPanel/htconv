@@ -69,16 +69,22 @@ export function t(key: string, vars?: Record<string, string | number>): string {
  * input), data-i18n-attr="aria-label:key;title:key" — attributes.
  */
 export function applyI18n(root: ParentNode = document): void {
+  // the built page already has its language's text: what is the same is not written again, so the browser does not
+  // lay the whole page out anew on start
   root.querySelectorAll<HTMLElement>('[data-i18n]').forEach((el) => {
-    el.textContent = t(el.dataset.i18n!)
+    const text = t(el.dataset.i18n!)
+    if (el.textContent !== text) el.textContent = text
   })
   root.querySelectorAll<HTMLElement>('[data-i18n-html]').forEach((el) => {
-    el.innerHTML = t(el.dataset.i18nHtml!)
+    const html = t(el.dataset.i18nHtml!)
+    if (el.innerHTML !== html) el.innerHTML = html
   })
   root.querySelectorAll<HTMLElement>('[data-i18n-attr]').forEach((el) => {
     for (const pair of el.dataset.i18nAttr!.split(';')) {
       const [attr, key] = pair.split(':')
-      if (attr && key) el.setAttribute(attr.trim(), t(key.trim()))
+      if (!attr || !key) continue
+      const value = t(key.trim())
+      if (el.getAttribute(attr.trim()) !== value) el.setAttribute(attr.trim(), value)
     }
   })
   if (typeof document !== 'undefined') document.documentElement.lang = current

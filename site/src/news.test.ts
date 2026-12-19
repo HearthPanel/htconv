@@ -92,6 +92,7 @@ describe('news pages', () => {
     expect(list).toContain(`<a href="${slug}.html">`)
     expect(list).toContain('href="../how-it-works.html"')
     expect(list).toContain('<a href="../news/" data-i18n="footer.news">Новости</a>')
+    expect(list).toContain('<a href="../news/" data-page="news" data-i18n="nav.news">Новости</a>')
     const page = nestLinks(renderHtml(newsPageSource(src, slug), 'en', preview))
     const t = NEWS[0].text.en
     expect(page).toContain(`<title>${t.title}</title>`)
@@ -105,7 +106,11 @@ describe('news pages', () => {
   it('pages outside news/ link to it only when the build has entries', () => {
     const how = readFileSync(resolve(root, 'how-it-works.html'), 'utf8')
     expect(renderHtml(how, 'en', preview)).toContain('<a href="news/" data-i18n="footer.news">News</a>')
-    if (newsFor(prod).length === 0) expect(renderHtml(how, 'en', prod)).not.toContain('footer.news')
+    expect(renderHtml(how, 'ru', preview)).toContain('<a href="news/" data-page="news" data-i18n="nav.news">Новости</a>')
+    if (newsFor(prod).length === 0) {
+      expect(renderHtml(how, 'en', prod)).not.toContain('footer.news')
+      expect(renderHtml(how, 'en', prod)).not.toContain('nav.news')
+    }
   })
 
   it('nestLinks: relative addresses go up, the rest stay', () => {

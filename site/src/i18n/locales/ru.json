@@ -19,6 +19,7 @@
   "nav.supported": "Что поддерживается",
   "nav.privacy": "Конфиденциальность",
   "nav.cms": "CMS",
+  "nav.news": "Новости",
   "nav.language": "Язык",
   "theme.auto": "Тема: как в системе",
   "theme.light": "Тема: светлая",
@@ -291,5 +292,11 @@
   "news.feed": "Лента Atom",
   "news.feed.title": "Новости htconv",
   "news.all": "Все новости",
-  "footer.news": "Новости"
+  "footer.news": "Новости",
+  "meta.title.changelog": "Журнал изменений: что нового в каждом выпуске htconv | htconv",
+  "meta.desc.changelog": "Все выпуски htconv, конвертера .htaccess ↔ nginx: новые правила, исправления и изменения. Тот же список, что в CHANGELOG.ru.md в репозитории.",
+  "changelog.title": "Журнал изменений",
+  "changelog.lead": "Что изменилось в каждом выпуске конвертера, сайта и утилиты командной строки. Тот же список есть в репозитории — <a href=\"https://github.com/HearthPanel/htconv/blob/main/CHANGELOG.ru.md\" rel=\"noopener\">CHANGELOG.ru.md</a>; формат — <a href=\"https://keepachangelog.com/ru/1.1.0/\" rel=\"noopener\">Keep a Changelog</a>.",
+  "news.changelog": "Журнал изменений",
+  "footer.changelog": "Журнал изменений"
 }

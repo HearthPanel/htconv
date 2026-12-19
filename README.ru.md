@@ -83,8 +83,8 @@ nginx, сделанная текущим конвертером, и заметк
 
 ```sh
 sha256sum -c SHA256SUMS --ignore-missing
-tar -xzf htconv-0.3.0-linux-amd64.tar.gz
-sudo install htconv-0.3.0-linux-amd64/htconv /usr/local/bin/
+tar -xzf htconv-0.3.1-linux-amd64.tar.gz
+sudo install htconv-0.3.1-linux-amd64/htconv /usr/local/bin/
 ```
 
 Или соберите его с Go 1.27+:
@@ -285,4 +285,4 @@ scripts/release.sh            # бинарники → dist/
 ## Лицензия
 
 Apache License 2.0 — см. [LICENSE](LICENSE) и [NOTICE](NOTICE). Сторонние компоненты и их лицензии перечислены в
-[THIRD_PARTY_LICENSES](THIRD_PARTY_LICENSES). Изменения перечислены в [CHANGELOG.md](CHANGELOG.md).
+[THIRD_PARTY_LICENSES](THIRD_PARTY_LICENSES). Изменения перечислены в [журнале изменений](CHANGELOG.ru.md).

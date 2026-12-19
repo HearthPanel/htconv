@@ -1,3 +1,5 @@
+**English** | [Русский](CHANGELOG.ru.md)
+
 # Changelog
 
 All notable changes to this project are documented in this file.
@@ -7,10 +9,35 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-19
+
 ### Added
 
-- `README.ru.md`: the README in Russian, with a language switch at the top of both files. A test keeps the
-  outline, commands, links and tables of the two in step. Release archives include both.
+- `README.ru.md` and `CHANGELOG.ru.md`: the README and this changelog in Russian, with a language switch at the top
+  of each file. Tests keep the translations in step: the outline, commands, links and tables of the README; the
+  versions, sections, items, code and links of the changelog. Release archives include all four files.
+- Go API (`webrules/i18n`): `Bundle` and `NewBundle` — a catalog with its dictionaries in one directory, so another
+  program translates its own messages the way the converter does; `Bundle.Check` lists missing and stray
+  translations and format verbs that differ from English; `FromEnv` picks the language of a command line tool by
+  the locale.
+
+### Changed
+
+- Go API: `convcli.LangFromEnv(getenv)` takes no default language. Without a locale, with `C` / `POSIX` or with a
+  language that has no dictionary it gives English, as `i18n.FromEnv` does; `htconv` behaves as before.
+
+### Fixed
+
+- nginx → `.htaccess`, second round (from the converter's own nginx): a location without a password inside a
+  protected site (`auth_basic off`) goes back into `<If>` with the guard for subrequests, as in the first round.
+  `DirectoryIndex` looks up a missing `index.php` with a subrequest, and the site's password turned the directory
+  listing of that location into 401.
+- nginx → `.htaccess`: a condition on the converter's own label (`$hp_e_…`, such as the location of the request)
+  reads `REDIRECT_…` only when this pass set no label. An error page or an index file with a location of its own no
+  longer gets the headers of the location before the internal redirect (`Cache-Control: no-store` of `/api/` on
+  `/404.html`).
+- nginx → `.htaccess`, second round: `expires` of a location comes back as `Header always set Cache-Control max-age=…`
+  by the location label instead of a note that the cache lifetime is not converted.
 
 ## [0.3.0] - 2026-12-19
 
@@ -190,7 +217,8 @@ First public release.
 - `htconv convert` command line for Linux, macOS and Windows (amd64, arm64).
 - Website <https://htconv.dev> with the converter in WebAssembly, and its offline version.
 
-[Unreleased]: https://github.com/HearthPanel/htconv/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/HearthPanel/htconv/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/HearthPanel/htconv/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/HearthPanel/htconv/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/HearthPanel/htconv/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/HearthPanel/htconv/releases/tag/v0.1.0

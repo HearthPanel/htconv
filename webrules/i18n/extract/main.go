@@ -2,7 +2,7 @@
 
 // Command extract writes the translation catalog of the core strings:
 //
-//	go run ./extract <webrules directory> <messages.json>
+//	go run ./extract <source directory>… <messages.json>
 package main
 
 import (
@@ -13,16 +13,17 @@ import (
 )
 
 func main() {
-	if len(os.Args) != 3 {
-		fmt.Fprintln(os.Stderr, "usage: extract <webrules dir> <messages.json>")
+	if len(os.Args) < 3 {
+		fmt.Fprintln(os.Stderr, "usage: extract <source dir>… <messages.json>")
 		os.Exit(2)
 	}
-	msgs, err := catalog.Extract(os.Args[1])
+	n := len(os.Args) - 1
+	msgs, err := catalog.Extract(os.Args[1:n]...)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	if err := os.WriteFile(os.Args[2], catalog.JSON(msgs), 0o644); err != nil {
+	if err := os.WriteFile(os.Args[n], catalog.JSON(msgs), 0o644); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}

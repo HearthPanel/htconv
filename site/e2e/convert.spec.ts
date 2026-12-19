@@ -228,12 +228,42 @@ test('Russian pages are prerendered and offered to Russian browsers', async ({ p
   await page.goto('how-it-works.html')
   const hint = page.locator('#lang-hint')
   if (test.info().project.name === 'desktop') {
-    await expect(hint).toHaveText('Эта страница на русском')
+    await expect(hint).toHaveAccessibleName('Эта страница на русском')
     await hint.click()
     await expect(page).toHaveURL(/\/preview\/ru\/how-it-works\.html$/)
     await expect(page.getByRole('heading', { level: 1 })).toHaveText('Как это работает')
   }
 })
+
+// "This page in …": where the header is tight it is the language code (full text in the name and the tooltip),
+// so the six links take at most two lines; from 1281 px the full text
+for (const [browser, path, short, full] of [
+  ['ru-RU', 'how-it-works.html', 'RU', 'Эта страница на русском'],
+  ['en-US', 'ru/how-it-works.html', 'EN', 'This page in English'],
+]) {
+  test(`language hint keeps the header links on at most two lines (${browser} browser)`, async ({ page }) => {
+    test.skip(test.info().project.name === 'mobile', 'the links are behind the menu button on phones')
+    await page.addInitScript((l) => {
+      localStorage.removeItem('htconv.lang')
+      Object.defineProperty(navigator, 'languages', { get: () => [l, l.slice(0, 2)] })
+    }, browser)
+    await page.goto(path)
+    const hint = page.locator('#lang-hint')
+    for (const w of [821, 860, 900, 1015, 1100, 1180, 1240, 1280, 1300]) {
+      await page.setViewportSize({ width: w, height: 400 })
+      await expect(hint).toBeVisible()
+      await expect(hint).toHaveAccessibleName(full)
+      await expect(hint).toHaveAttribute('title', full)
+      await expect(hint.locator(w <= 1280 ? '.lang-hint-short' : '.lang-hint-full')).toHaveText(w <= 1280 ? short : full)
+      await expect(hint.locator(w <= 1280 ? '.lang-hint-full' : '.lang-hint-short')).toBeHidden()
+      const rows = await page.locator('.site-nav a').evaluateAll((as) => new Set(as.map((a) => Math.round(a.getBoundingClientRect().top))).size)
+      expect(rows, `${path} at ${w}px`).toBeLessThanOrEqual(2)
+      expect(await page.evaluate(() => document.documentElement.scrollWidth), `${path} at ${w}px`).toBeLessThanOrEqual(w)
+    }
+    await page.setViewportSize({ width: 821, height: 400 })
+    await page.screenshot({ path: `test-results/lang-hint-821-${browser}.png` })
+  })
+}
 
 test('structured data on the converter page', async ({ page }) => {
   await page.goto('./')

@@ -482,6 +482,7 @@ main.wide > .options { width: fit-content; max-width: 100%; margin-left: auto; m
 .menu-btn { display: none; }
 .lang-hint { font-size: 0.85rem; color: var(--accent); text-decoration: none; border: 1px solid var(--accent); border-radius: 8px; padding: 6px 10px; }
 .lang-hint:hover { background: var(--surface); }
+.lang-hint-short { display: none; font-weight: 600; letter-spacing: 0.04em; }
 
 .faq { margin: 48px 0 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 16px; align-items: start; }
 /* two independent columns: an opened answer moves only its own column */
@@ -492,6 +493,18 @@ main.wide > .options { width: fit-content; max-width: 100%; margin-left: auto; m
 .faq-item summary { cursor: pointer; padding: 14px 0; }
 .faq-item summary h3 { font-size: 1rem; font-weight: 600; margin: 0; }
 .faq-item p { margin: 0 0 14px 23px; color: var(--muted); }
+
+/* six header links: a little tighter before the menu button takes over, so they stay on one line longer */
+@media (max-width: 1180px) {
+  .site-nav { gap: 4px 10px; }
+  .site-nav a { font-size: 0.9rem; }
+}
+/* "This page in …" as the language code: the full text would push the links onto a second and third line */
+@media (max-width: 1280px) {
+  .lang-hint-full { display: none; }
+  .lang-hint-short { display: inline; }
+  .lang-hint { padding: 6px 8px; }
+}
 
 @media (max-width: 820px) {
   body { font-size: 16px; }
@@ -556,6 +569,16 @@ pre.cms-code code { font-size: inherit; }
 .prose .news-draft { display: inline-block; padding: 0 8px; border: 1px solid var(--accent); border-radius: 999px; color: var(--accent); font-size: 0.8rem; }
 .news-post h1 { margin-bottom: 0.2em; }
 .news-feed a { color: var(--accent); }
+
+/* — Changelog — */
+.changelog .release { border-top: 1px solid var(--line); margin-top: 1.6em; }
+.changelog .release h2 { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin-top: 0.8em; }
+.changelog .release h2 a { color: inherit; }
+.changelog .release h2 time { font-weight: normal; }
+.changelog h3 { font-size: 1.05rem; margin: 1.2em 0 0.3em; }
+.changelog ul { padding-left: 1.2em; }
+/* long rules in `code` wrap instead of widening the page on a phone */
+.changelog code { overflow-wrap: anywhere; }
 
 /* Attached files in the report dialog */
 .fb-file-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }

@@ -2,7 +2,7 @@
 
 // Package i18n translates the converter's messages. The core (package webrules) writes notes, parse errors and the
 // "# …" comments of its output in Russian, the source language. messages.json is the catalog of all core strings with
-// Cyrillic (key: the first 10 hex digits of sha1 of the string, src: a Go format template with %s %d %v %q); it is
+// Cyrillic (key: the first 10 hex digits of sha1 of the string, src: a Go format template with %s %d %v %q %w); it is
 // generated from the sources (go generate) and a test keeps it in step. A language is one file <lang>.json:
 //
 //	{"name": "English", "cli": {"name": "message", …}, "notes": {"key": "text with {0} {1}", …}}
@@ -15,6 +15,7 @@ package i18n
 
 import (
 	"embed"
+	"io/fs"
 	"regexp"
 	"sort"
 	"strings"
@@ -44,44 +45,56 @@ type Dict struct {
 	Notes map[string]string `json:"notes"`
 }
 
-var (
+// Bundle is a catalog (messages.json) with its dictionaries (<lang>.json) in one directory. The package functions
+// use the converter's bundle; another program keeps its own catalog in the same form with NewBundle.
+type Bundle struct {
+	fsys   fs.FS
 	once   sync.Once
 	dicts  map[string]*Dict
 	msgCat []Message
 	tr     *translator
-)
+}
 
-func load() {
-	dicts = map[string]*Dict{}
-	ents, err := files.ReadDir(".")
+// NewBundle reads a catalog and its dictionaries from the top directory of fsys (on first use).
+func NewBundle(fsys fs.FS) *Bundle { return &Bundle{fsys: fsys} }
+
+var std = NewBundle(files)
+
+func (b *Bundle) load() {
+	b.dicts = map[string]*Dict{}
+	ents, err := fs.ReadDir(b.fsys, ".")
 	if err != nil {
 		panic(err)
 	}
 	for _, e := range ents {
-		b, err := files.ReadFile(e.Name())
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
+			continue
+		}
+		raw, err := fs.ReadFile(b.fsys, e.Name())
 		if err != nil {
 			panic(err)
 		}
 		if e.Name() == "messages.json" {
-			if msgCat, err = decodeCatalog(b); err != nil {
+			if b.msgCat, err = decodeCatalog(raw); err != nil {
 				panic("i18n: messages.json: " + err.Error())
 			}
 			continue
 		}
-		d, err := decodeDict(b)
+		d, err := decodeDict(raw)
 		if err != nil {
 			panic("i18n: " + e.Name() + ": " + err.Error())
 		}
-		dicts[strings.TrimSuffix(e.Name(), ".json")] = d
+		b.dicts[strings.TrimSuffix(e.Name(), ".json")] = d
 	}
-	tr = newTranslator(msgCat)
+	b.tr = newTranslator(b.msgCat, b.dicts)
 }
 
+func (b *Bundle) init() *Bundle { b.once.Do(b.load); return b }
+
 // Langs returns the codes of the available languages, sorted.
-func Langs() []string {
-	once.Do(load)
+func (b *Bundle) Langs() []string {
 	var l []string
-	for k := range dicts {
+	for k := range b.init().dicts {
 		l = append(l, k)
 	}
 	sort.Strings(l)
@@ -89,29 +102,18 @@ func Langs() []string {
 }
 
 // Has reports whether there is a dictionary for the language.
-func Has(lang string) bool {
-	once.Do(load)
-	_, ok := dicts[lang]
-	return ok
-}
+func (b *Bundle) Has(lang string) bool { _, ok := b.init().dicts[lang]; return ok }
 
 // Get returns the dictionary of a language (nil if there is none).
-func Get(lang string) *Dict {
-	once.Do(load)
-	return dicts[lang]
-}
+func (b *Bundle) Get(lang string) *Dict { return b.init().dicts[lang] }
 
-// Catalog returns the core strings catalog.
-func Catalog() []Message {
-	once.Do(load)
-	return msgCat
-}
+// Catalog returns the source strings catalog.
+func (b *Bundle) Catalog() []Message { return b.init().msgCat }
 
 // CLI returns a command line message in the language, in English when the language lacks it, or the key itself.
-func CLI(lang, key string) string {
-	once.Do(load)
+func (b *Bundle) CLI(lang, key string) string {
 	for _, l := range []string{lang, Fallback} {
-		if d := dicts[l]; d != nil {
+		if d := b.init().dicts[l]; d != nil {
 			if s, ok := d.CLI[key]; ok && s != "" {
 				return s
 			}
@@ -119,6 +121,42 @@ func CLI(lang, key string) string {
 	}
 	return key
 }
+
+// Text translates a source string; complete is false when part of it stayed in the source language.
+func (b *Bundle) Text(s, lang string) (string, bool) { return b.init().tr.translate(s, lang, 0) }
+
+// Output translates the "# …" comments of converter output.
+func (b *Bundle) Output(out, lang string) string {
+	if lang == Source || !hasCyr(out) {
+		return out
+	}
+	b.init()
+	lines := strings.Split(out, "\n")
+	for i, line := range lines {
+		m := commentRe.FindStringSubmatch(line)
+		if m == nil || !hasCyr(m[2]) {
+			continue
+		}
+		t, _ := b.tr.translate(m[2], lang, 0)
+		lines[i] = m[1] + t
+	}
+	return strings.Join(lines, "\n")
+}
+
+// Langs returns the codes of the converter's languages, sorted.
+func Langs() []string { return std.Langs() }
+
+// Has reports whether the converter has a dictionary for the language.
+func Has(lang string) bool { return std.Has(lang) }
+
+// Get returns the converter's dictionary of a language (nil if there is none).
+func Get(lang string) *Dict { return std.Get(lang) }
+
+// Catalog returns the core strings catalog.
+func Catalog() []Message { return std.Catalog() }
+
+// CLI returns a converter command line message (see Bundle.CLI).
+func CLI(lang, key string) string { return std.CLI(lang, key) }
 
 // FromLocale gives the language code of a POSIX locale ("ru_RU.UTF-8" → "ru"), "" for C / POSIX or an empty value.
 func FromLocale(l string) string {
@@ -132,33 +170,30 @@ func FromLocale(l string) string {
 	return l
 }
 
-// Text translates a core string; complete is false when part of it stayed in the source language.
-func Text(s, lang string) (string, bool) {
-	once.Do(load)
-	return tr.translate(s, lang, 0)
+// FromEnv picks the language of a command line tool the way other tools do: the first set variable of LC_ALL,
+// LC_MESSAGES, LANG names the locale; a locale language with a dictionary (has) gives that language, anything else —
+// no locale, C / POSIX, a language without a dictionary — gives English. One rule for htconv and hp-migrate.
+func FromEnv(getenv func(string) string, has func(string) bool) string {
+	for _, k := range []string{"LC_ALL", "LC_MESSAGES", "LANG"} {
+		if v := getenv(k); v != "" {
+			if l := FromLocale(v); l != "" && has(l) {
+				return l
+			}
+			return Fallback
+		}
+	}
+	return Fallback
 }
 
+// Text translates a core string; complete is false when part of it stayed in the source language.
+func Text(s, lang string) (string, bool) { return std.Text(s, lang) }
+
 // Output translates the "# …" comments of converter output.
-func Output(out, lang string) string {
-	once.Do(load)
-	if lang == Source || !hasCyr(out) {
-		return out
-	}
-	lines := strings.Split(out, "\n")
-	for i, line := range lines {
-		m := commentRe.FindStringSubmatch(line)
-		if m == nil || !hasCyr(m[2]) {
-			continue
-		}
-		t, _ := tr.translate(m[2], lang, 0)
-		lines[i] = m[1] + t
-	}
-	return strings.Join(lines, "\n")
-}
+func Output(out, lang string) string { return std.Output(out, lang) }
 
 var (
 	commentRe = regexp.MustCompile(`^(\s*#\s?)(.*)$`)
-	verbRe    = regexp.MustCompile(`%(%|[sdvq])`)
+	verbRe    = regexp.MustCompile(`%(%|[-+# 0-9.]*[sdvqwxf])`)
 	argRe     = regexp.MustCompile(`\{(\d+)((?:\|[^{}|]*)*)\}`)
 )
 
@@ -257,9 +292,11 @@ type translator struct {
 	plains    []plain // exact strings in catalog order (for the known tail)
 	templates []template
 	fragments []plain // exact strings of 6+ characters, longest first
+	dicts     map[string]*Dict
 }
 
-// templateRegex turns a Go format template into a regular expression: %s %v %q become lazy groups, %d a number.
+// templateRegex turns a Go format template into a regular expression: %d becomes a number, the other verbs (%s %v %q
+// %w, %.1f …) lazy groups.
 func templateRegex(src string) (*regexp.Regexp, int, int) {
 	var b strings.Builder
 	b.WriteString(`(?s)^`)
@@ -268,11 +305,11 @@ func templateRegex(src string) (*regexp.Regexp, int, int) {
 		lit := src[last:ix[0]]
 		b.WriteString(regexp.QuoteMeta(lit))
 		literal += len([]rune(lit))
-		switch src[ix[2]:ix[3]] {
-		case "%":
+		switch v := src[ix[2]:ix[3]]; {
+		case v == "%":
 			b.WriteString("%")
 			literal++
-		case "d":
+		case strings.HasSuffix(v, "d"):
 			b.WriteString(`(-?\d+)`)
 			args++
 		default:
@@ -288,8 +325,8 @@ func templateRegex(src string) (*regexp.Regexp, int, int) {
 	return regexp.MustCompile(b.String()), args, literal
 }
 
-func newTranslator(msgs []Message) *translator {
-	t := &translator{exact: map[string]string{}}
+func newTranslator(msgs []Message, dicts map[string]*Dict) *translator {
+	t := &translator{exact: map[string]string{}, dicts: dicts}
 	for _, m := range msgs {
 		re, args, literal := templateRegex(m.Src)
 		if args == 0 {
@@ -314,15 +351,21 @@ func (t *translator) translate(text, lang string, depth int) (string, bool) {
 	if lang == Source || !hasCyr(text) {
 		return text, true
 	}
-	d := dicts[lang]
+	d := t.dicts[lang]
 	if d == nil {
-		d = dicts[Fallback]
+		d = t.dicts[Fallback]
+	}
+	if d == nil {
+		return text, false
 	}
 	note := func(k string) string {
 		if s := d.Notes[k]; s != "" {
 			return s
 		}
-		return dicts[Fallback].Notes[k]
+		if f := t.dicts[Fallback]; f != nil {
+			return f.Notes[k]
+		}
+		return ""
 	}
 	if k, ok := t.exact[text]; ok && note(k) != "" {
 		return note(k), true

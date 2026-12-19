@@ -100,10 +100,17 @@ func envExpr(a []string) (string, bool) {
 		return "", false
 	}
 	n := strings.TrimPrefix(a[0], "$hp_e_")
-	if a[1] == "~" {
-		return fmt.Sprintf("%%{ENV:%s} == '%s' || %%{ENV:REDIRECT_%s} == '%s'", n, m[1], n, m[1]), true
+	// The flag of this pass wins; REDIRECT_X counts only when this pass set none (after [END] the rules do not run
+	// again), as ToNginx resets the variable at the start of server but keeps it over rewrite … last. An error page
+	// or DirectoryIndex request that sets its own label must not match the label of the request before it.
+	e := fmt.Sprintf("%%{ENV:%s} == '%s' || -z %%{ENV:%s} && %%{ENV:REDIRECT_%s} == '%s'", n, m[1], n, n, m[1])
+	if m[1] == "" {
+		e = fmt.Sprintf("-z %%{ENV:%s} && -z %%{ENV:REDIRECT_%s}", n, n)
 	}
-	return fmt.Sprintf("%%{ENV:%s} != '%s' && %%{ENV:REDIRECT_%s} != '%s'", n, m[1], n, m[1]), true
+	if a[1] == "~" {
+		return "(" + e + ")", true
+	}
+	return "!(" + e + ")", true
 }
 
 var (
@@ -1309,6 +1316,9 @@ type expEntry struct {
 	mask, typ, val string // typ: space-separated types (two for js); val: "access plus N seconds" or off
 	ext            string // "|"-separated extensions for by-type entries
 	cond           string // ap_expr of an "off" entry by a condition other than the file name (<If>)
+	env            string // ap_expr of a lifetime by a translation flag ($hp_e_X, e.g. the location label): set by
+	// RewriteRule [E=] after <If> sections merge, so it goes as Header Cache-Control, like ToApache's location expires
+	sec int64 // the lifetime of an env entry in seconds
 	// with cond and typ: a type's lifetime within a subdirectory, <If cond> ExpiresByType </If>
 }
 
@@ -1416,6 +1426,13 @@ func (c *acv) ownExpires(ds []NDirective) []NDirective {
 					}
 				}
 			}
+		} else if t, ok := envExpr(a); ok {
+			n, err := strconv.ParseInt(strings.TrimSuffix(v, "s"), 10, 64)
+			if mod || err != nil || n <= 0 || !strings.HasSuffix(v, "s") {
+				bad = true
+				continue
+			}
+			ent.env, ent.sec = t, n
 		} else if t, ok := c.condTerm(a, false); ok && len(a) == 3 && a[0] == "$uri" {
 			// a lifetime or "off" by path, e.g. a subdirectory: if ($uri ~ "^/dir(?:/|$)") { set $hp_exp "3600s"; }
 			ent.cond = t
@@ -1438,7 +1455,11 @@ func (c *acv) ownExpires(ds []NDirective) []NDirective {
 	for i, x := range ents {
 		for _, y := range ents[i+1:] {
 			// a lifetime <If> also turns ExpiresActive back on, so a later <FilesMatch> "off" would lose too
-			if x.cond != "" && y.cond == "" && (y.val != "off" || x.val != "off") {
+			if x.cond != "" && y.cond == "" && y.env == "" && (y.val != "off" || x.val != "off") {
+				bad = true
+			}
+			// Header Cache-Control wins over any mod_expires lifetime, so nothing may follow it
+			if x.env != "" && y.env == "" {
 				bad = true
 			}
 		}
@@ -1495,7 +1516,7 @@ func (c *acv) ownExpires(ds []NDirective) []NDirective {
 		}
 		ok := true
 		for _, y := range ents[i+1:] {
-			if y.val != "off" && (y.ext == "" || extOverlap(x.ext, y.ext)) {
+			if y.val != "off" && y.env == "" && (y.ext == "" || extOverlap(x.ext, y.ext)) {
 				ok = false
 			}
 		}
@@ -1508,6 +1529,13 @@ func (c *acv) ownExpires(ds []NDirective) []NDirective {
 		}
 	}
 	for _, x := range ents {
+		if x.env != "" {
+			e := "expr=" + x.env
+			lines = append(lines, "Header unset Cache-Control "+aq(e),
+				"Header always set Cache-Control "+aq("max-age="+strconv.FormatInt(x.sec, 10))+" "+aq(andExpr(e, okStatus)),
+				"Header unset Expires "+aq(e))
+			continue
+		}
 		if x.cond != "" {
 			// "ExpiresActive On": an earlier "off" by condition must not keep the lifetime off
 			in := []string{"    ExpiresActive On", "    ExpiresDefault " + aq(x.val)}
@@ -2494,6 +2522,15 @@ func (c *acv) ownAuth(ds []NDirective) []NDirective {
 	}
 	if end < 0 {
 		return ds
+	}
+	protected, inIf := false, false
+	for _, e := range ents {
+		protected = protected || e.realm != ""
+		inIf = inIf || e.expr != "" || (e.dir != "/" && !c.o.Split)
+	}
+	if protected && inIf {
+		// like a location <If> with a password: DirectoryIndex subrequests to missing files go without one
+		c.authAny = true
 	}
 	for _, e := range ents {
 		lines := []string{"AuthType None", "Require all granted"}
