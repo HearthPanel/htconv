@@ -7,6 +7,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- `README.ru.md`: the README in Russian, with a language switch at the top of both files. A test keeps the
+  outline, commands, links and tables of the two in step. Release archives include both.
+
 ## [0.3.0] - 2026-12-19
 
 ### Added
