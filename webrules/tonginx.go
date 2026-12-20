@@ -36,6 +36,10 @@ type Options struct {
 	// block at the start of the output. The RewriteMap directive itself only exists in server config, never in
 	// .htaccess, so the table is supplied separately. Without a table the reference goes to a note.
 	Maps map[string]*Map
+	// AuthFiles maps an AuthUserFile path to the password file already placed on the target (the panel carried it over):
+	// the new path goes to auth_basic_user_file without the «path from the old server» note. A key equal to its value
+	// marks a file written for this server.
+	AuthFiles map[string]string
 }
 
 // Values of Options.NginxTarget.
@@ -82,6 +86,17 @@ func ToNginx(dirs []*Dir, o Options) Result {
 			c := *d
 			c.Rules = rs
 			d = &c
+		}
+		if rs := slices.DeleteFunc(slices.Clone(d.Rules), ownSubreqRule); len(rs) < len(d.Rules) {
+			// ToApache's subrequest rules: nginx has no subrequests, so they never fire — dropped without a note
+			// (the next round would otherwise report them as rules that never apply).
+			c := *d
+			c.Rules = rs
+			d = &c
+			g.ownApache = true
+		}
+		if slices.ContainsFunc(d.Rules, ownServiceEnv) {
+			g.ownApache = true
 		}
 		g.dirs = append(g.dirs, d)
 	}
@@ -602,6 +617,7 @@ type gen struct {
 	o             Options
 	plainNoted    bool               // the NginxPlain note is already there
 	encSlashNoted bool               // the note on %2F in the path (AllowEncodedSlashes) is already there
+	ownApache     bool               // the input is ToApache's output (its service rules found): the source was nginx
 	hdrVar        map[*Header]string // conditional header variables chosen in advance for the error page (errHeaders)
 	expNote       map[int]string     // notes on cache expiry after an internal rewrite: index in notes → target
 	piScripts     []string           // scripts of PATH_INFO targets (Options.PHPPass): they get their own location
@@ -843,6 +859,15 @@ func (g *gen) access() {
 	}
 }
 
+// authFile is the password file path on the target: Options.AuthFiles or the path as written; placed — the file
+// is already there.
+func (g *gen) authFile(f string) (string, bool) {
+	if n, ok := g.o.AuthFiles[f]; ok {
+		return n, true
+	}
+	return f, false
+}
+
 // auth handles directory password protection. auth_basic and auth_basic_user_file accept variables, and «off» for
 // auth_basic disables the check, so the directory is chosen by the original URL at the server level, as in Apache
 // (the password is checked before mod_rewrite), and a deeper directory overrides its parent.
@@ -934,13 +959,19 @@ func (g *gen) auth() {
 		return // only protection removal, no protection itself
 	}
 	g.line("set $hp_auth off;")
+	first, _ = g.authFile(first)
+	old := false // a password file from the old server: only then the note about the panel's own auth_basic
 	g.line("set $hp_authf %s;", q(first))
 	for _, d := range on {
 		g.from(d.File, max(d.Auth.At, d.Auth.Valid))
 		set := "set $hp_auth off;"
 		if d.Auth.Valid > 0 {
-			set = fmt.Sprintf("set $hp_auth %s; set $hp_authf %s;", q(d.Auth.Name), q(d.Auth.File))
-			g.note(d.File, d.Auth.At, "AuthUserFile %s — путь с прежнего сервера: перенесите файл паролей и поправьте путь (формат htpasswd общий)", d.Auth.File)
+			file, placed := g.authFile(d.Auth.File)
+			set = fmt.Sprintf("set $hp_auth %s; set $hp_authf %s;", q(d.Auth.Name), q(file))
+			if !placed {
+				old = true
+				g.note(d.File, d.Auth.At, "AuthUserFile %s — путь с прежнего сервера: перенесите файл паролей и поправьте путь (формат htpasswd общий)", d.Auth.File)
+			}
 		}
 		if d.Path == "/" {
 			g.line("%s", set)
@@ -954,8 +985,12 @@ func (g *gen) auth() {
 		g.from(x.d.File, max(x.a.Valid, x.a.Off))
 		set := "set $hp_auth off;"
 		if x.a.Valid > x.a.Off {
-			set = fmt.Sprintf("set $hp_auth %s; set $hp_authf %s;", q(x.name), q(x.file))
-			if x.a.File != "" {
+			file, placed := g.authFile(x.file)
+			set = fmt.Sprintf("set $hp_auth %s; set $hp_authf %s;", q(x.name), q(file))
+			if !placed {
+				old = true
+			}
+			if x.a.File != "" && !placed {
 				g.note(x.d.File, x.a.Valid, "AuthUserFile %s — путь с прежнего сервера: перенесите файл паролей и поправьте путь (формат htpasswd общий)", x.file)
 			}
 		}
@@ -964,6 +999,9 @@ func (g *gen) auth() {
 	}
 	g.line("auth_basic $hp_auth;")
 	g.line("auth_basic_user_file $hp_authf;")
+	if !old {
+		return // the panel carried the files over: the protection is the panel's own
+	}
 	nf, nl := "", 0
 	if len(on) > 0 {
 		nf, nl = on[0].File, max(on[0].Auth.At, on[0].Auth.Valid)
@@ -1010,6 +1048,34 @@ func (g *gen) effRules(d *Dir) []Rule {
 		return append(append([]Rule{}, rules...), pr...)
 	}
 	return append(append([]Rule{}, pr...), rules...)
+}
+
+// ownSubreqRule recognizes ToApache's subrequest rules: «RewriteCond %{IS_SUBREQ} =true» with
+// «RewriteRule ^ - [E=HP_LOC:,E=HP_PFX:]» (location selected anew for a subrequest) or «[E=HP_SUBLOC:%{ENV:HP_LOC}]»
+// (the subrequest's location for Header conditions). Only these exact forms: a rule of the site on IS_SUBREQ keeps its note.
+func ownSubreqRule(r Rule) bool {
+	if len(r.Conds) != 1 || r.Pattern != "^" || r.Negate || r.Subst != "-" || len(r.F.Other) > 0 || r.F.R != 0 ||
+		r.F.L || r.F.End || r.F.NC || r.F.QSA || r.F.QSD || r.F.NE || r.F.F || r.F.G || r.F.Chain || r.F.NS || r.F.DPI || r.F.Skip != 0 {
+		return false
+	}
+	c := r.Conds[0]
+	if c.Test != "%{IS_SUBREQ}" || c.Pattern != "=true" || c.Negate || c.NoCase || c.Or || c.Bad {
+		return false
+	}
+	e := strings.Join(r.F.Env, ",")
+	return e == "HP_LOC:,HP_PFX:" || e == "HP_SUBLOC:%{ENV:HP_LOC}"
+}
+
+// ownServiceEnv: the rule sets one of ToApache's service labels (location selection HP_LOC / HP_PFX / HP_SUBLOC,
+// the repeated-pass marker HP_SRV) — the file is ToApache's output.
+func ownServiceEnv(r Rule) bool {
+	return slices.ContainsFunc(r.F.Env, func(e string) bool {
+		switch strings.ToUpper(parseEnvFlag(e).name) {
+		case "HP_LOC", "HP_PFX", "HP_SUBLOC", "HP_SRV":
+			return true
+		}
+		return false
+	})
 }
 
 // uriEnvName is ToApache's carrier of the current path within one pass of the rules (see ownUriEnv).
@@ -1161,7 +1227,8 @@ func (g *gen) rewrites() {
 			g.note(d.File, rules[0].Line, "RewriteEngine выключен — правила каталога не действуют и не переводятся")
 			continue
 		}
-		if !g.encSlashNoted {
+		if !g.encSlashNoted && !g.ownApache {
+			// The note is not given for ToApache's own output: its source was nginx, which decodes %2F as well.
 			// Apache answers 404 to an encoded «/» in the path before any rules (AllowEncodedSlashes Off, the default);
 			// nginx decodes %2F into «/» and hands the request to the rules. A server-wide check would break sites
 			// that need %2F, so the translation only tells how to add it.

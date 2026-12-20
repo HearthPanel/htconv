@@ -1,7 +1,7 @@
 ---
 title: "htconv 0.3: what's new since the first release"
 description: "Localized notes, a faster site, more rules converted automatically, and round trips that no longer grow."
-date: 2026-12-19
+date: 2026-12-19T12:05:44+02:00
 ---
 htconv converts `.htaccess` rules to nginx configuration and back — on the website or from the command line. Since
 the first release we have shipped 0.2 and 0.3; here are the highlights.

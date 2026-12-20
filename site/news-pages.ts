@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-// News: news/<slug>.<lang>.md, one file per language, front matter (title, description, date, draft) and a small subset of
+// News: news/<slug>.<lang>.md, one file per language, front matter (title, description, date — YYYY-MM-DD or ISO 8601
+// with the time and the zone, 2026-12-19T13:21:56+02:00, that orders entries of one day; draft) and a small subset of
 // Markdown (## / ### headings, paragraphs, "- " lists, **bold**, `code`, [text](url)). Pages: news/ (the list),
 // news/<slug>.html (an entry), news/feed.xml (Atom); the same in ru/news/. A draft (draft: true) is built only in preview, dev and
 // tests: the root build, the offline archive and npm run dates leave it out, and without published entries there are no news
@@ -22,8 +23,10 @@ export interface NewsText {
 
 export interface NewsPost {
   slug: string
-  /** YYYY-MM-DD; a draft may have none yet. */
+  /** YYYY-MM-DD as written (the day shown on the page); a draft may have none yet. */
   date?: string
+  /** The moment of publication in UTC, 2026-12-19T11:21:56Z: the order and the feeds; midnight UTC for a date alone. */
+  published?: string
   draft: boolean
   text: Record<string, NewsText>
 }
@@ -101,7 +104,22 @@ export function markdown(src: string, link?: (url: string) => string): string {
   return out.join('\n')
 }
 
-/** All entries in news/, newest first (drafts without a date first). Every entry is in every language and checked. */
+const DATE_RE = /^(\d{4}-\d{2}-\d{2})(?:T([01]\d|2[0-3]):([0-5]\d)(?::([0-5]\d))?(Z|[+-](?:[01]\d|2[0-3]):[0-5]\d))?$/
+
+/**
+ * A news date: YYYY-MM-DD (midnight UTC) or YYYY-MM-DDTHH:MM[:SS] with Z or ±HH:MM. Returns the day as written and the
+ * moment in UTC (2026-12-19T11:21:56Z); undefined for anything else, a day that does not exist included.
+ */
+export function parseNewsDate(s: string): { date: string; published: string } | undefined {
+  const m = DATE_RE.exec(s)
+  if (!m) return undefined
+  const day = new Date(`${m[1]}T00:00:00Z`)
+  if (Number.isNaN(day.getTime()) || day.toISOString().slice(0, 10) !== m[1]) return undefined
+  const at = m[2] === undefined ? day : new Date(`${m[1]}T${m[2]}:${m[3]}:${m[4] ?? '00'}${m[5]}`)
+  return { date: m[1], published: at.toISOString().replace('.000Z', 'Z') }
+}
+
+/** All entries in news/, newest first by the moment of publication (drafts without a date first). Every entry is in every language and checked. */
 export function loadNews(langs: readonly string[], from = dir): NewsPost[] {
   if (!existsSync(from)) return []
   const files = readdirSync(from).filter((f) => f.endsWith('.md'))
@@ -123,18 +141,27 @@ export function loadNews(langs: readonly string[], from = dir): NewsPost[] {
       const { meta, body } = parseFrontMatter(readFileSync(resolve(from, file), 'utf8'), file)
       for (const k of Object.keys(meta)) if (!['title', 'description', 'date', 'draft'].includes(k)) throw new Error(`news: ${file}: unknown key "${k}"`)
       if (!meta.title || !meta.description || !body.trim()) throw new Error(`news: ${file}: title, description and text are required`)
-      if (meta.date && !/^\d{4}-\d{2}-\d{2}$/.test(meta.date)) throw new Error(`news: ${file}: date is YYYY-MM-DD`)
+      if (meta.date && !parseNewsDate(meta.date))
+        throw new Error(`news: ${file}: date is YYYY-MM-DD or YYYY-MM-DDTHH:MM[:SS] with Z or ±HH:MM`)
       if (meta.draft && !['true', 'false'].includes(meta.draft)) throw new Error(`news: ${file}: draft is true or false`)
       const d = meta.draft === 'true'
-      if (draft !== undefined && (draft !== d || date !== (meta.date || undefined))) throw new Error(`news: ${slug}: date and draft differ between languages`)
+      if (draft !== undefined && (draft !== d || date !== (meta.date || undefined)))
+        throw new Error(`news: ${slug}: date and draft differ between languages`)
       draft = d
       date = meta.date || undefined
       text[lang] = { title: meta.title, description: meta.description, body }
     }
     if (!draft && !date) throw new Error(`news: ${slug}: a published entry needs a date`)
-    posts.push({ slug, date, draft: draft!, text })
+    const when = date ? parseNewsDate(date)! : undefined
+    posts.push({ slug, ...(when ?? {}), draft: draft!, text })
   }
-  return posts.sort((a, b) => (b.date ?? '9999').localeCompare(a.date ?? '9999') || a.slug.localeCompare(b.slug))
+  const key = (p: NewsPost) => p.published ?? '9999'
+  return posts.sort((a, b) => key(b).localeCompare(key(a)) || a.slug.localeCompare(b.slug))
+}
+
+/** The moment of publication for the feeds and meta tags, 2026-12-19T11:21:56Z; day (midnight UTC) for a draft without a date. */
+export function newsStamp(p: NewsPost, day?: string): string {
+  return p.published ?? `${p.date ?? day}T00:00:00Z`
 }
 
 export function newsFile(slug: string): string {
@@ -154,6 +181,9 @@ export function newsDate(date: string, lang: string): string {
 
 type Need = (key: string) => string
 
+/** Link to the language's feed (relative to news/). */
+const feedLinks = (need: Need) => `<a href="feed.xml" type="application/atom+xml">${esc(need('news.feed'))}</a>`
+
 function stamp(p: NewsPost, lang: string, need: Need): string {
   const parts = []
   if (p.date) parts.push(`<time datetime="${p.date}">${esc(newsDate(p.date, lang))}</time>`)
@@ -167,7 +197,7 @@ export function newsListHtml(posts: NewsPost[], lang: string, need: Need): strin
     const t = newsText(p, lang)
     return `<li><a href="${p.slug}.html">${esc(t.title)}</a><p class="news-meta">${stamp(p, lang, need)}</p><span>${esc(t.description)}</span></li>`
   })
-  return `<ul class="cms-list news-list">\n${items.join('\n')}\n</ul>\n<p class="news-feed"><a href="feed.xml" type="application/atom+xml">${esc(need('news.feed'))}</a> · <a href="../changelog.html">${esc(need('news.changelog'))}</a></p>`
+  return `<ul class="cms-list news-list">\n${items.join('\n')}\n</ul>\n<p class="news-feed">${feedLinks(need)} · <a href="../changelog.html">${esc(need('news.changelog'))}</a></p>`
 }
 
 /** Site address "/x" from a page in news/: up one level, in the same language. */
@@ -183,7 +213,7 @@ export function newsPageHtml(p: NewsPost, lang: string, need: Need): string {
     `<p class="news-meta">${stamp(p, lang, need)}</p>`,
     markdown(t.body, fromNews),
     '</article>',
-    `<p class="news-feed"><a href="./">${esc(need('news.all'))}</a> · <a href="feed.xml" type="application/atom+xml">${esc(need('news.feed'))}</a> · <a href="../changelog.html">${esc(need('news.changelog'))}</a></p>`,
+    `<p class="news-feed"><a href="./">${esc(need('news.all'))}</a> · ${feedLinks(need)} · <a href="../changelog.html">${esc(need('news.changelog'))}</a></p>`,
   ].join('\n')
 }
 
@@ -194,7 +224,7 @@ export function newsPageHtml(p: NewsPost, lang: string, need: Need): string {
 export function newsFeed(posts: NewsPost[], lang: string, need: Need, site: string, icon: string, day: string): string {
   const list = `${site}news/`
   const abs = (url: string) => (url.startsWith('/') ? `${site}${url.slice(1)}` : url)
-  const time = (p: NewsPost) => `${p.date ?? day}T00:00:00Z`
+  const time = (p: NewsPost) => newsStamp(p, day)
   const updated = posts.map(time).sort().at(-1) ?? `${day}T00:00:00Z`
   const entries = posts.map((p) => {
     const t = newsText(p, lang)

@@ -9,6 +9,19 @@
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-20
+
+### Исправлено
+
+- `htconv convert -h` и неверный ключ выводят строку использования на языке вывода:
+  `Использование: htconv convert [ключи] ПУТЬ|-`, по-английски `Usage: htconv convert [flags] PATH|-`, вместо
+  английского `Usage of convert:` из Go.
+- Обратный перевод собственного `.htaccess` конвертера в nginx проходит без лишних заметок: его правила подзапросов
+  (`RewriteCond %{IS_SUBREQ} =true` с `E=HP_LOC:,E=HP_PFX:` или `E=HP_SUBLOC:%{ENV:HP_LOC}`) убираются без заметки —
+  подзапросов в nginx нет, — и нет заметки о `%2F` в пути: источником был nginx. Узнаются только эти
+  точные формы: правило самого сайта на `IS_SUBREQ` заметку сохраняет.
+- В русской справке `htconv convert` значения ключей по умолчанию — по-русски: `(по умолчанию …)` вместо `(default …)`.
+
 ## [0.3.1] - 2026-12-19
 
 ### Добавлено
@@ -225,7 +238,8 @@
 - Командная строка `htconv convert` для Linux, macOS и Windows (amd64, arm64).
 - Сайт <https://htconv.dev> с конвертером на WebAssembly и его офлайн-версия.
 
-[Unreleased]: https://github.com/HearthPanel/htconv/compare/v0.3.1...HEAD
+[Unreleased]: https://github.com/HearthPanel/htconv/compare/v0.3.2...HEAD
+[0.3.2]: https://github.com/HearthPanel/htconv/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/HearthPanel/htconv/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/HearthPanel/htconv/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/HearthPanel/htconv/compare/v0.1.0...v0.2.0

@@ -219,3 +219,7 @@ const mapsHeaderGen = "# Блоки map уровня http (вне server). В He
 // mapsHeader is the explanation before the map blocks at the start of the output.
 const mapsHeader = "# Таблицы RewriteMap — блоки map уровня http (вне server). В HearthPanel вставьте вывод в «Свои директивы»\n" +
 	"# как есть: панель сама вынесет их на уровень http. В своём nginx перенесите их в http { … }.\n"
+
+// MapsHeaders are the explanations ToNginx puts before the map blocks: a panel that moves the maps to the http level
+// itself (hp-migrate import) removes them from the text.
+var MapsHeaders = []string{mapsHeader, mapsHeaderGen}

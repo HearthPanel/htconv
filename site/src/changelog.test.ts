@@ -65,6 +65,12 @@ describe('changelog parsing', () => {
     expect(() => parseChangelog('## [1.0.0]\n\n- item\n')).toThrow(/outside a section/)
   })
 
+  it('HTML: Unreleased is left out even with items', () => {
+    const html = changelogHtml(parseChangelog(sample.replace('## [Unreleased]\n', '## [Unreleased]\n\n### Fixed\n\n- soon\n')), 'en')
+    expect(html).not.toContain('Unreleased')
+    expect(html).not.toContain('soon')
+  })
+
   it('HTML: an empty Unreleased is left out, code is escaped, links go to the repository', () => {
     const html = changelogHtml(log, 'en')
     expect(html).not.toContain('Unreleased')

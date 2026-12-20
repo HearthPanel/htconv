@@ -1,7 +1,7 @@
 ---
 title: "htconv 0.3.1: fixes for converting back to .htaccess"
 description: "Password-protected sites, error pages and cache lifetimes convert back correctly; the README and the changelog in Russian."
-date: 2026-12-19
+date: 2026-12-19T13:21:56+02:00
 ---
 htconv 0.3.1 is a bugfix release. It changes what you get when you convert nginx back to `.htaccess`, most of all the
 converter's own nginx output (a second round).

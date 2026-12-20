@@ -1367,3 +1367,22 @@ func TestSSLRequireSSL(t *testing.T) {
 		t.Errorf("второй круг меняет nginx:\n%s\n---\n%s", n3.Text, n5.Text)
 	}
 }
+
+// ToApache's own service rules (subrequest location reset, HP_SUBLOC) are dropped on the way back without notes, and
+// so is the %2F note (the source was nginx); a site's own IS_SUBREQ rule keeps its note.
+func TestOwnApacheServiceQuiet(t *testing.T) {
+	a := toA(t, "location ~ \\.txt$ { add_header X-T 1; }\nlocation /admin/ { add_header X-A 1; }\nlocation = /x { return 302 /y; }\n", ApacheOptions{})
+	if !strings.Contains(a.Text, "%{IS_SUBREQ}") {
+		t.Fatalf("нет служебных правил подзапроса:\n%s", a.Text)
+	}
+	r := conv(t, Options{}, "/", a.Text)
+	for _, w := range []string{"никогда не выполняются", "HP_LOC", "HP_PFX", "HP_SUBLOC", "AllowEncodedSlashes"} {
+		if noteWith(r, w) != 0 {
+			t.Errorf("заметка %q на служебных строках: %+v", w, r.Notes)
+		}
+	}
+	r = conv(t, Options{}, "/", "RewriteEngine On\nRewriteCond %{IS_SUBREQ} =true\nRewriteRule ^ - [E=SUB:1]\nRewriteRule ^a$ /b [L]\n")
+	if noteWith(r, "никогда не выполняются") != 1 || noteWith(r, "AllowEncodedSlashes") != 1 {
+		t.Errorf("правило сайта на IS_SUBREQ должно остаться с заметкой: %+v", r.Notes)
+	}
+}

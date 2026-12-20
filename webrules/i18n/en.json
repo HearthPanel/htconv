@@ -4,6 +4,8 @@
     "builtin": "a regex location of the source server outside the converted text, e.g. '\\.php$' (repeatable)",
     "busy": "%s already exist(s) — not overwriting or merging; move the rules by hand or print them without --out",
     "dirs": "--from apache --to nginx or --from nginx --to apache",
+    "flagDefault": "(default %s)",
+    "flagsUsage": "Usage: %s [flags] PATH|-",
     "from": "apache (an .htaccess file, or a site directory with all its .htaccess files) or nginx (server-level directives)",
     "front": "front controller of the target site, e.g. /index.php: the same FallbackResource is not converted",
     "headersMore": "the target nginx has headers-more (more_set_headers); same as --nginx headers-more",

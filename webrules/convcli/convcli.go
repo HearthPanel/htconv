@@ -14,6 +14,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -36,6 +37,21 @@ const (
 type msgs func(key string) string
 
 func messages(lang Lang) msgs { return func(k string) string { return i18n.CLI(lang, k) } }
+
+// flagDefaultRe is the flag package's "(default …)" note at the end of a flag description.
+var flagDefaultRe = regexp.MustCompile(`(?m) \(default (.+)\)$`)
+
+// printDefaults is fl.PrintDefaults with the "(default …)" note in the help language (format: "(по умолчанию %s)").
+func printDefaults(fl *flag.FlagSet, format string) {
+	out := fl.Output()
+	var b strings.Builder
+	fl.SetOutput(&b)
+	fl.PrintDefaults()
+	fl.SetOutput(out)
+	fmt.Fprint(out, flagDefaultRe.ReplaceAllStringFunc(b.String(), func(s string) string {
+		return " " + fmt.Sprintf(format, flagDefaultRe.FindStringSubmatch(s)[1])
+	}))
+}
 
 // LangFromEnv picks the language by the locale (i18n.FromEnv): ru_RU.UTF-8 → ru; no locale, C / POSIX or a language
 // without a dictionary → English, without a warning (--lang warns, a locale does not).
@@ -82,7 +98,8 @@ type multiFlag []string
 func (m *multiFlag) String() string     { return strings.Join(*m, ",") }
 func (m *multiFlag) Set(v string) error { *m = append(*m, v); return nil }
 
-// Run parses flags and translates; name is the command name for the flags help ("rules convert", "convert"); lang
+// Run parses flags and translates; name is the full command for the flags help ("hp-migrate rules convert",
+// "htconv convert"); lang
 // is the default language, --lang overrides it. Exit codes: 0 done, 1 read, parse or write error, 2 invalid arguments.
 func Run(lang Lang, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	lang = PickLang(lang, args, stderr)
@@ -90,6 +107,10 @@ func Run(lang Lang, name string, args []string, stdin io.Reader, stdout, stderr 
 	tr := func(s string) string { t, _ := i18n.Text(s, lang); return t }
 	fl := flag.NewFlagSet(name, flag.ContinueOnError)
 	fl.SetOutput(stderr)
+	fl.Usage = func() {
+		fmt.Fprintf(fl.Output(), m("flagsUsage")+"\n", name)
+		printDefaults(fl, m("flagDefault"))
+	}
 	fl.String("lang", "", fmt.Sprintf(m("lang"), Langs()))
 	from := fl.String("from", "", m("from"))
 	to := fl.String("to", "", m("to"))

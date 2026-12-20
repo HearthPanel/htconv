@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { inlineMd, loadNews, markdown, nestLinks, newsDate, parseFrontMatter, type NewsPost } from '../news-pages.ts'
+import { inlineMd, loadNews, markdown, nestLinks, newsDate, parseFrontMatter, parseNewsDate, type NewsPost } from '../news-pages.ts'
 import { LANG_CODES, NEWS, allPages, feedOf, newsFor, pageFile, pageUrl, renderHtml, newsPageSource, sitemap } from '../html-plugin.ts'
 
 const root = resolve(import.meta.dirname, '..')
@@ -36,6 +36,16 @@ describe('news Markdown', () => {
     )
   })
 
+  it('dates: a day alone is midnight UTC, a time with Z or an offset is turned to UTC', () => {
+    expect(parseNewsDate('2026-12-19')).toEqual({ date: '2026-12-19', published: '2026-12-19T00:00:00Z' })
+    expect(parseNewsDate('2026-12-19T13:21:56+02:00')).toEqual({ date: '2026-12-19', published: '2026-12-19T11:21:56Z' })
+    expect(parseNewsDate('2026-12-19T01:30-05:00')).toEqual({ date: '2026-12-19', published: '2026-12-19T06:30:00Z' })
+    expect(parseNewsDate('2026-12-19T00:30+02:00')).toEqual({ date: '2026-12-19', published: '2026-12-18T22:30:00Z' })
+    expect(parseNewsDate('2026-12-19T10:05Z')?.published).toBe('2026-12-19T10:05:00Z')
+    for (const bad of ['2026-12-19T13:21', '2026-12-19 13:21Z', '2026-02-30', '2026-12-19T24:00Z', '2026-12-19T10:05+2', '19.12.2026'])
+      expect(parseNewsDate(bad), bad).toBeUndefined()
+  })
+
   it('date in the reader’s language', () => {
     expect(newsDate('2026-12-19', 'en')).toBe('December 19, 2026')
     expect(newsDate('2026-12-19', 'ru')).toMatch(/^19 декабря 2026/)
@@ -61,6 +71,33 @@ describe('news entries', () => {
     file('b.ru.md', 'title: Б\ndescription: Д\ndraft: true')
     // drafts without a date first, then the newest
     expect(loadNews(LANG_CODES, dir).map((p) => p.slug)).toEqual(['b', 'a'])
+    // one day: the later moment first (zones count), a date alone is midnight UTC
+    file('c.en.md', 'title: C\ndescription: D\ndate: 2026-01-02T09:30:00Z')
+    file('c.ru.md', 'title: В\ndescription: Д\ndate: 2026-01-02T09:30:00Z')
+    file('d.en.md', 'title: D\ndescription: D\ndate: 2026-01-02T11:05+02:00')
+    file('d.ru.md', 'title: Г\ndescription: Д\ndate: 2026-01-02T11:05+02:00')
+    // d: 11:05 at +02:00 is 09:05 UTC, earlier than c
+    expect(loadNews(LANG_CODES, dir).map((p) => [p.slug, p.date, p.published])).toEqual([
+      ['b', undefined, undefined],
+      ['c', '2026-01-02', '2026-01-02T09:30:00Z'],
+      ['d', '2026-01-02', '2026-01-02T09:05:00Z'],
+      ['a', '2026-01-02', '2026-01-02T00:00:00Z'],
+    ])
+    file('d.ru.md', 'title: Г\ndescription: Д\ndate: 2026-01-02T11:06+02:00')
+    expect(() => loadNews(LANG_CODES, dir)).toThrow(/date and draft differ between languages/)
+    file('d.ru.md', 'title: Г\ndescription: Д\ndate: 2026-01-02T11:05')
+    expect(() => loadNews(LANG_CODES, dir)).toThrow(/date is YYYY-MM-DD or YYYY-MM-DDTHH:MM/)
+    file('d.ru.md', 'title: Г\ndescription: Д\ndate: 2026-01-02\ntime: 11:05')
+    expect(() => loadNews(LANG_CODES, dir)).toThrow(/unknown key "time"/)
+  })
+
+  it('the site\'s entries: a later release of the same day comes first', () => {
+    const slugs = loadNews(LANG_CODES).map((p) => p.slug)
+    expect(slugs.indexOf('htconv-0-3-1')).toBeLessThan(slugs.indexOf('htconv-0-3'))
+    const feed = feedOf(loadNews(LANG_CODES), 'ru', prod)
+    expect(feed.indexOf('htconv-0-3-1.html')).toBeLessThan(feed.indexOf('htconv-0-3.html'))
+    const stamps = [...feed.matchAll(/<published>([^<]+)<\/published>/g)].map((m) => m[1])
+    expect(new Set(stamps).size).toBe(stamps.length)
   })
 
   it('drafts only in preview, dev and tests', () => {
@@ -127,8 +164,22 @@ describe('news pages', () => {
     // the newest of the dates; a draft without a date counts as the build day
     expect(feed).toContain('<updated>2026-12-21T00:00:00Z</updated>')
     expect(feed).toContain('<content type="html">&lt;p&gt;Привет&lt;/p&gt;</content>')
+    // entries of one day get distinct times, the newest one sets the feed's <updated>
+    const timed = feedOf([{ ...post, slug: 'x-2', published: '2026-12-20T11:21:56Z' }, { ...post, published: '2026-12-20T10:05:44Z' }], 'en', prod)
+    expect(timed).toContain('<published>2026-12-20T11:21:56Z</published>')
+    expect(timed).toContain('<published>2026-12-20T10:05:44Z</published>')
+    expect(timed).toMatch(/<\/icon>\n {2}<entry>\n {4}<title>X<\/title>\n.*x-2\.html/)
+    expect(timed.match(/<updated>[^<]+<\/updated>/)![0]).toBe('<updated>2026-12-20T11:21:56Z</updated>')
     expect(feed).toContain('<icon>https://htconv.dev/favicon.svg</icon>')
     const links = feedOf([{ ...post, text: { ...post.text, en: { ...post.text.en, body: '[a](/cms.html)' } } }], 'en', prod)
     expect(links).toContain('&lt;a href="https://htconv.dev/cms.html"&gt;')
+  })
+
+  it('the Atom feed is announced in the head of news pages only', () => {
+    const list = renderHtml(src, 'en', prod)
+    expect(list).toContain('<link rel="alternate" type="application/atom+xml" title="htconv news" href="https://htconv.dev/news/feed.xml">')
+    expect(list).not.toContain('application/rss+xml')
+    const how = renderHtml(readFileSync(resolve(root, 'how-it-works.html'), 'utf8'), 'en', prod)
+    expect(how).not.toContain('application/atom+xml')
   })
 })

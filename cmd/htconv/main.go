@@ -34,7 +34,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	switch args[0] {
 	case "convert":
-		return convcli.Run(lang, "convert", args[1:], stdin, stdout, stderr)
+		return convcli.Run(lang, "htconv convert", args[1:], stdin, stdout, stderr)
 	case "version", "--version":
 		fmt.Fprintf(stdout, "htconv %s\n", version)
 		return 0

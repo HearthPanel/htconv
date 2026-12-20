@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // The changelog page (changelog.html, ru/changelog.html): built from CHANGELOG.md / CHANGELOG.<lang>.md of the repository
 // on every build, so the site never differs from the file. The format is Keep a Changelog: "## [x.y.z] - date" releases,
-// "### Added" sections, "- " items with "  - " nested ones, link definitions "[x.y.z]: url" at the end. An empty
-// [Unreleased] is left out; a release still dated {{DATE}} (the export fills it in) is shown without a date.
+// "### Added" sections, "- " items with "  - " nested ones, link definitions "[x.y.z]: url" at the end.
+// [Unreleased] is left out: the site shows what was released, and the page does not change with every fix. A release
+// still dated {{DATE}} (the export fills it in) is shown without a date.
 
 import { existsSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
@@ -119,12 +120,12 @@ export function changeInline(s: string): string {
   return inlineMd(auto, (url) => (url.startsWith('/') || url.startsWith('#') ? url : `${REPO_FILES}${url}`))
 }
 
-/** The releases as HTML (inside <main>): what a visitor reads. An empty Unreleased is left out. */
+/** The releases as HTML (inside <main>): what a visitor reads. Unreleased and empty releases are left out. */
 export function changelogHtml(log: Changelog, lang: string): string {
   const out: string[] = []
   for (const r of log.releases) {
     const empty = !r.intro.length && !r.sections.some((s) => s.items.length)
-    if (empty) continue
+    if (empty || r.version === 'Unreleased') continue
     const id = `v${r.version}`.replace(/[^A-Za-z0-9.-]/g, '-')
     const name = r.link ? `<a href="${attr(r.link)}" rel="noopener">${esc(r.version)}</a>` : esc(r.version)
     const date = r.date ? ` <time class="news-meta" datetime="${r.date}">${esc(newsDate(r.date, lang))}</time>` : ''

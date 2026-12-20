@@ -13,7 +13,7 @@ import { formatDates, pageHash, resolveDates, today, type DatesFile } from './sr
 import { CMS_ID_RE, cmsEngine, cmsFile, cmsListHtml, cmsPageHtml, cmsRules, cmsText, convertCms, loadCms, plainText, type CmsPage } from './cms-pages.ts'
 import { examplesFor } from './src/core/examples.ts'
 import { changelogFile, changelogHtml, loadChangelog } from './changelog-pages.ts'
-import { loadNews, nestLinks, newsFeed, newsFile, newsListHtml, newsPageHtml, newsText, NEWS_SLUG_RE, type NewsPost } from './news-pages.ts'
+import { loadNews, nestLinks, newsFeed, newsFile, newsListHtml, newsPageHtml, newsStamp, newsText, NEWS_SLUG_RE, type NewsPost } from './news-pages.ts'
 
 const root = import.meta.dirname
 
@@ -147,7 +147,7 @@ export function seoHead(page: string, lang: LangCode, dict: Record<string, strin
     ...LANG_CODES.map((l) => `<link rel="alternate" hreflang="${l}" href="${pageUrl(page, l, cfg.base)}">`),
     `<link rel="alternate" hreflang="x-default" href="${pageUrl(page, 'en', cfg.base)}">`,
     `<meta property="og:type" content="${post ? 'article' : 'website'}">`,
-    ...(post?.date ? [`<meta property="article:published_time" content="${post.date}">`] : []),
+    ...(post?.date ? [`<meta property="article:published_time" content="${newsStamp(post)}">`] : []),
     '<meta property="og:site_name" content="htconv">',
     `<meta property="og:title" content="${attr(title)}">`,
     `<meta property="og:description" content="${attr(desc)}">`,
@@ -245,7 +245,7 @@ export function seoHead(page: string, lang: LangCode, dict: Record<string, strin
           inLanguage: lang,
           url,
           mainEntityOfPage: url,
-          ...(post.date ? { datePublished: post.date } : {}),
+          ...(post.date ? { datePublished: newsStamp(post) } : {}),
           image,
           author: { '@type': 'Organization', name: 'HearthPanel' },
           publisher: { '@type': 'Organization', name: 'HearthPanel' },

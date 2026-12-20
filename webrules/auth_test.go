@@ -17,6 +17,16 @@ func TestAuthToNginx(t *testing.T) {
 	hasNote(t, r, "путь с прежнего сервера")
 }
 
+// A password file the panel already placed on the target: its path, no note about the old server.
+func TestAuthToNginxPlacedFile(t *testing.T) {
+	r := conv(t, Options{AuthFiles: map[string]string{"/home/u/.htpasswd": "/home/n/conf/web/d/hp-migrate-0.htpasswd"}},
+		"/sub", "AuthType Basic\nAuthName \"Closed area\"\nAuthUserFile /home/u/.htpasswd\nRequire valid-user")
+	has(t, r, `set $hp_authf "/home/n/conf/web/d/hp-migrate-0.htpasswd";`,
+		`if ($uri ~ "^/sub(?:/|$)") { set $hp_auth "Closed area"; set $hp_authf "/home/n/conf/web/d/hp-migrate-0.htpasswd"; }`)
+	hasNot(t, r, "/home/u/.htpasswd")
+	noNote(t, r, "путь с прежнего сервера")
+}
+
 func TestAuthToNginxPanel(t *testing.T) {
 	r := conv(t, Options{PanelAuth: true},
 		"/sub", "AuthType Basic\nAuthName X\nAuthUserFile /p\nRequire valid-user")

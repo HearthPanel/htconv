@@ -9,6 +9,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-20
+
+### Fixed
+
+- `htconv convert -h` and a wrong flag print the usage line in the language of the output:
+  `Usage: htconv convert [flags] PATH|-`, in Russian `Использование: htconv convert [ключи] ПУТЬ|-`, instead of Go's
+  English `Usage of convert:`.
+- Converting the converter's own `.htaccess` back to nginx is quiet: its subrequest rules
+  (`RewriteCond %{IS_SUBREQ} =true` with `E=HP_LOC:,E=HP_PFX:` or `E=HP_SUBLOC:%{ENV:HP_LOC}`) are dropped without a
+  note, as nginx has no subrequests, and there is no note on `%2F` in the path, as the source was nginx. Only these
+  exact forms are recognized: a site's own rule on `IS_SUBREQ` keeps its note.
+- The Russian help of `htconv convert` shows flag defaults in Russian: `(по умолчанию …)` instead of `(default …)`.
+
 ## [0.3.1] - 2026-12-19
 
 ### Added
@@ -217,7 +230,8 @@ First public release.
 - `htconv convert` command line for Linux, macOS and Windows (amd64, arm64).
 - Website <https://htconv.dev> with the converter in WebAssembly, and its offline version.
 
-[Unreleased]: https://github.com/HearthPanel/htconv/compare/v0.3.1...HEAD
+[Unreleased]: https://github.com/HearthPanel/htconv/compare/v0.3.2...HEAD
+[0.3.2]: https://github.com/HearthPanel/htconv/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/HearthPanel/htconv/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/HearthPanel/htconv/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/HearthPanel/htconv/compare/v0.1.0...v0.2.0

@@ -4,6 +4,8 @@
     "builtin": "регулярный location сервера-источника вне переводимого текста, например '\\.php$' (можно несколько)",
     "busy": "уже есть %s — не перезаписываю и не сливаю; перенесите правила вручную или выведите их без --out",
     "dirs": "--from apache --to nginx или --from nginx --to apache",
+    "flagDefault": "(по умолчанию %s)",
+    "flagsUsage": "Использование: %s [ключи] ПУТЬ|-",
     "from": "apache (файл .htaccess или каталог сайта со всеми .htaccess) или nginx (директивы уровня server)",
     "front": "фронт-контроллер сайта назначения, например /index.php: такой же FallbackResource не переводится",
     "headersMore": "в nginx назначения есть headers-more (more_set_headers); то же, что --nginx headers-more",

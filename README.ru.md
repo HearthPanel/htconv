@@ -83,8 +83,8 @@ nginx, сделанная текущим конвертером, и заметк
 
 ```sh
 sha256sum -c SHA256SUMS --ignore-missing
-tar -xzf htconv-0.3.1-linux-amd64.tar.gz
-sudo install htconv-0.3.1-linux-amd64/htconv /usr/local/bin/
+tar -xzf htconv-0.3.2-linux-amd64.tar.gz
+sudo install htconv-0.3.2-linux-amd64/htconv /usr/local/bin/
 ```
 
 Или соберите его с Go 1.27+:

@@ -86,6 +86,19 @@ test('Russian entry, language switch and links inside the text', async ({ page }
   await expect(page).toHaveURL(new RegExp(`/preview/news/${first}\\.html$`))
 })
 
+test('newer entries first: list and feed of every language (0.3.1 above 0.3 of the same day)', async ({ page, request }) => {
+  for (const dir of ['', 'ru/']) {
+    await page.goto(`./${dir}news/`)
+    const order = await page.locator('.news-list li a').evaluateAll((as) => as.map((a) => a.getAttribute('href')))
+    expect(order.indexOf('htconv-0-3-1.html')).toBeGreaterThanOrEqual(0)
+    expect(order.indexOf('htconv-0-3-1.html')).toBeLessThan(order.indexOf('htconv-0-3.html'))
+    const feed = await (await request.get(`./${dir}news/feed.xml`)).text()
+    expect(feed.indexOf('/htconv-0-3-1.html')).toBeLessThan(feed.indexOf('/htconv-0-3.html'))
+    const stamps = [...feed.matchAll(/<published>([^<]+)<\/published>/g)].map((m) => m[1])
+    expect(new Set(stamps).size).toBe(stamps.length)
+  }
+})
+
 test('Atom feed of every language, linked from the pages', async ({ page, request }) => {
   for (const dir of ['', 'ru/']) {
     await page.goto(`./${dir}news/`)
