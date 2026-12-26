@@ -1,6 +1,7 @@
 package webrules
 
 import (
+	"fmt"
 	"regexp"
 	"slices"
 	"strings"
@@ -12,11 +13,12 @@ import (
 // nginx tries exact keys first (case-insensitively), then regexes in order with the first match winning; written in
 // reverse order — regexes from the last to the first, exact keys last — the last rule that matches decides the same way.
 type vmap struct {
-	line int
-	src  string
-	def  string
-	keys []vkey
-	gen  int // setGen at the last rules written; -1: none yet
+	line  int
+	src   string
+	def   string
+	keys  []vkey
+	gen   int // setGen at the last rules written; -1: none yet
+	again int // rules written after the first time
 }
 
 // capRefRe — a capture of a regex key ($1, ${2}) in a map value: Apache conditions cannot hand it on, so such a map is
@@ -28,6 +30,9 @@ var (
 
 // bigMapKeys — above this many keys the rules of a map get a note: each request goes through all of them
 const bigMapKeys = 200
+
+// maxMapAgain — so many rules a map may give when its source is set again and again
+const maxMapAgain = 20000
 
 type vkey struct {
 	key, val string
@@ -68,6 +73,11 @@ func (c *acv) mapUse(name string, m *vmap) (string, error) {
 	ref := "%{ENV:" + name + "}"
 	if m.gen >= 0 && !c.srcChanged(m) {
 		return ref, nil
+	}
+	if m.gen >= 0 {
+		if m.again += len(m.keys) + 1; m.again > maxMapAgain {
+			return "", fmt.Errorf("variable $%s is not converted", name)
+		}
 	}
 	src, err := c.aval(m.src, 0, m.line)
 	if err != nil {
@@ -121,7 +131,9 @@ func (c *acv) mapUse(name string, m *vmap) (string, error) {
 			return "", err
 		}
 		x := acond{test: src, pat: k.key}
-		if !k.re {
+		if k.re {
+			x.pat = rePat(k.key)
+		} else {
 			x.pat = "=" + k.key
 			if k.key == "" {
 				x.pat = "^$"
@@ -133,9 +145,10 @@ func (c *acv) mapUse(name string, m *vmap) (string, error) {
 		rs = append(rs, rule{x, v})
 	}
 	if len(m.keys) > bigMapKeys {
-		c.noteOnce(m.line, "bigmap:"+name, "map $%s на %d %s: в .htaccess это %d %s, и Apache проверяет их все на каждом запросе; "+
-			"для большой таблицы быстрее RewriteMap в настройках виртуального хоста (в .htaccess его объявлять нельзя)",
-			name, len(m.keys), ruPlural(len(m.keys), "ключ", "ключа", "ключей"), len(m.keys)+1, ruPlural(len(m.keys)+1, "правило", "правила", "правил"))
+		c.noteOnce(m.line, "bigmap:"+name, "map $%s with %d %s: in .htaccess this is %d %s, and Apache checks all of "+
+			"them on every request; for a large table RewriteMap in the virtual host configuration is faster (it cannot "+
+			"be declared in .htaccess)",
+			name, len(m.keys), plural(len(m.keys), "key", "keys"), len(m.keys)+1, plural(len(m.keys)+1, "rule", "rules"))
 	}
 	c.emit(m.line, nil, "^", "-", []string{"E=" + name + ":" + d})
 	for _, r := range rs {
@@ -167,13 +180,10 @@ func (c *acv) mapReads(v string) bool {
 	return false
 }
 
-// ruPlural picks the Russian form for n: one (1, 21, 101), few (2–4, 22–24) or many (5–20, 25…).
-func ruPlural(n int, one, few, many string) string {
-	switch n10, n100 := n%10, n%100; {
-	case n10 == 1 && n100 != 11:
+// plural picks the English form for n: one (n == 1) or other. The dictionaries carry their own forms ({N|…}).
+func plural(n int, one, other string) string {
+	if n == 1 {
 		return one
-	case n10 >= 2 && n10 <= 4 && (n100 < 12 || n100 > 14):
-		return few
 	}
-	return many
+	return other
 }

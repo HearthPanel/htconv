@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -35,6 +36,27 @@ func TestConvertStdinNginx(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "/new") {
 		t.Errorf("output:\n%s", out.String())
+	}
+}
+
+// The files are written inside the directory only: a link of the site's owner does not lead them elsewhere.
+func TestOutStaysInside(t *testing.T) {
+	root, other := t.TempDir(), t.TempDir()
+	if err := os.Symlink(other, filepath.Join(root, "stats")); err != nil {
+		t.Skip(err)
+	}
+	var out, errb bytes.Buffer
+	in := strings.NewReader("location /stats/ { charset utf-8; }\n")
+	code := run([]string{"convert", "--from", "nginx", "--to", "apache", "--layout", "dirs", "--out", root, "-"}, in, &out, &errb)
+	if fs, _ := os.ReadDir(other); code == 0 || len(fs) > 0 {
+		t.Errorf("exit %d, %d files outside: %s", code, len(fs), errb.String())
+	}
+	in = strings.NewReader("location /docs/ { charset utf-8; }\n")
+	if code := run([]string{"convert", "--from", "nginx", "--to", "apache", "--layout", "dirs", "--out", root, "-"}, in, &out, &errb); code != 0 {
+		t.Fatalf("exit %d: %s", code, errb.String())
+	}
+	if _, err := os.Stat(filepath.Join(root, "docs", ".htaccess")); err != nil {
+		t.Error(err)
 	}
 }
 
@@ -101,5 +123,66 @@ func TestLangOutput(t *testing.T) {
 	errb.Reset()
 	if run([]string{"convert", "-h"}, nil, &out, &errb); !strings.Contains(errb.String(), "notes and output comments: en, ru") {
 		t.Errorf("convert -h: %q", errb.String())
+	}
+}
+
+// Rules behind a symbolic link are not read, and the notes say so.
+func TestLinkedRules(t *testing.T) {
+	root, other := t.TempDir(), t.TempDir()
+	os.WriteFile(filepath.Join(root, ".htaccess"), []byte("Redirect 301 /old /new\n"), 0o644)
+	os.MkdirAll(filepath.Join(other, "logs", "a"), 0o755)
+	os.MkdirAll(filepath.Join(other, "plain"), 0o755)
+	os.WriteFile(filepath.Join(other, "logs", "a", ".htaccess"), []byte("Require all denied\n"), 0o644)
+	os.MkdirAll(filepath.Join(root, "x"), 0o755)
+	for l, to := range map[string]string{"logs": "logs", "plain": "plain", "x/.htaccess": "logs/a/.htaccess", "gone": "gone"} {
+		if err := os.Symlink(filepath.Join(other, to), filepath.Join(root, l)); err != nil {
+			t.Skip(err)
+		}
+	}
+	var out, errb bytes.Buffer
+	if code := run([]string{"convert", "--from", "apache", "--to", "nginx", root}, nil, &out, &errb); code != 0 {
+		t.Fatalf("exit %d: %s", code, errb.String())
+	}
+	for _, l := range []string{"logs", "x/.htaccess"} {
+		if !strings.Contains(errb.String(), " "+l+": a symbolic link") {
+			t.Errorf("no note about %s:\n%s", l, errb.String())
+		}
+	}
+	if n := strings.Count(errb.String(), "a symbolic link"); n != 2 {
+		t.Errorf("%d notes:\n%s", n, errb.String())
+	}
+}
+
+// JSON holds UTF-8 only: a byte outside it in a regex becomes \xNN, which nginx compares as the same byte.
+func TestJSONBytes(t *testing.T) {
+	in := strings.NewReader("<Files \"\xe0\xf5.sql\">\nRequire all denied\n</Files>\nHeader set X-A \"\xe0\"\n")
+	var out, errb bytes.Buffer
+	if code := run([]string{"convert", "--from", "apache", "--to", "nginx", "--json", "-"}, in, &out, &errb); code != 0 {
+		t.Fatalf("exit %d: %s", code, errb.String())
+	}
+	var r struct {
+		Text  string
+		Notes []struct{ Text string }
+	}
+	if err := json.Unmarshal(out.Bytes(), &r); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(r.Text, `\xe0\xf5`) || len(r.Notes) != 1 || !strings.Contains(r.Notes[0].Text, "outside UTF-8") {
+		t.Errorf("%s\n%v", r.Text, r.Notes)
+	}
+}
+
+// Errors carry names from the site: no control characters reach the terminal.
+func TestErrorsPrintable(t *testing.T) {
+	for _, a := range [][]string{{"apache", "nginx"}, {"nginx", "apache"}} {
+		var out, errb bytes.Buffer
+		in := strings.NewReader("\x1b[2Jx {\n<a\x1b[2J\n")
+		if code := run([]string{"convert", "--from", a[0], "--to", a[1], "-"}, in, &out, &errb); code == 0 || strings.Contains(errb.String(), "\x1b") {
+			t.Errorf("exit %d: %q", code, errb.String())
+		}
+	}
+	var out, errb bytes.Buffer
+	if run([]string{"convert", "--from", "apache", "--to", "nginx", "/no\x1b[2J"}, nil, &out, &errb); strings.Contains(errb.String(), "\x1b") {
+		t.Errorf("%q", errb.String())
 	}
 }

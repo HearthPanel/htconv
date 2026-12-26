@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { expect, test } from '@playwright/test'
 
 const HTACCESS = `RewriteEngine On
@@ -171,6 +173,52 @@ test('a late answer of the core does not overwrite a newer one', async ({ page }
   await expect(page.locator('#output')).toHaveValue(/rewrite "\^\/second/)
   await page.waitForTimeout(400)
   await expect(page.locator('#output')).not.toHaveValue(/\/first/)
+})
+
+test('a text that crashes the core leaves no earlier result behind, and the next text converts', async ({ page }) => {
+  // the parsers have limits now, so the crash is played: the worker answers this text the way it answers a failed call
+  await page.addInitScript(() => {
+    const W = window.Worker
+    window.Worker = class extends W {
+      postMessage(msg: { type: string; id?: number }) {
+        if (msg.type === 'call' && JSON.stringify(msg).includes('crash-the-core')) {
+          const data = { type: 'error', id: msg.id, error: 'Maximum call stack size exceeded' }
+          setTimeout(() => this.dispatchEvent(new MessageEvent('message', { data })))
+        } else super.postMessage(msg)
+      }
+    } as typeof Worker
+  })
+  await page.goto('./')
+  await expect(page.locator('#status')).not.toHaveText(/Loading/)
+  const input = page.locator('#input')
+  await page.getByRole('radio', { name: 'nginx → .htaccess' }).check()
+  await input.fill('location = /old { return 301 /new; }')
+  await expect(page.locator('#output')).toHaveValue(/\/new/)
+  await expect(page.locator('#copy')).toBeEnabled()
+  await input.fill('location = /crash-the-core { return 301 /x; }')
+  await expect(page.locator('#status')).toHaveText(/The converter failed on this text/, { timeout: 30_000 })
+  await expect(page.locator('#output')).toHaveValue('')
+  await expect(page.locator('#copy')).toBeDisabled()
+  await expect(page.locator('#download')).toBeDisabled()
+  await input.fill('location = /a { return 301 /b; }')
+  await expect(page.locator('#output')).toHaveValue(/\/b/, { timeout: 15_000 })
+  // a direction switch still works
+  await page.getByRole('radio', { name: '.htaccess → nginx' }).check()
+  await expect(input).toHaveValue(/\/b/)
+})
+
+test('blocks nested too deep are an ordinary error, not a crash', async ({ page }) => {
+  await page.goto('./')
+  await expect(page.locator('#status')).not.toHaveText(/Loading/)
+  await page.getByRole('radio', { name: 'nginx → .htaccess' }).check()
+  // set directly: typing 800 KB takes minutes
+  await page.locator('#input').evaluate((el: HTMLTextAreaElement) => {
+    el.value = 'a{'.repeat(400_000)
+    el.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  await expect(page.locator('body')).toContainText(/more than 64 nested blocks/, { timeout: 15_000 })
+  await expect(page.locator('body')).not.toContainText(/The converter failed on this text/)
+  await expect(page.locator('#output')).toHaveValue('')
 })
 
 test('a direction switch while the core is busy carries the fresh answer and keeps text typed after the click', async ({ page }) => {
@@ -485,4 +533,20 @@ test('RewriteMap tables in Russian', async ({ page }) => {
   await page.locator('#map-input').setInputFiles({ name: 'table.txt', mimeType: 'text/plain', buffer: Buffer.from('old1 /new1\n') })
   await expect(page.locator('#maps-list .map-row').getByRole('textbox', { name: 'Имя' })).toHaveValue('redirs')
   await expect(page.locator('#maps-list .map-info')).toHaveText('table.txt · ключей: 1')
+})
+
+test('files that are not in UTF-8 are named and not loaded', async ({ page }, info) => {
+  const root = info.outputPath('old-site')
+  mkdirSync(join(root, 'docs'), { recursive: true })
+  writeFileSync(join(root, '.htaccess'), 'Redirect 301 /a /b\n')
+  // a name with "\u00e9" in ISO-8859-1
+  writeFileSync(join(root, 'docs/.htaccess'), Buffer.concat([Buffer.from('<Files "'), Buffer.from([0x72, 0xe9, 0x73, 0x75, 0x6d, 0xe9]), Buffer.from('.xls">\nRequire all denied\n</Files>\n')]))
+  await page.goto('./')
+  await expect(page.locator('#status')).not.toHaveText(/Loading/)
+  await page.getByRole('radio', { name: 'Several files' }).check()
+  await page.locator('#folder-input').setInputFiles(root)
+  await expect(page.locator('#folder-status')).toContainText('.htaccess files loaded: 1. Not loaded, not in UTF-8: /docs/.htaccess.')
+  await expect(page.locator('.file-card')).toHaveCount(1)
+  await page.locator('#map-input').setInputFiles({ name: 'names.txt', mimeType: 'text/plain', buffer: Buffer.from([0xee, 0xf2, 0x20, 0xf7]) })
+  await expect(page.locator('#maps-status')).toHaveText('names.txt is not in UTF-8 — not loaded. Save it in UTF-8 and load it again.')
 })

@@ -37,23 +37,23 @@ func (g *gen) extras() {
 		root := d.Path == "/"
 		if !root {
 			if d.Charset != "" {
-				g.note(d.File, d.CharsetAt, "AddDefaultCharset в подкаталоге %s: у nginx charset — на location; перенесите вручную", d.Path)
+				g.note(d.File, d.CharsetAt, "AddDefaultCharset in subdirectory %s: nginx sets charset per location; move it manually", d.Path)
 			}
 			for _, m := range d.Charsets {
-				g.note(d.File, m.Line, "AddCharset в подкаталоге %s: у nginx charset — на location; перенесите вручную", d.Path)
+				g.note(d.File, m.Line, "AddCharset in subdirectory %s: nginx sets charset per location; move it manually", d.Path)
 			}
 			for _, m := range d.Types {
-				g.note(d.File, m.Line, "AddType в подкаталоге %s: у nginx types — на location; перенесите вручную", d.Path)
+				g.note(d.File, m.Line, "AddType in subdirectory %s: nginx sets types per location; move it manually", d.Path)
 			}
 			for _, m := range d.Encodings {
-				g.note(d.File, m.Line, "AddEncoding в подкаталоге %s: перенесите вручную (add_header Content-Encoding в location)", d.Path)
+				g.note(d.File, m.Line, "AddEncoding in subdirectory %s: move it manually (add_header Content-Encoding in a location)", d.Path)
 			}
 			for _, m := range d.Deflate {
 				dir := "AddOutputFilterByType"
 				if slices.Contains(m.Exts, "*") {
 					dir = "SetOutputFilter"
 				}
-				g.note(d.File, m.Line, "%s DEFLATE в подкаталоге %s: у nginx gzip — на location; перенесите вручную", dir, d.Path)
+				g.note(d.File, m.Line, "%s DEFLATE in subdirectory %s: nginx sets gzip per location; move it manually", dir, d.Path)
 			}
 		} else {
 			g.mimeTypes(d)
@@ -66,7 +66,7 @@ func (g *gen) extras() {
 				g.from(d.File, d.ETagOff)
 				g.line("etag off;")
 			} else {
-				g.note(d.File, d.ETagOff, "FileETag None в подкаталоге %s: у nginx etag — на location; перенесите вручную", d.Path)
+				g.note(d.File, d.ETagOff, "FileETag None in subdirectory %s: nginx sets etag per location; move it manually", d.Path)
 			}
 		}
 		if d.Indexes > 0 {
@@ -74,7 +74,7 @@ func (g *gen) extras() {
 				g.from(d.File, d.Indexes)
 				g.line("autoindex on;")
 			} else {
-				g.note(d.File, d.Indexes, "Options +Indexes в подкаталоге %s: список файлов у nginx включается в location; перенесите вручную", d.Path)
+				g.note(d.File, d.Indexes, "Options +Indexes in subdirectory %s: nginx enables listings per location; move it manually", d.Path)
 			}
 		}
 	}
@@ -105,30 +105,43 @@ type dirExp struct {
 }
 
 func (g *gen) expCfg(d *Dir) expCfg {
-	var chain []*Dir
-	for x := d; x != nil; x = g.parent(x, func(*Dir) bool { return true }) {
-		chain = append([]*Dir{x}, chain...)
+	if c, ok := g.expCfgs[d]; ok {
+		return c
 	}
 	var c expCfg
-	for _, x := range chain {
-		if x.ExpiresOn != 0 {
-			c.active = x.ExpiresOn > 0
-		}
-		for i := range x.Expires {
-			e := dirExp{x, x.Expires[i]}
-			if e.Type == "" {
-				c.def = &e
-				continue
-			}
-			kept := c.types[:0:0]
-			for _, t := range c.types {
-				if t.Type != e.Type {
-					kept = append(kept, t)
-				}
-			}
-			c.types = append(kept, e)
+	if p := g.parent(d, func(*Dir) bool { return true }); p != nil {
+		c = g.expCfg(p)
+	}
+	if d.ExpiresOn != 0 {
+		c.active = d.ExpiresOn > 0
+	}
+	last := map[string]int{}
+	for i, e := range d.Expires {
+		if e.Type == "" {
+			c.def = &dirExp{d, e}
+		} else {
+			last[e.Type] = i
 		}
 	}
+	if len(last) > 0 {
+		g.spend(len(c.types) + len(d.Expires))
+		types := make([]dirExp, 0, len(c.types)+len(last))
+		for _, t := range c.types {
+			if _, own := last[t.Type]; !own {
+				types = append(types, t)
+			}
+		}
+		for i, e := range d.Expires {
+			if e.Type != "" && last[e.Type] == i {
+				types = append(types, dirExp{d, e})
+			}
+		}
+		c.types = types
+	}
+	if g.expCfgs == nil {
+		g.expCfgs = map[*Dir]expCfg{}
+	}
+	g.expCfgs[d] = c
 	return c
 }
 
@@ -155,6 +168,9 @@ func (g *gen) filesExp(d *Dir) []struct {
 	}
 	return out
 }
+
+// modifiedRe is a generated line that sets a «modified» lifetime (and not a regular expression of the site with such text).
+var modifiedRe = regexp.MustCompile(`(set \$hp_ex[pr] )"modified ([0-9]+s)";`)
 
 func expVal(sec int64, mod bool) string {
 	v := fmt.Sprintf("%ds", sec)
@@ -204,11 +220,11 @@ func (g *gen) expires() {
 	for _, d := range rel {
 		if !activeUnder(d) {
 			for _, e := range d.Expires {
-				once(d, e.Line, "срок кэша без ExpiresActive On не действует — не переведён")
+				once(d, e.Line, "cache expiry without ExpiresActive On has no effect — not converted")
 			}
 			for _, f := range d.ExpiresOff {
 				if f.Default {
-					once(d, f.Line, "срок кэша без ExpiresActive On не действует — не переведён")
+					once(d, f.Line, "cache expiry without ExpiresActive On has no effect — not converted")
 				}
 			}
 		}
@@ -243,7 +259,7 @@ func (g *gen) expires() {
 		sub.from(d.File, at)
 		if c.def != nil {
 			dd := c.def.d
-			once(dd, c.def.Line, "ExpiresDefault: nginx ставит срок и ответам PHP, даже если приложение задало свой Expires — проверьте страницы")
+			once(dd, c.def.Line, "ExpiresDefault: nginx also sets the expiry on PHP responses, even if the application set its own Expires — check your pages")
 			v := q(expVal(c.def.Seconds, c.def.Modified))
 			sub.gate("ex", region, "set $hp_exp "+v+";")
 			rd.gate("exr", region, "set $hp_exr "+v+";")
@@ -264,18 +280,19 @@ func (g *gen) expires() {
 			rd.gate("exr", conds, "set $hp_exr "+v+";")
 			rdUsed = true
 		}
+		g.spend(4 * len(c.types))
 		for _, e := range c.types {
 			dd := e.d
 			ext, ok := g.typeExt(e.Type)
 			if !ok {
-				once(dd, e.Line, "ExpiresByType %s: расширения файлов этого типа неизвестны — не переведено", e.Type)
+				once(dd, e.Line, "ExpiresByType %s: file extensions for this type are unknown — not converted", e.Type)
 				continue
 			}
 			v := q(expVal(e.Seconds, e.Modified))
 			if e.Type == "text/html" {
 				// In Apache a PHP page is a text/html response: otherwise nginx would give it ExpiresDefault (h5bp: a year).
 				ext += "|php"
-				once(dd, e.Line, "ExpiresByType text/html: у nginx срок ставится файлам .html/.htm и .php по прямому адресу, страницам за фронт-контроллером (rewrite на index.php) — нет")
+				once(dd, e.Line, "ExpiresByType text/html: nginx sets the expiry for .html/.htm and .php files requested directly, but not for pages behind the front controller (rewrite to index.php)")
 				rd.gate("exr", region, "set $hp_exr "+v+";")
 				rdUsed = true
 			}
@@ -317,6 +334,7 @@ func (g *gen) expires() {
 			if e.Def != nil {
 				c.def = &dirExp{d, *e.Def}
 			}
+			g.spend((1 + len(e.Types)) * len(c.types))
 			for _, t := range e.Types {
 				c.types = slices.DeleteFunc(slices.Clone(c.types), func(x dirExp) bool { return x.Type == t.Type })
 				c.types = append(c.types, dirExp{d, t})
@@ -362,17 +380,17 @@ func (g *gen) expires() {
 	// from both «modification» goes from the access time (a note). A redirect has no file: Apache sets no header for a
 	// «modification» lifetime there, while nginx would count from the access time — off.
 	body, exr := sub.b.String(), rd.b.String()
-	exr = regexp.MustCompile(`"modified [0-9]+s"`).ReplaceAllString(exr, "off")
+	exr = modifiedRe.ReplaceAllString(exr, "${1}off;")
 	directive := "expires $hp_exp;"
-	if strings.Contains(body, `"modified `) {
-		body = strings.ReplaceAll(body, `"modified `, `"`)
+	if modifiedRe.MatchString(body) {
+		body = modifiedRe.ReplaceAllString(body, `${1}"${2}";`)
 		if regexp.MustCompile(`set \$hp_exp "[0-9]+s"`).MatchString(sub.b.String()) {
 			mixed := map[string]bool{}
 			for _, d := range rel {
 				for _, e := range d.Expires {
 					if k := fmt.Sprintf("%s:%d", d.File, e.Line); e.Modified && !mixed[k] {
 						mixed[k] = true
-						g.note(d.File, e.Line, "срок от изменения файла вместе со сроками от времени запроса: у nginx основа срока одна на весь server (expires modified) — этот срок переведён от времени запроса")
+						g.note(d.File, e.Line, "an expiry from the file's modification time together with expiries from the request time: nginx has one base for the whole server (expires modified) — this expiry is converted from the request time")
 					}
 				}
 			}
@@ -383,13 +401,13 @@ func (g *gen) expires() {
 					}
 					if k := fmt.Sprintf("%s:%d", d.File, e.Def.Line); !mixed[k] {
 						mixed[k] = true
-						g.note(d.File, e.Def.Line, "срок от изменения файла вместе со сроками от времени запроса: у nginx основа срока одна на весь server (expires modified) — этот срок переведён от времени запроса")
+						g.note(d.File, e.Def.Line, "an expiry from the file's modification time together with expiries from the request time: nginx has one base for the whole server (expires modified) — this expiry is converted from the request time")
 					}
 				}
 				for _, f := range d.ExpiresOff {
 					if k := fmt.Sprintf("%s:%d", d.File, f.Line); f.Default && f.Modified && !mixed[k] {
 						mixed[k] = true
-						g.note(d.File, f.Line, "срок от изменения файла вместе со сроками от времени запроса: у nginx основа срока одна на весь server (expires modified) — этот срок переведён от времени запроса")
+						g.note(d.File, f.Line, "an expiry from the file's modification time together with expiries from the request time: nginx has one base for the whole server (expires modified) — this expiry is converted from the request time")
 					}
 				}
 			}
@@ -398,7 +416,7 @@ func (g *gen) expires() {
 		}
 	}
 	if rdUsed {
-		g.exr = "# срок кэша для редиректов (у Apache — по типу text/html), до правил rewrite\n" +
+		g.exr = "# cache expiry for redirects (Apache uses the text/html type), before the rewrite rules\n" +
 			"set $hp_exr off;\n" + exr + "set $hp_exp $hp_exr;\n"
 	}
 	g.m = sub.m
@@ -417,7 +435,7 @@ func (g *gen) expires() {
 func (g *gen) ccGates() {
 	for _, c := range g.ccOff {
 		// In Apache, Header set Cache-Control replaces mod_expires' Cache-Control; nginx needs no second header.
-		g.line("# Header set Cache-Control вместо срока кэша")
+		g.line("# Header set Cache-Control instead of a cache expiry")
 		g.gate("ex", c, "set $hp_exp off;")
 	}
 	for _, e := range g.ccExp {
@@ -501,6 +519,19 @@ var mimeTypes = map[string][]string{
 // but people write them anyway; then it is an unknown type).
 // typeExt is mimeExt with the root's AddType applied: extensions AddType gave to another type are out, its own are in.
 func (g *gen) typeExt(t string) (string, bool) {
+	if x, ok := g.typeExts[t]; ok {
+		return x, x != ""
+	}
+	x, ok := g.typeExtOf(t)
+	if g.typeExts == nil {
+		g.typeExts = map[string]string{}
+	}
+	g.typeExts[t] = x
+	return x, ok
+}
+
+func (g *gen) typeExtOf(t string) (string, bool) {
+	g.spend(1 + len(g.rootTypes()))
 	var own, other []string
 	for _, m := range g.rootTypes() {
 		if m.Value == t {
@@ -627,10 +658,10 @@ func (g *gen) encTypeLocs() {
 	for _, k := range order {
 		if c := from[k] + "." + k.e; c != prev {
 			prev = c
-			g.typeLocs = append(g.typeLocs, fmt.Sprintf("# %s — файлы .%s: Apache берёт тип по расширению перед .%s (оно задаёт только кодировку), nginx — по последнему\n", from[k], k.e, k.e))
+			g.typeLocs = append(g.typeLocs, fmt.Sprintf("# %s — .%s files: Apache takes the type from the extension before .%s (it only sets the encoding), nginx from the last one\n", from[k], k.e, k.e))
 		}
 		g.typeLocs = append(g.typeLocs, fmt.Sprintf("location ~* %s { types { } default_type %s; }\n",
-			q(`\.(?:`+strings.Join(exts[k], "|")+`)\.`+regexp.QuoteMeta(k.e)+`$`), k.t))
+			q(`\.(?:`+strings.Join(exts[k], "|")+`)\.`+regexp.QuoteMeta(k.e)+`$`), word(k.t)))
 	}
 }
 
@@ -688,7 +719,7 @@ func (g *gen) typedEncNote() {
 					if file == "" {
 						file = d.File
 					}
-					g.note(file, r.Line, "перезапись на файл .%s без RemoveType %s: у Apache тип такого файла — application/gzip (по таблице сервера), у nginx — application/octet-stream; браузер не применит так CSS и JS ни там, ни там — добавьте RemoveType .%s", e, e, e)
+					g.note(file, r.Line, "a rewrite to a .%s file without RemoveType %s: Apache gives such a file the type application/gzip (from the server's table), nginx application/octet-stream; browsers will not apply CSS or JS served like that on either — add RemoveType .%s", e, e, e)
 				}
 			}
 		}
@@ -761,7 +792,7 @@ func (g *gen) mimeTypes(d *Dir) {
 		// the same AddType next to ExpiresByType of that type keeps Apache's lifetime independent of the distro's
 		// mime.types (ToApache writes it so): no note
 		if len(same) > 0 && !slices.ContainsFunc(d.Expires, func(e Expire) bool { return e.Type == m.Value }) {
-			g.note(d.File, m.Line, "AddType %s %s: уже есть в mime.types nginx — строка не нужна", m.Value, strings.Join(same, " "))
+			g.note(d.File, m.Line, "AddType %s %s: already in nginx mime.types — the line is not needed", m.Value, strings.Join(same, " "))
 		}
 		// Apache's table depends on the distro (Debian: .rss is application/x-rss+xml): the line stays as a comment that
 		// ToApache gives back, so the round trip apache → nginx → apache keeps the type
@@ -790,17 +821,17 @@ func (g *gen) mimeTypes(d *Dir) {
 	g.line("include mime.types;")
 	var b strings.Builder
 	for _, x := range out {
-		fmt.Fprintf(&b, " %s %s;", x.t, strings.Join(x.exts, " "))
+		fmt.Fprintf(&b, " %s %s;", word(x.t), strings.Join(x.exts, " "))
 	}
 	g.line("types {%s }", b.String())
-	g.note(d.File, d.Types[0].Line, "AddType → types {} уровня server: блок заменяет таблицу типов nginx, поэтому перед ним include mime.types (путь от каталога nginx.conf); о расширениях с другим типом nginx -t пишет «duplicate extension» — действует тип из .htaccess")
+	g.note(d.File, d.Types[0].Line, "AddType → server-level types {}: the block replaces nginx's type table, so include mime.types before it (path relative to the nginx.conf directory); for extensions with a different type nginx -t reports “duplicate extension” — the type from .htaccess wins")
 }
 
 // ctypeCond translates a %{CONTENT_TYPE} condition (Header … expr=, <If>): nginx doesn't know the response type before
 // sending, so the condition uses the URL extension: extensions whose type (nginx table and AddType, with charset) matches
 // the expression; if text/html matches, also .php and URLs without an extension (pages).
 func (g *gen) ctypeCond(d *Dir, line int, c IfCond) ncond {
-	re, err := regexp.Compile(map[bool]string{true: "(?i)", false: ""}[c.NC] + c.Re)
+	re, err := rxCompile(map[bool]string{true: "(?i)", false: ""}[c.NC] + c.Re)
 	exts := map[string]bool{}
 	for e := range nginxMime {
 		exts[e] = true
@@ -846,7 +877,7 @@ func (g *gen) ctypeCond(d *Dir, line int, c IfCond) ncond {
 		g.ctPat = map[string]bool{}
 	}
 	g.ctPat[q(pat)] = page
-	g.note(d.File, line, "условие %%{CONTENT_TYPE}: тип ответа nginx заранее не знает — проверяется расширение файла в адресе по таблице типов; страницы .php и адреса без расширения считаются text/html")
+	g.note(d.File, line, "%%{CONTENT_TYPE} condition: nginx does not know the response type in advance — the file extension in the address is checked against the type table; .php pages and addresses without an extension count as text/html")
 	return reCond("$uri", pat, c.Neg, true)
 }
 
@@ -895,13 +926,13 @@ func (g *gen) charset(d *Dir) {
 			cs, at = m.Value, m.Line
 		}
 		if !strings.EqualFold(m.Value, cs) {
-			g.note(d.File, m.Line, "AddCharset %s: у nginx одна кодировка на server (%s) — не переведено", m.Value, cs)
+			g.note(d.File, m.Line, "AddCharset %s: nginx has one charset per server (%s) — not converted", m.Value, cs)
 			continue
 		}
 		for _, e := range m.Exts {
 			t := g.extType(e)
 			if t == "" {
-				g.note(d.File, m.Line, "AddCharset %s .%s: тип файлов .%s nginx неизвестен — добавьте его в types", m.Value, e, e)
+				g.note(d.File, m.Line, "AddCharset %s .%s: nginx does not know the type of .%s files — add it to types", m.Value, e, e)
 				continue
 			}
 			if t == "text/html" {
@@ -915,15 +946,15 @@ func (g *gen) charset(d *Dir) {
 		return
 	}
 	g.from(d.File, at)
-	g.line("charset %s;", cs)
+	g.line("charset %s;", word(cs))
 	if len(types) > 0 {
-		g.line("charset_types %s;", strings.Join(types, " "))
+		g.line("charset_types %s;", words(types))
 	} else {
 		g.line("charset_types text/html;")
 	}
-	g.note(d.File, at, "charset %s — директива уровня server: если в server сайта уже есть charset (FASTPANEL ставит charset utf-8), nginx не примет второй — оставьте один", cs)
+	g.note(d.File, at, "charset %s is a server-level directive: if the site’s server block already has charset (FASTPANEL sets charset utf-8), nginx will not accept a second one — keep only one", cs)
 	if !html {
-		g.note(d.File, at, "charset %s: nginx добавляет кодировку и к text/html (у Apache — только к перечисленным расширениям)", cs)
+		g.note(d.File, at, "charset %s: nginx adds the charset to text/html too (Apache — only to the listed extensions)", cs)
 	}
 }
 
@@ -952,16 +983,16 @@ func (g *gen) deflate(d *Dir) {
 	g.line("gzip on;")
 	g.line("gzip_vary on;")
 	if len(types) > 0 {
-		g.line("gzip_types %s;", strings.Join(types, " "))
+		g.line("gzip_types %s;", words(types))
 	}
 	if d.DeflateLvl > 0 {
 		g.line("gzip_comp_level %d;", d.DeflateLvl)
 	}
 	// mod_deflate doesn't compress a response shorter than 69 bytes and doesn't set Vary on it (checked on Apache 2.4)
 	g.line("gzip_min_length 69;")
-	g.note(d.File, d.Deflate[0].Line, "DEFLATE → gzip уровня server: если в server сайта уже есть gzip_types или gzip_vary, nginx не примет второй — оставьте один")
+	g.note(d.File, d.Deflate[0].Line, "DEFLATE → server-level gzip: if the site's server already has gzip_types or gzip_vary, nginx will not accept a second one — keep one")
 	if !html {
-		g.note(d.File, d.Deflate[0].Line, "AddOutputFilterByType DEFLATE: nginx сжимает text/html всегда, когда gzip включён")
+		g.note(d.File, d.Deflate[0].Line, "AddOutputFilterByType DEFLATE: nginx always compresses text/html when gzip is on")
 	}
 }
 
@@ -976,7 +1007,7 @@ func (g *gen) encodings(d *Dir) {
 			}
 		}
 		if len(exts) == 0 || !extRe.MatchString(m.Value) {
-			g.note(d.File, m.Line, "AddEncoding %s не переводится", m.Value)
+			g.note(d.File, m.Line, "AddEncoding %s is not converted", m.Value)
 			continue
 		}
 		// a map, not set/if: it is read when the header goes out, so it follows $uri after a server-level «rewrite …
@@ -1013,7 +1044,9 @@ func headerValue(v string) (string, bool, string) {
 		}
 		s := headerFmt.FindStringSubmatch(m)
 		if s[2] == "i" && s[1] != "" {
-			return "${http_" + strings.ToLower(strings.ReplaceAll(s[1], "-", "_")) + "}"
+			if v, ok := headerVar(s[1]); ok {
+				return "${" + v + "}"
+			}
 		}
 		if s[2] == "e" && strings.EqualFold(s[1], "HTTPS") {
 			return "${https}"
@@ -1022,7 +1055,7 @@ func headerValue(v string) (string, bool, string) {
 		return m
 	})
 	if bad != "" {
-		return "", false, fmt.Sprintf("формат %s в значении не переводится", bad)
+		return "", false, fmt.Sprintf("format %s in the value is not converted", bad)
 	}
 	return out, true, ""
 }
@@ -1075,7 +1108,7 @@ func (g *gen) bodyLimits() {
 	}
 	g.line(`set $hp_lbk "${hp_lb}:${content_length}";`)
 	g.line("if ($hp_lbk ~ %s) { return 413; }", q("^(?:"+strings.Join(alts, "|")+")$"))
-	g.note(ls[0].d.File, ls[0].l.Line, "LimitRequestBody → проверка заголовка Content-Length: тело без него (Transfer-Encoding: chunked) ограничивает только client_max_body_size сервера")
+	g.note(ls[0].d.File, ls[0].l.Line, "LimitRequestBody → a Content-Length header check: a body without it (Transfer-Encoding: chunked) is limited only by the server's client_max_body_size")
 }
 
 // gtRegex matches decimal numbers greater than n.
@@ -1114,9 +1147,12 @@ func (g *gen) indexLocs() string {
 	for _, d := range g.dirs {
 		if d.Indexes > 0 && d.Path != "/" {
 			g.notes = slices.DeleteFunc(g.notes, func(n Note) bool {
-				return n.File == d.File && n.Line == d.Indexes && strings.HasPrefix(n.Text, "Options +Indexes в подкаталоге")
+				return n.File == d.File && n.Line == d.Indexes && strings.HasPrefix(n.Text, "Options +Indexes in subdirectory")
 			})
 			es = append(es, ent{d, IfOpt{Line: d.Indexes, On: true}, ""})
+		}
+		if d.NoIndexes > 0 && d.Path != "/" && g.parent(d, func(x *Dir) bool { return x.Indexes > 0 }) != nil {
+			es = append(es, ent{d, IfOpt{Line: d.NoIndexes}, ""})
 		}
 		for _, o := range d.IfIndexes {
 			es = append(es, ent{d, o, ""})
@@ -1134,7 +1170,7 @@ func (g *gen) indexLocs() string {
 		ok := true
 		for _, c := range e.o.If {
 			if !strings.EqualFold(c.Var, "REQUEST_URI") {
-				g.note(e.d.File, e.o.Line, "Options внутри <If>: условие по %%{%s} не переводится — у nginx autoindex только в location по адресу", c.Var)
+				g.note(e.d.File, e.o.Line, "Options inside <If>: a condition on %%{%s} is not converted — nginx has autoindex only in a location by address", c.Var)
 				ok = false
 				break
 			}
@@ -1164,7 +1200,7 @@ func (g *gen) indexLocs() string {
 		if es[i].o.On {
 			v = "on"
 		}
-		fmt.Fprintf(&b, "# %s:%d: Options %sIndexes — список файлов каталога\nlocation ~ %s { autoindex %s; }\n", es[i].d.File, es[i].o.Line, map[bool]string{true: "+", false: "-"}[es[i].o.On], q(es[i].re), v)
+		fmt.Fprintf(&b, "# %s:%d: Options %sIndexes — directory file listing\nlocation ~ %s { autoindex %s; }\n", es[i].d.File, es[i].o.Line, map[bool]string{true: "+", false: "-"}[es[i].o.On], q(es[i].re), v)
 	}
 	return b.String()
 }
@@ -1177,14 +1213,14 @@ func (g *gen) ifTypeLocs() {
 		var prev []IfCond
 		for _, x := range d.IfTypes {
 			if strings.EqualFold(x.Type, "none") || strings.ContainsAny(x.Type, "$%{}; \t\"'") {
-				g.note(d.File, x.Line, "ForceType %s внутри <If> не переводится", x.Type)
+				g.note(d.File, x.Line, "ForceType %s inside <If> is not converted", x.Type)
 				continue
 			}
 			var pos, neg []IfCond
 			ok := true
 			for _, c := range x.If {
 				if !strings.EqualFold(c.Var, "REQUEST_URI") {
-					g.note(d.File, x.Line, "ForceType внутри <If>: условие по %%{%s} не переводится — у nginx тип файла задаёт только location по адресу", c.Var)
+					g.note(d.File, x.Line, "ForceType inside <If>: a condition on %%{%s} is not converted — nginx sets the file type only in a location by address", c.Var)
 					ok = false
 					break
 				}
@@ -1197,11 +1233,14 @@ func (g *gen) ifTypeLocs() {
 			}
 			if !ok || len(pos) == 0 && len(neg) == 0 {
 				if ok {
-					g.note(d.File, x.Line, "ForceType внутри <If> без условия по адресу не переводится")
+					g.note(d.File, x.Line, "ForceType inside <If> without a condition on the address is not converted")
 				}
 				continue
 			}
-			op, re := "~", ""
+			op, re, src := "~", "", ""
+			if len(pos) == 1 {
+				src = pos[0].Re
+			}
 			if d.Path == "/" && len(pos) == 1 && len(neg) == 0 {
 				re = pos[0].Re
 				if pos[0].NC {
@@ -1225,8 +1264,8 @@ func (g *gen) ifTypeLocs() {
 					re += la + ".*?(?:" + r + "))"
 				}
 			}
-			g.typeLocs = append(g.typeLocs, fmt.Sprintf("# %s:%d — ForceType внутри <If>: тип файла по адресу\n"+
-				"location %s %s { types { } default_type %s; }\n", d.File, x.Line, op, q(re), x.Type))
+			g.typeLocs = append(g.typeLocs, fmt.Sprintf("# %s:%d — ForceType inside <If>: the file type by its address\n"+
+				"location %s %s { types { } default_type %s; }\n", d.File, x.Line, op, q(noScripts(re, src)), word(x.Type)))
 		}
 	}
 }

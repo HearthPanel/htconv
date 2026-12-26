@@ -5,6 +5,7 @@ package webrules
 import (
 	"fmt"
 	"net/textproto"
+	"path"
 	"regexp"
 	"slices"
 	"sort"
@@ -33,11 +34,21 @@ type ApacheOptions struct {
 // flags HP_LOC / HP_PFX, like nginx: exact match, longest prefix, "^~", regexes in order) → rules of the
 // selected location → access (allow / deny, in nginx after rewrite) → try_files. set variables become Apache
 // environment variables ([E=…], %{ENV:…}).
-func ToApache(ds []NDirective, o ApacheOptions) Result {
+func ToApache(ds []NDirective, o ApacheOptions) (res Result) {
+	defer func() {
+		if x := recover(); x != nil {
+			if _, ok := x.(tooBig); !ok {
+				panic(x)
+			}
+			res = Result{Text: tooBigApache, Notes: []Note{{Text: "the rules are too large to convert: the site is closed (403) until they are shortened or moved by hand"}}}
+		}
+	}()
 	if o.File == "" {
 		o.File = "nginx"
 	}
+	o.File = oneLine(o.File)
 	c := &acv{o: o, setVars: map[string]bool{}}
+	ds = c.clean(ds)
 	ds = c.keepTypes(ds)
 	// before own(), which drops the «if ($hp_lk = 1)» blocks
 	c.lkReset = lkResets(ds, map[string]bool{})
@@ -47,7 +58,11 @@ func ToApache(ds []NDirective, o ApacheOptions) Result {
 	if len(c.files) > 0 {
 		r.Files = map[string]string{}
 		for f, lines := range c.files {
-			r.Files[f] = strings.Join(lines, "\n") + "\n"
+			var b strings.Builder
+			for _, l := range lines {
+				b.WriteString(endLine(l))
+			}
+			r.Files[f] = b.String()
 		}
 	}
 	return r
@@ -63,6 +78,9 @@ type nloc struct {
 	name, mod, arg string
 	line           int
 	body           []NDirective
+	tail           bool // the location closes a script: its regex also takes a path after the script (scriptEnd)
+	php            bool // the PHP handler (phpHandler)
+	files          bool // the location is for files: /x.php/a.css, which Apache gives to the script, is not its address (forFiles)
 }
 
 type acv struct {
@@ -71,11 +89,16 @@ type acv struct {
 	mimeInc        bool            // server-level «include mime.types»: types {} there only adds to the table
 	lkReset        map[string]bool // variables reset under «if ($hp_lk = 1)»: not restored from REDIRECT_…
 	srvLoop        bool            // server-level statements are being translated
-	uriLast        int             // line of the last server-level «if» that tests $uri (0: none)
+	uriRead        bool            // a server-level directive after the current one reads $uri
 	uriEnv         bool            // a server-level rewrite without a flag moved the path: later $uri tests read %{ENV:hp_uri}
 	o              ApacheOptions
 	rules          []string // RewriteCond / RewriteRule
 	other          []string // ErrorDocument, Header, DirectoryIndex
+	deny           []string // <If> … Require all denied: after the password sections, the last Require wins
+	outN, workN    int      // see limits.go
+	acc            locAcc   // the access phase of the location being translated
+	srvLast        bool     // more phases follow the server rules: a server-level break must not end the rules
+	denyIf         bool     // the condition of an if that answers with an error (ifCond)
 	notes          []Note
 	setVars        map[string]bool
 	srvDirs        []NDirective // the server block's directives (inherited settings such as charset_types)
@@ -130,15 +153,15 @@ func (c *acv) note(line int, format string, a ...any) {
 
 // noIfModule — a note at the top of the output: rules are deliberately not wrapped in <IfModule mod_rewrite.c>. Without
 // the module, the wrapper would silently drop denials too ([F] from return 403); unwrapped, Apache returns 500 and logs it.
-const noIfModule = "# без <IfModule mod_rewrite.c>: если mod_rewrite выключен, Apache ответит 500 и запишет причину\n" +
-	"# в журнал, а не пропустит правила (и запреты в них) молча\n"
+const noIfModule = "# without <IfModule mod_rewrite.c>: if mod_rewrite is off, Apache answers 500 and logs the reason\n" +
+	"# to the log, instead of silently skipping the rules (and the denials in them)\n"
 
 // dirCheck — nginx try_files without $uri/ sends a directory requested without the slash to the fallback; Apache's
 // mod_dir answers 301 to "dir/" even after a rewrite (DirectoryCheckHandler does not stop it for .htaccess rewrites).
 // So the slash redirect is turned off and given back by rules where nginx gives it: try_files … $uri/ and requests
 // no rule has rewritten (the static file handler).
-const dirCheck = "# каталог без «/» уходит в запасной путь try_files, как у nginx, а не получает 301 от mod_dir;\n" +
-	"# там, где nginx отвечает 301 на каталог без «/», его дают правила ниже\n" +
+const dirCheck = "# a directory without “/” goes to the try_files fallback, as in nginx, instead of getting a 301 from mod_dir;\n" +
+	"# where nginx answers 301 to a directory without “/”, the rules below give it\n" +
 	"DirectorySlash Off\n"
 
 // noDirTry — there is a try_files without $uri/ that ends in a redirect (not =code).
@@ -222,21 +245,21 @@ func (c *acv) text() string {
 			b.WriteString(dirCheck)
 		}
 		for _, l := range c.top {
-			b.WriteString(l + "\n")
+			b.WriteString(endLine(l))
 		}
 		for _, l := range c.rules {
-			b.WriteString(l + "\n")
+			b.WriteString(endLine(l))
 		}
 		if c.dirChk {
-			b.WriteString("# каталог без «/», который не перезаписали правила выше: 301, как у nginx и mod_dir\n" +
+			b.WriteString("# a directory without “/” that the rules above did not rewrite: 301, as in nginx and mod_dir\n" +
 				"RewriteCond %{REQUEST_FILENAME} -d\nRewriteRule [^/]$ %{REQUEST_URI}/ [R=301,L]\n")
 		}
 	}
 	for _, l := range c.other {
-		b.WriteString(l + "\n")
+		b.WriteString(endLine(l))
 	}
 	for _, l := range c.ifText() {
-		b.WriteString(l + "\n")
+		b.WriteString(endLine(l))
 	}
 	return b.String()
 }
@@ -249,7 +272,27 @@ func aq(s string) string {
 	if !strings.ContainsAny(s, " \t\"'") {
 		return s
 	}
-	return `"` + strings.ReplaceAll(s, `"`, `\"`) + `"`
+	// a backslash before the quote would escape the escape, and the value would end there
+	return `"` + escQuotes(s) + `"`
+}
+
+// escQuotes escapes the quotes of a quoted argument; the backslashes right before a quote (also the closing one) are
+// doubled, or they would escape it.
+func escQuotes(s string) string {
+	var b strings.Builder
+	n := 0
+	for i := 0; i < len(s); i++ {
+		if s[i] == '"' {
+			b.WriteString(strings.Repeat(`\`, n) + `\`)
+		}
+		if s[i] == '\\' {
+			n++
+		} else {
+			n = 0
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String() + strings.Repeat(`\`, n)
 }
 
 // rq — a mod_rewrite argument (RewriteCond, RewriteRule): mod_rewrite splits its lines itself (parseargline), not like
@@ -313,7 +356,9 @@ func (c *acv) emit(line int, conds []acond, pattern, subst string, flags []strin
 			x.test = "%{ENV:hp_uri}"
 		}
 		c.rules = append(c.rules, condLine(x))
+		c.grow(len(x.test) + len(x.pat))
 	}
+	c.grow(len(pattern) + len(subst) + 64)
 	if refInPath(subst, flags) {
 		c.noteOnce(line, fmt.Sprintf("403:%d", line), note403)
 	}
@@ -321,7 +366,9 @@ func (c *acv) emit(line int, conds []acond, pattern, subst string, flags []strin
 	flags = append(append([]string{}, flags...), c.extra...)
 	if len(flags) > 0 {
 		// a value with a space ([E=v:a b], cookie text) needs quotes, or Apache stops at "bad flag delimiters"
-		l += " " + aq("["+strings.Join(flags, ",")+"]")
+		f := aq("[" + strings.Join(flags, ",") + "]")
+		c.grow(len(f))
+		l += " " + f
 	}
 	c.rules = append(c.rules, l)
 }
@@ -348,7 +395,7 @@ func (c *acv) aval(s string, caps capSrc, line int) (string, error) {
 			i += len(m) - 1
 			if name[0] >= '0' && name[0] <= '9' {
 				if caps == 0 {
-					return "", fmt.Errorf("$%s: здесь нет выражения, из которого он берётся", name)
+					return "", fmt.Errorf("$%s: there is no expression here to take it from", name)
 				}
 				b.WriteString(string(caps) + name)
 				continue
@@ -386,6 +433,9 @@ func (c *acv) avar(name string) (string, error) {
 		"server_protocol": "SERVER_PROTOCOL", "request": "THE_REQUEST", "time_iso8601": "TIME",
 	}
 	if v, ok := m[n]; ok {
+		if c.uriEnv && v == "REQUEST_URI" {
+			return "%{ENV:hp_uri}", nil
+		}
 		return "%{" + v + "}", nil
 	}
 	if n == "request_uri" {
@@ -415,7 +465,7 @@ func (c *acv) avar(name string) (string, error) {
 	if v, err := c.avarExtra(n); v != "" || err != nil {
 		return v, err
 	}
-	return "", fmt.Errorf("переменная $%s не переводится", name)
+	return "", fmt.Errorf("variable $%s is not converted", name)
 }
 
 // ---------- path regexes ----------
@@ -433,7 +483,7 @@ func uriRule(re string) (string, bool) {
 		return "^" + re[2:], true
 	case len(carets) == 0 && strings.HasPrefix(re, "/"):
 		return "(?:^|/)" + re[1:], true
-	case len(carets) == 0 && !strings.HasPrefix(re, `\/`):
+	case len(carets) == 0 && slashFree(re): // the rule sees the path without its first "/"
 		return re, true
 	}
 	return "", false
@@ -447,9 +497,9 @@ func uriMatch(re string, nc, neg bool) (pattern string, cond *acond, caps capSrc
 		}
 		return p, nil, '$'
 	}
-	x := &acond{test: "%{REQUEST_URI}", pat: re}
+	x := &acond{test: "%{REQUEST_URI}", pat: rePat(re)}
 	if neg {
-		x.pat = "!" + re
+		x.pat = "!" + x.pat
 	}
 	if nc {
 		x.flags = []string{"NC"}
@@ -482,21 +532,44 @@ func rerun(ds []NDirective) bool {
 	return false
 }
 
-// uriTestLine — the line of the last «if» on $uri outside location blocks.
-func uriTestLine(ds []NDirective) int {
-	last := 0
-	for _, x := range ds {
-		if x.Name == "location" {
-			continue
-		}
-		if a := ifArgs(x); x.Name == "if" && len(a) > 0 && a[0] == "$uri" && x.Line > last {
-			last = x.Line
-		}
-		if l := uriTestLine(x.Block); l > last {
-			last = l
+var uriRefRe = regexp.MustCompile(`\$(?:\{(?:document_)?uri\}|(?:document_)?uri\b)`)
+
+// readsURI reports for each of the server-level directives whether one after it reads the current path: directly or
+// through a map.
+func (c *acv) readsURI(ds []NDirective) []bool {
+	maps := map[string]bool{}
+	for n, m := range c.vmaps {
+		if uriRefRe.MatchString(m.src) {
+			maps[n] = true
 		}
 	}
-	return last
+	var reads func(x NDirective) bool
+	reads = func(x NDirective) bool {
+		switch x.Name {
+		case "if", "set", "return", "rewrite", "hp_and":
+		default:
+			return false
+		}
+		for _, a := range x.Args {
+			if uriRefRe.MatchString(a) {
+				return true
+			}
+			for _, m := range varRefRe.FindAllStringSubmatch(a, -1) {
+				if maps[m[1]] {
+					return true
+				}
+			}
+		}
+		return slices.ContainsFunc(x.Block, reads)
+	}
+	out := make([]bool, len(ds))
+	for i := len(ds) - 2; i >= 0; i-- {
+		out[i] = out[i+1] || reads(ds[i+1])
+	}
+	for i, x := range ds { // inside the block of an if as well
+		out[i] = out[i] || x.Name == "if" && len(x.Block) > 1 && slices.ContainsFunc(x.Block[1:], reads)
+	}
+	return out
 }
 
 // lkResets — variables set to "" inside «if ($hp_lk = 1) { … }», at any depth; returned in seen.
@@ -538,20 +611,24 @@ func setNames(ds []NDirective, seen map[string]bool, out []string) []string {
 func (c *acv) run(ds []NDirective) {
 	c.srvDirs = ds
 	c.dirChk = noDirTry(ds)
-	if rerun(ds) {
+	c.srvLast = slices.ContainsFunc(ds, func(x NDirective) bool {
+		return x.Name == "allow" || x.Name == "deny" || x.Name == "try_files" ||
+			x.Name == "location" && len(x.Args) > 0 && !strings.HasPrefix(x.Args[0], "@") && !phpHandler(x)
+	})
+	if rerun(ds) || c.srvLast && srvBreak(ds) {
 		// In nginx, rewrite last selects a location again but does not repeat server rules; in Apache, [L] starts a new
 		// pass over the whole .htaccess, and environment variables of the previous pass get the REDIRECT_ prefix.
 		c.rules = append(c.rules,
-			"# HP_SRV — метка «правила уровня server уже отработали»: её ставит [E=HP_SRV:1] (rewrite … last у nginx).",
-			"# После внутренней перезаписи Apache читает .htaccess заново и переименовывает метку в REDIRECT_HP_SRV,",
-			"# поэтому условие «%{ENV:REDIRECT_HP_SRV} !=1» не даёт правилам server сработать второй раз — как у nginx,",
-			"# где rewrite … last заново выбирает location, но правила server не повторяет.")
+			"# HP_SRV is the “server-level rules have already run” marker: [E=HP_SRV:1] sets it (rewrite … last in nginx).",
+			"# After an internal rewrite Apache reads .htaccess again and renames the marker to REDIRECT_HP_SRV,",
+			"# so the condition “%{ENV:REDIRECT_HP_SRV} !=1” keeps the server rules from running a second time — as in nginx,",
+			"# where rewrite … last selects a location again but does not repeat the server rules.")
 		// variables reset under «if ($hp_lk = 1)» before rewrite … last stand for environment variables that Apache
 		// itself loses on an internal redirect (only REDIRECT_… stays): they must not be restored
 		names := setNames(ds, c.lkReset, nil)
 		if len(names) > 0 {
 			c.rules = append(c.rules,
-				"# Переменные set прошлого прохода Apache тоже переименовал в REDIRECT_…: строки ниже возвращают им прежние имена.")
+				"# Apache also renamed the set variables of the previous pass to REDIRECT_…: the lines below give them back their names.")
 		}
 		for _, n := range names {
 			c.emit(0, []acond{{test: "%{ENV:REDIRECT_HP_SRV}", pat: "=1"}, {test: "%{ENV:REDIRECT_" + n + "}", pat: "^(.*)$"}},
@@ -563,20 +640,25 @@ func (c *acv) run(ds []NDirective) {
 	named := map[string]nloc{}
 	var access, tries []NDirective
 	var headers []NDirective
-	c.srvLoop, c.uriLast = true, uriTestLine(ds)
-	for _, x := range ds {
+	c.srvLoop = true
+	uriReads := c.readsURI(ds)
+	for i, x := range ds {
+		c.uriRead = uriReads[i]
 		switch x.Name {
 		case "location":
+			php := false
 			if phpHandler(x) {
 				// PHP handler (also with PATH_INFO, as ToNginx outputs with PHPPass): in Apache the server handles PHP
 				// and the path tail after the script; the location stays empty so the selection order does not change
-				c.noteOnce(x.Line, "php-handler", "location %s — обработчик PHP: у Apache его задаёт сервер назначения, адреса «скрипт.php/путь» (PATH_INFO) он принимает сам", strings.Join(x.Args, " "))
-				x.Block = nil
+				c.noteOnce(x.Line, "php-handler", "location %s is the PHP handler: in Apache the target server sets it, and “script.php/path” addresses (PATH_INFO) work as is", strings.Join(x.Args, " "))
+				c.handlerNotes(x)
+				x.Block, php = nil, true
 			}
 			l, ok := c.parseLoc(x)
 			if !ok {
 				continue
 			}
+			l.php, l.tail = php, closesAny(l.body)
 			if strings.HasPrefix(l.arg, "@") {
 				named[l.arg] = l
 				continue
@@ -594,13 +676,29 @@ func (c *acv) run(ds []NDirective) {
 			c.errorPage(x, named)
 		default:
 			if !c.module(x, nil, nil) {
+				n := len(c.rules)
 				c.stmt(x, c.srv, 0, "")
+				if slices.ContainsFunc(c.rules[n:], func(l string) bool { return strings.Contains(l, "[E="+brkVar+":1") }) {
+					c.srv = append(slices.Clone(c.srv), acond{test: "%{ENV:" + brkVar + "}", pat: "!=1"})
+				}
 			}
 		}
 	}
 	// location rules: Apache applies them on the next pass, where %{REQUEST_URI} is already the new path
+	if c.uriEnv { // the maps by the path as well: hp_uri does not outlive the pass
+		if c.setAt == nil {
+			c.setAt = map[string]int{}
+		}
+		c.setGen++
+		c.setAt["uri"], c.setAt["document_uri"] = c.setGen, c.setGen
+	}
 	c.srvLoop, c.uriEnv = false, false
 	c.authFinish()
+	phpAt := slices.IndexFunc(locs, func(l nloc) bool {
+		return (l.mod == "~" || l.mod == "~*") && scriptExtRe.MatchString(l.arg) && (hasPass(l.body) || l.php)
+	})
+	c.fewScripts(locs)
+	c.forFiles(locs, phpAt, len(access) > 0 || c.authRealm != "" && c.authFile != "")
 	c.named = named
 	c.locs = locs
 	c.hasRewrite = hasRewrite(ds)
@@ -613,16 +711,38 @@ func (c *acv) run(ds []NDirective) {
 	if len(locs) > 0 {
 		c.selectLoc(locs)
 	}
-	for _, l := range locs {
+	c.srvLast = false
+	accs := make([]locAcc, len(locs))
+	for i, l := range locs {
+		a := &accs[i]
+		for _, x := range l.body {
+			switch x.Name {
+			case "allow", "deny":
+				a.list = append(a.list, x)
+			case "limit_except":
+				a.limits = append(a.limits, x)
+			}
+		}
+		if noPHP(l, phpAt >= 0 && phpAt < i) && !l.php {
+			a.scripts = true
+			c.note(l.line, "location %s: nginx sent the files here as they are and ran no PHP — PHP scripts are closed (403)", strings.TrimSpace(l.mod+" "+l.arg))
+		}
+	}
+	for i, l := range locs {
 		gate := []acond{{test: "%{ENV:HP_LOC}", pat: "=" + l.name}}
+		c.acc = accs[i]
+		if len(c.acc.list) == 0 {
+			c.acc.list = access
+		}
 		var lcaps capSrc
 		lpat := ""
 		if l.mod == "~" || l.mod == "~*" {
-			if p, ok := uriRule(l.arg); ok {
-				lcaps, lpat = '$', p
-				if l.mod == "~*" {
-					lpat = "(?i)" + p
-				}
+			p, ok := uriRule(l.arg)
+			if lcaps, lpat = '$', p; !ok {
+				lcaps, lpat = '%', l.arg // from a condition on the address (locCaps)
+			}
+			if l.mod == "~*" {
+				lpat = "(?i)" + lpat
 			}
 		}
 		c.internal(l, gate)
@@ -640,29 +760,20 @@ func (c *acv) run(ds []NDirective) {
 	}
 	// Access: in nginx, after rewrite. A location's own allow/deny cancels the server rules.
 	var own []string
-	for _, l := range locs {
-		var la []NDirective
-		for _, x := range l.body {
-			if x.Name == "allow" || x.Name == "deny" {
-				la = append(la, x)
-			}
-		}
-		if len(la) > 0 {
+	for i, l := range locs {
+		if len(accs[i].list) > 0 {
 			own = append(own, l.name)
-			c.access(la, []acond{{test: "%{ENV:HP_LOC}", pat: "=" + l.name}})
 		}
-		for _, x := range l.body {
-			if x.Name == "limit_except" {
-				c.limitExcept(x, []acond{{test: "%{ENV:HP_LOC}", pat: "=" + l.name}})
-			}
-		}
+		c.acc = accs[i]
+		c.locAccess([]acond{{test: "%{ENV:HP_LOC}", pat: "=" + l.name}}, "^")
 	}
+	c.acc = locAcc{}
 	if len(access) > 0 {
 		var gate []acond
 		if len(own) > 0 {
 			gate = append(gate, acond{test: "%{ENV:HP_LOC}", pat: "!^(" + strings.Join(own, "|") + ")$"})
 		}
-		c.access(access, gate)
+		c.access(access, gate, "^")
 	}
 	// try_files: in nginx, in the content phase, after all rules; a location's own try_files replaces the server one.
 	var ownTry []string
@@ -670,7 +781,7 @@ func (c *acv) run(ds []NDirective) {
 		for _, x := range l.body {
 			if x.Name == "try_files" {
 				ownTry = append(ownTry, l.name)
-				c.tryFiles(x, []acond{{test: "%{ENV:HP_LOC}", pat: "=" + l.name}})
+				c.tryFiles(x, []acond{{test: "%{ENV:HP_LOC}", pat: "=" + l.name}}, &l)
 			}
 		}
 	}
@@ -679,10 +790,15 @@ func (c *acv) run(ds []NDirective) {
 		if len(ownTry) > 0 {
 			gate = append(gate, acond{test: "%{ENV:HP_LOC}", pat: "!^(" + strings.Join(ownTry, "|") + ")$"})
 		}
-		c.tryFiles(x, gate)
+		c.tryFiles(x, gate, nil)
 	}
 	c.headers(headers, locs)
+	if slices.ContainsFunc(c.rules, func(l string) bool { return denyRuleRe.MatchString(l) }) {
+		c.note(0, "the denials are rewrite rules of the root .htaccess: a folder whose own .htaccess has RewriteEngine On does not get them — repeat them there")
+	}
 }
+
+var denyRuleRe = regexp.MustCompile(`^RewriteRule .*\[(?:[^\]]*,)?(?:F|G|R=4\d\d)[,\]]`)
 
 // hasRewrite — whether there are rules that change the URI (rewrite, try_files, error_page with a redirect).
 func hasRewrite(ds []NDirective) bool {
@@ -713,13 +829,13 @@ func (c *acv) parseLoc(x NDirective) (nloc, bool) {
 	case 2:
 		l.mod, l.arg = x.Args[0], x.Args[1]
 	default:
-		c.note(x.Line, "location без пути — пропущен")
+		c.note(x.Line, "location without a path — skipped")
 		return l, false
 	}
 	switch l.mod {
 	case "", "=", "^~", "~", "~*":
 	default:
-		c.note(x.Line, "location %s %s не переводится", l.mod, l.arg)
+		c.note(x.Line, "location %s %s is not converted", l.mod, l.arg)
 		return l, false
 	}
 	return l, true
@@ -731,14 +847,14 @@ func (c *acv) selectLoc(locs []nloc) {
 	defer func() { c.selTo = len(c.rules) }()
 	line := locs[0].line
 	empty := acond{test: "%{ENV:HP_LOC}", pat: "^$"}
-	c.rules = append(c.rules, "# выбор location, как у nginx")
+	c.rules = append(c.rules, "# location selection, as in nginx")
 	// A subrequest (DirectoryIndex looking up index.php, -F, -U) gets a copy of the main request's environment, so
 	// HP_LOC would keep the location of "dir/". nginx selects the location anew for the index file.
-	c.rules = append(c.rules, "# подзапрос (DirectoryIndex и т. п.) наследует метки главного запроса: location выбирается заново")
+	c.rules = append(c.rules, "# a subrequest (DirectoryIndex and the like) inherits the main request's tags: the location is selected anew")
 	c.emit(0, []acond{{test: "%{IS_SUBREQ}", pat: "=true"}}, "^", "-", []string{"E=HP_LOC:", "E=HP_PFX:"})
 	for _, l := range locs {
 		if l.mod == "=" {
-			p, cond, _ := uriMatch("^"+regexp.QuoteMeta(l.arg)+"$", false, false)
+			p, cond, _ := uriMatch(l.re(), false, false)
 			conds := []acond{empty}
 			if cond != nil {
 				conds = append(conds, *cond)
@@ -759,7 +875,7 @@ func (c *acv) selectLoc(locs []nloc) {
 	sort.SliceStable(pfx, func(i, j int) bool { return len(pfx[i].arg) > len(pfx[j].arg) })
 	for _, l := range pfx {
 		p, cond, _ := uriMatch("^"+regexp.QuoteMeta(l.arg), false, false)
-		conds := []acond{empty, {test: "%{ENV:HP_PFX}", pat: "^$"}}
+		conds := append([]acond{empty, {test: "%{ENV:HP_PFX}", pat: "^$"}}, l.notScript()...)
 		if cond != nil {
 			conds = append(conds, *cond)
 		}
@@ -775,8 +891,8 @@ func (c *acv) selectLoc(locs []nloc) {
 			continue
 		}
 		regexN++
-		p, cond, _ := uriMatch(l.arg, l.mod == "~*", false)
-		conds := []acond{empty}
+		p, cond, _ := uriMatch(l.re(), l.mod == "~*", false)
+		conds := append([]acond{empty}, l.notScript()...)
 		if cond != nil {
 			conds = append(conds, *cond)
 		}
@@ -805,10 +921,10 @@ func (c *acv) selectLoc(locs []nloc) {
 
 // builtinNote — the panel's PHP location has try_files $uri =404: a missing script is nginx's 404 (with the site's
 // error_page), while Apache would hand it to php-fpm ("File not found.").
-const builtinNote = "# location PHP сервера (try_files $uri =404): несуществующий скрипт — 404 со страницей ошибки сайта, как у nginx"
+const builtinNote = "# the server's PHP location (try_files $uri =404): a missing script gives 404 with the site's error page, as in nginx"
 
-const subLocNote = "# после подзапроса DirectoryIndex Apache оставляет метки главного запроса (location каталога), а nginx\n" +
-	"# отвечает из location индексного файла: location подзапроса — в отдельной метке, её читают условия Header"
+const subLocNote = "# after a DirectoryIndex subrequest Apache keeps the main request's tags (the directory's location), while nginx\n" +
+	"# answers from the location of the index file: the subrequest's location is in a separate tag, read by the Header conditions"
 
 // ---------- rewrite-phase directives ----------
 
@@ -823,17 +939,17 @@ func (c *acv) stmt(x NDirective, gate []acond, lcaps capSrc, lpat string) {
 	case "set":
 		c.set(x, gate, nil, lcaps, lpat)
 	case "break":
-		c.emit(x.Line, gate, "^", "-", []string{"END"})
+		c.brk(x.Line, gate, "^")
 	case "if":
 		c.ifBlock(x, gate, lcaps, lpat)
 	case "hp_and":
 		c.andEmit(x, gate)
 	case "limit_except", "internal":
-		c.note(x.Line, "%s бывает только в location", x.Name)
+		c.note(x.Line, "%s is only allowed inside location", x.Name)
 	case "fastcgi_param":
-		c.note(x.Line, "директива %s не переводится%s", x.Name, fcgiHint(x.Args))
+		c.note(x.Line, "directive %s is not converted%s", x.Name, fcgiHint(x.Args))
 	default:
-		c.note(x.Line, "директива %s не переводится", x.Name)
+		c.note(x.Line, "directive %s is not converted", x.Name)
 	}
 }
 
@@ -854,9 +970,9 @@ func fcgiHint(a []string) string {
 		}
 		h = strings.Join(ws, "-")
 		if a[1] == "" {
-			return fmt.Sprintf(": в .htaccess для PHP — RequestHeader unset %s", h)
+			return fmt.Sprintf(": in .htaccess for PHP — RequestHeader unset %s", h)
 		}
-		return fmt.Sprintf(": в .htaccess для PHP — RequestHeader set %s %s", h, aq(a[1]))
+		return fmt.Sprintf(": in .htaccess for PHP — RequestHeader set %s %s", h, aq(a[1]))
 	}
 	switch a[0] {
 	case "SCRIPT_FILENAME", "SCRIPT_NAME", "PATH_INFO", "PATH_TRANSLATED", "DOCUMENT_ROOT", "QUERY_STRING",
@@ -865,7 +981,7 @@ func fcgiHint(a []string) string {
 		"SERVER_ADDR", "SERVER_PORT", "SERVER_NAME", "REDIRECT_STATUS":
 		return ""
 	}
-	return fmt.Sprintf(": в .htaccess для PHP — SetEnv %s %s", a[0], aq(a[1]))
+	return fmt.Sprintf(": in .htaccess for PHP — SetEnv %s %s", a[0], aq(a[1]))
 }
 
 func (c *acv) rewrite(x NDirective, gate, ifc []acond) {
@@ -874,13 +990,16 @@ func (c *acv) rewrite(x NDirective, gate, ifc []acond) {
 		x.Args = x.Args[:len(x.Args)-1]
 	}
 	if len(x.Args) < 2 || len(x.Args) > 3 {
-		c.note(x.Line, "rewrite: нужно выражение, замена и флаг")
+		c.note(x.Line, "rewrite: a pattern, a replacement and a flag are required")
 		return
 	}
 	re, repl := x.Args[0], x.Args[1]
 	flag := ""
 	if len(x.Args) == 3 {
 		flag = x.Args[2]
+	}
+	if flag == "break" && c.srvLoop && c.srvLast {
+		flag = "last" // the same at the server level: the location is selected for the new address
 	}
 	p, cond, caps := uriMatch(re, false, false)
 	conds := append(append([]acond{}, gate...), ifc...)
@@ -906,7 +1025,7 @@ func (c *acv) rewrite(x NDirective, gate, ifc []acond) {
 			flags = append(flags, "E=HP_SRV:1")
 		}
 	default:
-		c.note(x.Line, "rewrite: неизвестный флаг %s", flag)
+		c.note(x.Line, "rewrite: unknown flag %s", flag)
 		return
 	}
 	// Query string: nginx appends the original arguments unless the replacement ends with "?".
@@ -947,7 +1066,7 @@ func (c *acv) rewrite(x NDirective, gate, ifc []acond) {
 		// Within the same pass %{REQUEST_URI} stays the original path, while the following nginx tests of $uri see
 		// the new one (e.g. «deny» rules of a subdirectory after «rewrite ^/(.*)$ /public/$1»): hp_uri carries the
 		// current path, set to %{REQUEST_URI} before the first such rewrite and to the new path by each of them.
-		if path, _, _ := strings.Cut(t, "?"); c.srvLoop && x.Line < c.uriLast && !strings.ContainsAny(path, ", ") {
+		if path, _, _ := strings.Cut(t, "?"); c.srvLoop && c.uriRead && !strings.ContainsAny(path, ", ") {
 			if !c.uriEnv {
 				c.emit(0, gate, "^", "-", []string{"E=hp_uri:%{REQUEST_URI}"})
 			}
@@ -955,17 +1074,47 @@ func (c *acv) rewrite(x NDirective, gate, ifc []acond) {
 			c.emit(x.Line, conds, p, t, flags)
 			c.uriEnv = true
 			return
-		} else if c.srvLoop && x.Line < c.uriLast {
+		} else if c.srvLoop && c.uriRead {
 			// a comma or a space would break the flag list of [E=…]
-			c.note(x.Line, "rewrite на путь с запятой или пробелом: следующие условия по $uri в .htaccess проверяют прежний путь, а nginx — новый")
+			c.note(x.Line, "rewrite to a path with a comma or a space: the following $uri conditions in .htaccess test the old path, while nginx tests the new one")
 		}
+	}
+	if flag == "break" {
+		c.endAccess(conds, p)
 	}
 	c.emit(x.Line, conds, p, t, flags)
 }
 
+// exStr — a value of aval as a string of ap_expr.
+func exStr(v string) string {
+	var b strings.Builder
+	b.WriteByte('\'')
+	for i := 0; i < len(v); i++ {
+		ch := v[i]
+		if ch == '%' && strings.HasPrefix(v[i:], "%{") {
+			if n := strings.IndexByte(v[i:], '}'); n > 0 {
+				b.WriteString(v[i : i+n+1])
+				i += n
+				continue
+			}
+		}
+		if ch == '\\' && i+1 < len(v) {
+			i++
+			ch = v[i]
+		}
+		if ch < 0x80 && !isAlnum(ch) && strings.IndexByte("_-./:;,?&= ", ch) < 0 {
+			fmt.Fprintf(&b, `\%03o`, ch)
+			continue
+		}
+		b.WriteByte(ch)
+	}
+	b.WriteByte('\'')
+	return b.String()
+}
+
 func (c *acv) ret(x NDirective, gate, ifc []acond, lcaps capSrc, lpat string) {
 	if len(x.Args) == 0 || len(x.Args) > 2 {
-		c.note(x.Line, "return: нужен код")
+		c.note(x.Line, "return: a status code is required")
 		return
 	}
 	code, err := strconv.Atoi(x.Args[0])
@@ -982,12 +1131,12 @@ func (c *acv) ret(x NDirective, gate, ifc []acond, lcaps capSrc, lpat string) {
 	} else if len(ifc) > 0 && ifc[len(ifc)-1].regex() {
 		caps = '%'
 	} else if lpat != "" {
-		pat, caps = lpat, lcaps
+		pat, caps, conds = locCaps(x, lcaps, lpat, conds)
 	}
 	switch {
 	case code >= 301 && code <= 308 && code != 304 && code != 305 && code != 306:
 		if target == "" {
-			c.note(x.Line, "return %d без адреса не переводится", code)
+			c.note(x.Line, "return %d without an address is not converted", code)
 			return
 		}
 		flags := []string{"R=" + strconv.Itoa(code), "L", "NE"}
@@ -1007,31 +1156,74 @@ func (c *acv) ret(x NDirective, gate, ifc []acond, lcaps capSrc, lpat string) {
 			return
 		}
 		if !hasScheme(t) && !strings.HasPrefix(t, "/") && !strings.HasPrefix(t, "%{") {
-			c.note(x.Line, "return %d %s: адрес не от корня сайта", code, target)
+			c.note(x.Line, "return %d %s: the address is not relative to the site root", code, target)
 		}
 		c.emit(x.Line, conds, pat, t, flags)
-	case code == 403 && target == "":
+	case code == 403:
 		c.emit(x.Line, conds, pat, "-", []string{"F"})
-	case code == 410 && target == "":
+		c.retText(x.Line, code, target)
+	case code == 410:
 		c.emit(x.Line, conds, pat, "-", []string{"G"})
+		c.retText(x.Line, code, target)
 	case code == 444:
 		c.emit(x.Line, conds, pat, "-", []string{"F"})
-		c.note(x.Line, "return 444 (закрыть соединение) переведён как 403")
-	case code >= 400 && code <= 599 && target == "":
+		c.note(x.Line, "return 444 (close the connection) converted as 403")
+	case code >= 400 && code <= 599:
 		c.emit(x.Line, conds, pat, "-", []string{"R=" + strconv.Itoa(c.errStatus(x.Line, code))})
+		c.retText(x.Line, code, target)
 	case target == "" && apacheSuccess[code]:
 		// [R=N] outside 3xx stops rewriting with that status, as return does; only 204 has no body in Apache
 		c.emit(x.Line, conds, pat, "-", []string{"R=" + strconv.Itoa(code)})
 		if code != 204 {
-			c.note(x.Line, "return %d: Apache отвечает на [R=%d] своей HTML-страницей «%d …», а nginx — пустым телом "+
-				"(для ответа на OPTIONS это обычно неважно)", code, code, code)
+			c.note(x.Line, "return %d: Apache answers [R=%d] with its own HTML page “%d …”, while nginx has an empty "+
+				"body (usually irrelevant for an OPTIONS answer)", code, code, code)
 		}
 	case target == "":
-		c.note(x.Line, "return %d без текста не переводится", code)
+		c.note(x.Line, "return %d without a text is not converted", code)
 	default:
-		c.note(x.Line, "return %d с текстом ответа не переводится (у Apache — ErrorDocument)", code)
+		c.note(x.Line, "return %d with a response text is not converted (in Apache that is ErrorDocument)", code)
 	}
 }
+
+// retText — the note about the text of an error answer.
+func (c *acv) retText(line, code int, text string) {
+	if text != "" {
+		c.note(line, "return %d with a response text: the status is converted, the text is not (in Apache that is ErrorDocument)", code)
+	}
+}
+
+// brkVar — a server-level `break` ends the server rules only; the locations, allow / deny and try_files still work.
+const brkVar = "HP_BRK"
+
+func (c *acv) brk(line int, conds []acond, pat string) {
+	if c.srvLoop && c.srvLast {
+		c.emit(line, conds, pat, "-", []string{"E=" + brkVar + ":1"})
+		return
+	}
+	c.endAccess(conds, pat)
+	c.emit(line, conds, pat, "-", []string{"END"})
+}
+
+// srvBreak — there is a server-level «rewrite … break».
+func srvBreak(ds []NDirective) bool {
+	return slices.ContainsFunc(ds, func(x NDirective) bool {
+		return x.Name == "rewrite" && len(x.Args) >= 3 && x.Args[2] == "break" || x.Name != "location" && srvBreak(x.Block)
+	})
+}
+
+// locCaps — where return and set in a regex location take $1…$9 from: the rule pattern or, when the regex cannot be one,
+// a condition on the address.
+func locCaps(x NDirective, lcaps capSrc, lpat string, conds []acond) (string, capSrc, []acond) {
+	if lcaps == '$' {
+		return lpat, lcaps, conds
+	}
+	if len(x.Args) > 0 && groupRefRe.MatchString(x.Args[len(x.Args)-1]) {
+		conds = append(conds, acond{test: "%{REQUEST_URI}", pat: rePat(lpat)})
+	}
+	return "^", lcaps, conds
+}
+
+var groupRefRe = regexp.MustCompile(`\$\{?[0-9]`)
 
 // apacheSuccess — the 2xx codes Apache knows (RewriteRule [R=N] with another one fails the whole .htaccess).
 var apacheSuccess = map[int]bool{200: true, 201: true, 202: true, 203: true, 204: true, 205: true, 206: true,
@@ -1052,7 +1244,7 @@ func (c *acv) errStatus(line, code int) int {
 	if code >= 500 {
 		alt = 500
 	}
-	c.note(line, "код %d Apache не знает (весь .htaccess отвечал бы 500) — переведён как %d", code, alt)
+	c.note(line, "Apache does not know code %d (the whole .htaccess would answer 500) — converted as %d", code, alt)
 	return alt
 }
 
@@ -1074,7 +1266,7 @@ func (x acond) regex() bool {
 
 func (c *acv) set(x NDirective, gate, ifc []acond, lcaps capSrc, lpat string) {
 	if len(x.Args) != 2 || !strings.HasPrefix(x.Args[0], "$") {
-		c.note(x.Line, "set: нужно имя и значение")
+		c.note(x.Line, "set: a name and a value are required")
 		return
 	}
 	name := strings.Trim(x.Args[0][1:], "{}")
@@ -1094,7 +1286,7 @@ func (c *acv) set(x NDirective, gate, ifc []acond, lcaps capSrc, lpat string) {
 	} else if len(ifc) > 0 && ifc[len(ifc)-1].regex() {
 		caps = '%'
 	} else if lpat != "" {
-		pat, caps = lpat, lcaps
+		pat, caps, conds = locCaps(x, lcaps, lpat, conds)
 	}
 	v, err := c.aval(x.Args[1], caps, x.Line)
 	if err != nil {
@@ -1121,9 +1313,12 @@ func (c *acv) set(x NDirective, gate, ifc []acond, lcaps capSrc, lpat string) {
 // ifBlock — nginx if: the condition becomes RewriteCond placed before each directive of the block. If the block changes
 // a variable of its own condition, the condition is first saved in a flag.
 func (c *acv) ifBlock(x NDirective, gate []acond, lcaps capSrc, lpat string) {
+	c.denyIf = slices.ContainsFunc(x.Block, denies)
 	conds, err := c.ifCond(x)
+	c.denyIf = false
 	if err != nil {
 		c.note(x.Line, "if: %v", err)
+		c.lostRefusal(x.Line, x.Block)
 		return
 	}
 	uses := map[string]bool{}
@@ -1148,7 +1343,8 @@ func (c *acv) ifBlock(x NDirective, gate []acond, lcaps capSrc, lpat string) {
 			}
 		}
 		if hasCaps {
-			c.note(x.Line, "if: блок меняет переменную условия и берёт из него $N — не переводится")
+			c.note(x.Line, "if: the block changes the condition variable and uses $N from it — not converted")
+			c.lostRefusal(x.Line, x.Block)
 			return
 		}
 		c.ifN++
@@ -1166,17 +1362,25 @@ func (c *acv) ifBlock(x NDirective, gate []acond, lcaps capSrc, lpat string) {
 		case "set":
 			c.set(b, gate, conds, lcaps, lpat)
 		case "break":
-			c.emit(b.Line, append(append([]acond{}, gate...), conds...), "^", "-", []string{"END"})
+			c.brk(b.Line, append(append([]acond{}, gate...), conds...), "^")
 		default:
-			c.note(b.Line, "директива %s внутри if не переводится", b.Name)
+			c.note(b.Line, "directive %s inside if is not converted", b.Name)
 		}
+	}
+}
+
+// lostRefusal — a block that could not be converted held a refusal: the note about the condition alone does not say that
+// what the source closed is open now.
+func (c *acv) lostRefusal(line int, block []NDirective) {
+	if i := slices.IndexFunc(block, denies); i >= 0 {
+		c.note(line, "the refusal %s of this rule is lost: the requests it stopped now pass — close them by hand", block[i].Args[0])
 	}
 }
 
 // ifCond — an nginx if condition as RewriteCond (several mean "and"; -e gives two with [OR]).
 func (c *acv) ifCond(x NDirective) ([]acond, error) {
 	if len(x.Args) == 0 {
-		return nil, fmt.Errorf("пустое условие")
+		return nil, fmt.Errorf("empty condition")
 	}
 	args := ifArgs(x)
 	switch len(args) {
@@ -1202,7 +1406,7 @@ func (c *acv) ifCond(x NDirective) ([]acond, error) {
 		case "!-e":
 			return []acond{{test: v, pat: "!-f"}, {test: v, pat: "!-d"}}, nil
 		}
-		return nil, fmt.Errorf("оператор %s не переводится", op)
+		return nil, fmt.Errorf("operator %s is not converted", op)
 	case 3:
 		left, op, right := args[0], args[1], args[2]
 		if strings.Trim(left, "${}") == "https" && (op == "=" || op == "!=") && right == "" {
@@ -1222,81 +1426,52 @@ func (c *acv) ifCond(x NDirective) ([]acond, error) {
 			if err != nil {
 				return nil, err
 			}
-			p := "=" + r
-			if r == "" {
+			if strings.Contains(r, "%{") {
+				// mod_rewrite does not expand variables in a pattern: it would compare with the text "%{…}"
+				l, r := exStr(v), exStr(r)
+				if op == "=" {
+					op = "=="
+				}
+				return []acond{{test: "expr", pat: l + " " + op + " " + r, flags: []string{"NV"}}}, nil
+			}
+			p := "=" + right // literally: nothing is escaped there
+			switch {
+			case r == "":
 				p = "^$"
+			case strings.Trim(left, "${}") == "host" && !strings.Contains(right, "$"):
+				if op == "!=" {
+					return []acond{{test: v, pat: "!" + hostPattern("^"+regexp.QuoteMeta(right)+"$"), flags: []string{"NC"}}}, nil
+				}
+				return []acond{{test: v, pat: hostPattern("^" + regexp.QuoteMeta(right) + "$"), flags: []string{"NC"}}}, nil
+			case c.denyIf && op == "=" && v == "%{REQUEST_URI}" && scriptExtRe.MatchString(right) && !strings.Contains(right, "$"):
+				return []acond{{test: v, pat: scriptEnd("^" + regexp.QuoteMeta(right) + "$")}}, nil
 			}
 			if op == "!=" {
 				p = "!" + p
 			}
 			return []acond{{test: v, pat: p}}, nil
 		case "~", "~*", "!~", "!~*":
-			x := acond{test: v, pat: right}
-			if strings.HasPrefix(op, "!") {
-				x.pat = "!" + right
+			host := strings.Trim(left, "${}") == "host"
+			if host {
+				right = hostPattern(right)
+			} else if c.denyIf && v == "%{REQUEST_URI}" && op[0] != '!' {
+				right = scriptEnd(right)
 			}
-			if strings.HasSuffix(op, "*") {
+			x := acond{test: v, pat: rePat(right)}
+			if strings.HasPrefix(op, "!") {
+				x.pat = "!" + x.pat
+			}
+			if strings.HasSuffix(op, "*") || host {
 				x.flags = []string{"NC"}
 			}
 			return []acond{x}, nil
 		}
-		return nil, fmt.Errorf("оператор %s не переводится", op)
+		return nil, fmt.Errorf("operator %s is not converted", op)
 	}
-	return nil, fmt.Errorf("условие %q не разобрано", strings.Join(x.Args, " "))
+	return nil, fmt.Errorf("cannot parse condition %q", strings.Join(x.Args, " "))
 }
 
 // ---------- access, try_files, error pages, headers ----------
-
-// access — allow / deny in order, the first match decides (as in nginx). Addresses become a regex on %{REMOTE_ADDR}.
-func (c *acv) access(list []NDirective, gate []acond) {
-	var allowed []string
-	for i, x := range list {
-		if len(x.Args) != 1 {
-			c.note(x.Line, "%s: нужен один адрес", x.Name)
-			return
-		}
-		a := x.Args[0]
-		if x.Name == "deny" && a == "all" {
-			conds := append([]acond{}, gate...)
-			if len(allowed) > 0 {
-				re, ok := ipPattern(allowed)
-				if !ok {
-					c.note(x.Line, "allow %s: только IPv4 и сети /8, /16, /24, /32", strings.Join(allowed, " "))
-					return
-				}
-				conds = append(conds, acond{test: "%{REMOTE_ADDR}", pat: "!" + re})
-			}
-			c.emit(x.Line, conds, "^", "-", []string{"F"})
-			if i != len(list)-1 {
-				c.note(list[i+1].Line, "allow / deny после deny all не действуют")
-			}
-			return
-		}
-		if x.Name == "allow" && a != "all" {
-			allowed = append(allowed, a)
-			continue
-		}
-		if x.Name == "allow" && a == "all" {
-			return
-		}
-		// deny for an address: deny it (unless allowed earlier).
-		re, ok := ipPattern([]string{a})
-		if !ok {
-			c.note(x.Line, "deny %s: только IPv4 и сети /8, /16, /24, /32", a)
-			return
-		}
-		conds := append(append([]acond{}, gate...), acond{test: "%{REMOTE_ADDR}", pat: re})
-		if len(allowed) > 0 {
-			re2, ok := ipPattern(allowed)
-			if !ok {
-				c.note(x.Line, "allow %s: только IPv4 и сети /8, /16, /24, /32", strings.Join(allowed, " "))
-				return
-			}
-			conds = append(conds, acond{test: "%{REMOTE_ADDR}", pat: "!" + re2})
-		}
-		c.emit(x.Line, conds, "^", "-", []string{"F"})
-	}
-}
 
 // fallback404 — "error_page 404 = @name" in a location without try_files (the front controller of old CMSs: a
 // missing file goes to the named location) becomes "try_files $uri $uri/ @name". The 404 of the static handler
@@ -1321,9 +1496,9 @@ func (c *acv) fallback404(body []NDirective) []NDirective {
 	for _, b := range body {
 		if b.Line == ep.Line && b.Name == "error_page" {
 			if len(b.Args) > 3 {
-				c.note(b.Line, "error_page … %s: переведён только код 404 (нет файла), остальные коды — нет", b.Args[len(b.Args)-1])
+				c.note(b.Line, "error_page … %s: only code 404 (no file) is converted, the other codes are not", b.Args[len(b.Args)-1])
 			}
-			c.note(b.Line, "error_page 404 = %s переведён как try_files $uri $uri/ %s: запасной путь срабатывает, когда нет файла или каталога", b.Args[len(b.Args)-1], b.Args[len(b.Args)-1])
+			c.note(b.Line, "error_page 404 = %s converted as try_files $uri $uri/ %s: the fallback fires when there is no such file or directory", b.Args[len(b.Args)-1], b.Args[len(b.Args)-1])
 			out = append(out, NDirective{Name: "try_files", Args: []string{"$uri", "$uri/", b.Args[len(b.Args)-1]}, Line: b.Line})
 			continue
 		}
@@ -1333,9 +1508,9 @@ func (c *acv) fallback404(body []NDirective) []NDirective {
 }
 
 // tryFiles — try_files: the first existing file or directory, otherwise the last argument.
-func (c *acv) tryFiles(x NDirective, gate []acond) {
+func (c *acv) tryFiles(x NDirective, gate []acond, loc *nloc) {
 	if len(x.Args) < 2 {
-		c.note(x.Line, "try_files: нужно не меньше двух аргументов")
+		c.note(x.Line, "try_files: at least two arguments are required")
 		return
 	}
 	for _, a := range x.Args[:len(x.Args)-1] {
@@ -1351,7 +1526,7 @@ func (c *acv) tryFiles(x NDirective, gate []acond) {
 		default:
 			v, err := c.aval(a, 0, x.Line)
 			if err != nil || !strings.HasPrefix(v, "%{REQUEST_URI}") && !strings.HasPrefix(v, "/") {
-				c.note(x.Line, "try_files %s не переводится", a)
+				c.note(x.Line, "try_files %s is not converted", a)
 				return
 			}
 			isDir := strings.HasSuffix(v, "/")
@@ -1367,7 +1542,7 @@ func (c *acv) tryFiles(x NDirective, gate []acond) {
 	if strings.HasPrefix(last, "=") {
 		code, err := strconv.Atoi(last[1:])
 		if err != nil {
-			c.note(x.Line, "try_files %s не переводится", last)
+			c.note(x.Line, "try_files %s is not converted", last)
 			return
 		}
 		f := []string{"R=" + strconv.Itoa(c.errStatus(x.Line, code))}
@@ -1382,7 +1557,7 @@ func (c *acv) tryFiles(x NDirective, gate []acond) {
 	if !strings.HasPrefix(last, "/") && !strings.HasPrefix(last, "@") && !strings.HasPrefix(last, "$") {
 		// nginx redirects to the relative URI as is: no location serves "index.php" without "/", the answer is 404
 		// (Apache would resolve it against the directory).
-		c.note(x.Line, "try_files: запасной путь %s без «/» в начале — nginx отвечает 404, так и переведено; если нужен скрипт, допишите «/»", last)
+		c.note(x.Line, "try_files: fallback %s without a leading “/” — nginx answers 404, and so does the conversion; if a script is meant, add the “/”", last)
 		c.emit(x.Line, gate, "^", "-", []string{"R=404"})
 		return
 	}
@@ -1391,13 +1566,14 @@ func (c *acv) tryFiles(x NDirective, gate []acond) {
 		// matched against the URI as in any location; directives without a rule equivalent get their own notes.
 		l, ok := c.named[last]
 		if !ok {
-			c.note(x.Line, "try_files … %s: нет такого location", last)
+			c.note(x.Line, "try_files … %s: there is no such location", last)
 			return
 		}
 		if len(l.body) == 0 {
-			c.note(x.Line, "try_files … %s: location пуст — запрос не перенаправляется", last)
+			c.note(x.Line, "try_files … %s: the location is empty — the request is not redirected", last)
 			return
 		}
+		c.namedAuth(x, l, loc)
 		for _, b := range l.body {
 			if !c.module(b, &l, gate) {
 				c.stmt(b, gate, 0, "")
@@ -1440,13 +1616,13 @@ func (c *acv) errorPage(x NDirective, named map[string]nloc) {
 	codes := x.Args[:len(x.Args)-1]
 	if eq := codes[len(codes)-1]; strings.HasPrefix(eq, "=") {
 		if eq != "=" || len(codes) < 2 {
-			c.note(x.Line, "error_page с заменой кода (=…) не переводится")
+			c.note(x.Line, "error_page with a status override (=…) is not converted")
 			return
 		}
 		// "=" alone: nginx answers with the status the target gives. Apache keeps the error status unless the
 		// script sets its own, which is what error scripts usually do.
 		codes = codes[:len(codes)-1]
-		c.note(x.Line, "error_page … = %s: у nginx код ответа даёт сам скрипт, у Apache остаётся код ошибки, если скрипт не задаст свой", target)
+		c.note(x.Line, "error_page … = %s: in nginx the script itself sets the response code, in Apache the error code stays unless the script sets its own", target)
 	}
 	for _, code := range codes {
 		c.other = append(c.other, fmt.Sprintf("# %s:%d", c.o.File, x.Line), "ErrorDocument "+code+" "+aq(target))
@@ -1458,7 +1634,7 @@ func (c *acv) errorPageNamed(x NDirective, named map[string]nloc) {
 	target := x.Args[len(x.Args)-1]
 	l, ok := named[target]
 	if !ok {
-		c.note(x.Line, "error_page %s: нет такого location", target)
+		c.note(x.Line, "error_page %s: no such location", target)
 		return
 	}
 	// ToNginx's own output: root headers with always and the same file; in Apache this is a plain ErrorDocument
@@ -1506,16 +1682,16 @@ plain:
 			text = b.Args[1]
 		case b.Name == "default_type":
 		default:
-			c.note(x.Line, "error_page %s: location с %s не переводится", target, b.Name)
+			c.note(x.Line, "error_page %s: a location with %s is not converted", target, b.Name)
 			return
 		}
 	}
 	if text == "" {
-		c.note(x.Line, "error_page %s: нет текста ответа", target)
+		c.note(x.Line, "error_page %s: no response text", target)
 		return
 	}
 	for _, code := range x.Args[:len(x.Args)-1] {
-		c.other = append(c.other, fmt.Sprintf("# %s:%d", c.o.File, x.Line), "ErrorDocument "+code+" "+`"`+strings.ReplaceAll(text, `"`, `\"`)+`"`)
+		c.other = append(c.other, fmt.Sprintf("# %s:%d", c.o.File, x.Line), "ErrorDocument "+code+" "+`"`+escQuotes(text)+`"`)
 	}
 }
 
@@ -1533,7 +1709,9 @@ func (c *acv) headers(server []NDirective, locs []nloc) {
 		if len(lh) == 0 {
 			continue
 		}
-		ownHdr = append(ownHdr, l.name)
+		if slices.ContainsFunc(lh, func(x NDirective) bool { return x.Name == "add_header" }) {
+			ownHdr = append(ownHdr, l.name) // the other directives do not cancel the server's add_header
+		}
 		c.header(lh, locExpr(l.name))
 	}
 	expr := ""
@@ -1647,6 +1825,7 @@ func (c *acv) header(list []NDirective, expr string) {
 		if expr != "" {
 			s += " " + aq(expr)
 		}
+		c.grow(len(s))
 		c.other = append(c.other, fmt.Sprintf("# %s:%d", c.o.File, line), s)
 	}
 	for _, x := range list {
@@ -1749,7 +1928,7 @@ func (c *acv) header(list []NDirective, expr string) {
 		case "more_set_headers":
 			for _, a := range x.Args {
 				if strings.HasPrefix(a, "-") {
-					c.note(x.Line, "more_set_headers %s не переводится", a)
+					c.note(x.Line, "more_set_headers %s is not converted", a)
 					continue
 				}
 				name, val, ok := strings.Cut(a, ":")
@@ -1799,6 +1978,50 @@ func phpHandler(x NDirective) bool {
 		}
 	}
 	return pass
+}
+
+// handlerNotes — what of a PHP handler location is lost: an include that is not the usual list of fastcgi_param may hold
+// restrictions, PHP_VALUE and PHP_ADMIN_VALUE are settings of PHP.
+func (c *acv) handlerNotes(x NDirective) {
+	where := strings.Join(x.Args, " ")
+	for _, b := range x.Block {
+		switch {
+		case b.Name == "include" && len(b.Args) == 1:
+			switch path.Base(b.Args[0]) {
+			case "fastcgi_params", "fastcgi.conf", "fastcgi-php.conf":
+			default:
+				c.note(b.Line, "location %s: the included file %s was not read — if it restricts access, the restriction is lost: convert it separately", where, b.Args[0])
+			}
+		case b.Name == "fastcgi_param" && len(b.Args) > 0 && (b.Args[0] == "PHP_VALUE" || b.Args[0] == "PHP_ADMIN_VALUE"):
+			c.note(b.Line, "location %s: PHP settings of %s are not converted — set them in the site's PHP settings", where, b.Args[0])
+		}
+	}
+}
+
+// fewScripts notes PHP locations that run some scripts only: nginx sent the other .php files as text, Apache runs them.
+func (c *acv) fewScripts(locs []nloc) {
+	if len(c.o.BuiltinRegex) > 0 {
+		return
+	}
+	at := -1
+	for i, l := range locs {
+		if !l.php && !hasPass(l.body) || !scriptExtRe.MatchString(l.arg) {
+			continue
+		}
+		if l.mod != "=" {
+			re, err := rxCompile(l.arg)
+			if err != nil || re.MatchString("/hp-any.php") {
+				return
+			}
+		}
+		if at < 0 {
+			at = i
+		}
+	}
+	if at >= 0 {
+		l := locs[at]
+		c.note(l.line, "location %s: nginx ran only these scripts, Apache runs every .php file, also an uploaded one — close PHP where files are uploaded", strings.TrimSpace(l.mod+" "+l.arg))
+	}
 }
 
 // keepTypes takes ToNginx's «# htconv: AddType T .ext» comments (ParseNginx gives them as pseudo-directives) back to

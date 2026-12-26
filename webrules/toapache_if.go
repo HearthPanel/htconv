@@ -4,7 +4,8 @@ package webrules
 
 import (
 	"fmt"
-	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -35,11 +36,13 @@ func exRe(re string, nc bool) (string, bool) {
 func locMatch(l nloc) (string, bool) {
 	switch l.mod {
 	case "=":
-		return exRe("^"+regexp.QuoteMeta(l.arg)+"$", false)
-	case "", "^~":
-		return exRe("^"+regexp.QuoteMeta(l.arg), false)
+		return exRe(l.re(), false)
 	default:
-		return exRe(l.arg, l.mod == "~*")
+		s, ok := exRe(l.re(), l.mod == "~*")
+		if ok && l.files {
+			s += " && %{REQUEST_URI} !~ m#" + scriptPath + "#i"
+		}
+		return s, ok
 	}
 }
 
@@ -59,6 +62,7 @@ func (c *acv) locSelect(l nloc) (string, bool) {
 		if !ok {
 			return ""
 		}
+		c.spend(len(s))
 		return s
 	}
 	pfxSel := func(p nloc) (string, bool) {
@@ -190,14 +194,14 @@ func (c *acv) inIf(x NDirective, loc *nloc, what string, lines ...string) {
 			f := dir + ".htaccess"
 			c.files[f] = append(c.files[f], fmt.Sprintf("# %s:%d", c.o.File, x.Line))
 			c.files[f] = append(c.files[f], lines...)
-			c.note(x.Line, "%s в %s → %s в %s (действует, если каталог есть на диске; если там уже есть свой .htaccess — допишите вручную, не заменяйте)", x.Name, where, what, f)
+			c.note(x.Line, "%s in %s → %s in %s (works if the directory exists on disk; if it already has its own .htaccess, append manually instead of replacing)", x.Name, where, what, f)
 			return
 		}
-		c.noteOnce(x.Line, "split-"+loc.name, "%s: не в .htaccess каталога, а в <If> корневого файла — %s", where, why)
+		c.noteOnce(x.Line, "split-"+loc.name, "%s: placed in an <If> of the root file instead of the directory's .htaccess — %s", where, why)
 	}
 	expr, ok := c.locSelect(*loc)
 	if !ok {
-		c.note(x.Line, "%s в %s: выбор этого location не выражается в <If> — перенесите вручную", x.Name, where)
+		c.note(x.Line, "%s in %s: selecting this location cannot be expressed with <If> — move it manually", x.Name, where)
 		return
 	}
 	if c.ifBody == nil {
@@ -207,12 +211,13 @@ func (c *acv) inIf(x NDirective, loc *nloc, what string, lines ...string) {
 	if _, ok := c.ifExpr[loc.name]; !ok {
 		c.ifOrder = append(c.ifOrder, loc.name)
 		c.ifExpr[loc.name] = expr
+		c.grow(len(expr))
 	}
 	c.ifBody[loc.name] = append(c.ifBody[loc.name], fmt.Sprintf("    # %s:%d", c.o.File, x.Line))
 	for _, s := range lines {
 		c.ifBody[loc.name] = append(c.ifBody[loc.name], "    "+s)
 	}
-	c.note(x.Line, "%s в %s → %s в корневом .htaccess внутри <If> с выбором location, как у nginx", x.Name, where, what)
+	c.note(x.Line, "%s in %s → %s in the root .htaccess inside <If> that selects the location the way nginx does", x.Name, where, what)
 }
 
 func (c *acv) ifText() []string {
@@ -222,11 +227,18 @@ func (c *acv) ifText() []string {
 		out = append(out, c.ifBody[n]...)
 		out = append(out, "</If>")
 	}
+	out = append(out, c.deny...)
+	if len(c.ifOrder) > 0 && slices.ContainsFunc(out, func(l string) bool {
+		return strings.HasSuffix(l, "Require all granted") || strings.HasSuffix(l, "Require valid-user")
+	}) {
+		out = append(out, "# the sections above must not open .htaccess and .htpasswd, which the server closes",
+			`<If "`+htIfExpr+`">`, "    Require all denied", "</If>")
+	}
 	if c.authAny || (c.authRealm != "" && c.authFile != "" && len(c.ifOrder) > 0) {
 		// DirectoryIndex checks index.php with a subrequest: the nginx index module only checks whether the file
 		// exists, while in Apache a subrequest to a nonexistent /dir/index.php would hit the password of location
 		// "\.php$", and a 401 would come instead of the directory listing.
-		out = append(out, "# подзапросы DirectoryIndex к несуществующим файлам — без пароля, как модуль index nginx",
+		out = append(out, "# DirectoryIndex subrequests to missing files go without a password, like the nginx index module",
 			`<If "`+subreqIfExpr+`">`, "    Require all granted", "</If>")
 	}
 	return out
@@ -259,7 +271,7 @@ func (c *acv) locAuth(l *nloc) {
 	server := c.authRealm != "" && c.authFile != ""
 	protected := (realm == "" && server) || (realm != "" && realm != "off")
 	if protected {
-		if term, x := locTerminal(l); term != "" {
+		if term, x := locTerminal(l); term == "denied" || term != "" && c.retWorks(x, l) {
 			c.authAny = true
 			c.inIf(x, l, "Require all "+term, "Require all "+term)
 			return
@@ -284,15 +296,39 @@ func (c *acv) locAuth(l *nloc) {
 		return // only auth_basic_user_file without auth_basic: nginx has no protection either
 	}
 	if file == "" {
-		c.note(line, "auth_basic без auth_basic_user_file не переводится")
+		c.note(line, "auth_basic without auth_basic_user_file is not converted")
 		return
 	}
 	c.authAny = true
 	c.inIf(at, l, "AuthType Basic", "AuthType Basic", "AuthName "+aq(realm), "AuthUserFile "+aq(file), "Require valid-user")
-	c.note(line, "AuthUserFile %s — путь с прежнего сервера: перенесите файл паролей и поправьте путь (формат htpasswd общий)", file)
+	c.note(line, "AuthUserFile %s is a path on the old server: copy the password file and fix the path (the htpasswd format is shared)", file)
 	if c.hasRewrite {
-		c.noteOnce(line, "auth-before-rewrite", "защита паролем location: Apache проверяет пароль для исходного адреса до правил rewrite, nginx — для адреса после rewrite; проверьте правила, которые переводят адреса в защищённый каталог или из него")
+		c.noteOnce(line, "auth-before-rewrite", "password protection of a location: Apache checks the password for the original URL before rewrite rules, nginx for the URL after rewrite; check rules that rewrite URLs into or out of the protected directory")
 	}
+}
+
+// retWorks reports a return that gets a rule (see ret): otherwise the password must stay.
+func (c *acv) retWorks(x NDirective, l *nloc) bool {
+	if len(x.Args) == 0 || len(x.Args) > 2 {
+		return false
+	}
+	code, err := strconv.Atoi(x.Args[0])
+	target := x.Args[len(x.Args)-1]
+	switch {
+	case err != nil:
+	case code >= 400 && code <= 599:
+		return true
+	case len(x.Args) == 1:
+		return apacheSuccess[code]
+	case code < 301 || code > 308 || code >= 304 && code <= 306:
+		return false
+	}
+	var caps capSrc
+	if strings.HasPrefix(l.mod, "~") {
+		caps = '$'
+	}
+	_, err = c.aval(selfHost(target), caps, x.Line)
+	return err == nil
 }
 
 // locTerminal — whether the location responds before the password check: "granted" if the first rewrite-phase
@@ -325,34 +361,82 @@ access:
 // splitDir — the directory for the location's .htaccess, or the reason this is impossible without changing behavior.
 func (c *acv) splitDir(l nloc) (string, string) {
 	if l.mod != "" && l.mod != "^~" {
-		return "", "location не простой префикс"
+		return "", "the location is not a plain prefix"
 	}
 	if l.arg == "/" || !strings.HasPrefix(l.arg, "/") || !strings.HasSuffix(l.arg, "/") {
-		return "", "путь location не каталог вида /каталог/"
+		return "", "the location path is not a directory like /dir/"
 	}
 	if strings.ContainsAny(l.arg, "*?[]{}\\\"' ") || strings.Contains(l.arg, "/../") || strings.Contains(l.arg, "/./") || strings.Contains(l.arg, "//") {
-		return "", "в пути location особые символы"
+		return "", "the location path has special characters"
 	}
 	for _, q := range c.locs {
 		if q.name == l.name {
 			continue
 		}
 		if q.mod == "=" && strings.HasPrefix(q.arg, l.arg) {
-			return "", "внутри есть точный location " + q.arg + " — у nginx он не наследует директивы каталога"
+			return "", "it contains an exact location " + q.arg + " — in nginx it does not inherit the directory's directives"
 		}
 		if (q.mod == "" || q.mod == "^~") && len(q.arg) > len(l.arg) && strings.HasPrefix(q.arg, l.arg) {
-			return "", "внутри есть location " + q.arg + " — у nginx он не наследует директивы каталога"
+			return "", "it contains a location " + q.arg + " — in nginx it does not inherit the directory's directives"
 		}
 	}
 	if l.mod == "" {
 		for _, q := range c.locs {
 			if q.mod == "~" || q.mod == "~*" {
-				return "", "регулярный location " + q.arg + " может перехватить адреса каталога (у nginx директивы каталога тогда не действуют)"
+				return "", "regex location " + q.arg + " may capture the directory's URLs (the directory's nginx directives then do not apply)"
 			}
 		}
 		if len(c.o.BuiltinRegex) > 0 {
-			return "", "регулярный location сервера " + c.o.BuiltinRegex[0] + " может перехватить адреса каталога (например, .php — у nginx директивы каталога тогда не действуют)"
+			return "", "server regex location " + c.o.BuiltinRegex[0] + " may capture the directory's URLs (for example .php — the directory's nginx directives then do not apply)"
 		}
 	}
 	return strings.TrimPrefix(l.arg, "/"), ""
+}
+
+// namedAuth — the password of a named location: asked for the addresses try_files x (of the location loc, nil: of the
+// server) sends there, that is without a file.
+func (c *acv) namedAuth(x NDirective, l nloc, loc *nloc) {
+	realm, file, line := "", c.authFile, 0
+	for _, b := range l.body {
+		switch {
+		case b.Name == "auth_basic" && len(b.Args) == 1:
+			realm, line = b.Args[0], b.Line
+		case b.Name == "auth_basic_user_file" && len(b.Args) == 1:
+			file = b.Args[0]
+		}
+	}
+	if realm == "" || realm == "off" {
+		return
+	}
+	if file == "" {
+		c.note(line, "auth_basic without auth_basic_user_file is not converted")
+		return
+	}
+	parts := []string{"!(-f %{REQUEST_FILENAME})"}
+	if slices.Contains(x.Args, "$uri/") {
+		parts = append(parts, "!(-d %{REQUEST_FILENAME})")
+	}
+	name := l.arg
+	if loc != nil {
+		sel, ok := c.locSelect(*loc)
+		if !ok {
+			c.note(line, "%s in %s: selecting this location cannot be expressed with <If> — move it manually", "auth_basic", "location "+l.arg)
+			return
+		}
+		parts, name = append(parts, sel), name+" "+loc.name
+	}
+	c.authAny = true
+	if c.ifBody == nil {
+		c.ifBody, c.ifExpr = map[string][]string{}, map[string]string{}
+	}
+	if _, ok := c.ifExpr[name]; ok {
+		return
+	}
+	c.ifOrder = append(c.ifOrder, name)
+	c.ifExpr[name] = strings.Join(parts, " && ")
+	c.grow(len(c.ifExpr[name]))
+	c.ifBody[name] = []string{fmt.Sprintf("    # %s:%d", c.o.File, line), "    AuthType Basic", "    AuthName " + aq(realm),
+		"    AuthUserFile " + aq(file), "    Require valid-user"}
+	c.note(line, "auth_basic in location %s → AuthType Basic in the root .htaccess for the addresses without a file", l.arg)
+	c.note(line, "AuthUserFile %s is a path on the old server: copy the password file and fix the path (the htpasswd format is shared)", file)
 }

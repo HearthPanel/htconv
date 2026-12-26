@@ -43,6 +43,7 @@ type nparser struct {
 	s    string
 	i    int
 	line int
+	deep int // open blocks
 }
 
 // token returns the next word, ";", "{" or "}". quoted means the word was quoted (then ";" etc. are just text).
@@ -92,7 +93,7 @@ word:
 			p.i++
 		}
 		if p.i >= len(p.s) {
-			return "", false, line, fmt.Errorf("строка %d: не закрыта кавычка", line)
+			return "", false, line, fmt.Errorf("line %d: unclosed quote", line)
 		}
 		p.i++
 		return b.String(), true, line, nil
@@ -145,10 +146,10 @@ func (p *nparser) block(inner bool) ([]NDirective, error) {
 		}
 		if tok == "" && !quoted {
 			if cur != nil {
-				return nil, fmt.Errorf("строка %d: директива %s без «;»", cur.Line, cur.Name)
+				return nil, fmt.Errorf("line %d: directive %s without “;”", cur.Line, cur.Name)
 			}
 			if inner {
-				return nil, fmt.Errorf("не закрыт блок «{»")
+				return nil, fmt.Errorf("unclosed block “{”")
 			}
 			return out, nil
 		}
@@ -161,21 +162,26 @@ func (p *nparser) block(inner bool) ([]NDirective, error) {
 			cur = nil
 		case !quoted && tok == "{":
 			if cur == nil {
-				return nil, fmt.Errorf("строка %d: блок без директивы", line)
+				return nil, fmt.Errorf("line %d: block without a directive", line)
 			}
+			if p.deep >= maxDepth {
+				return nil, fmt.Errorf("line %d: more than %d nested blocks", line, maxDepth)
+			}
+			p.deep++
 			b, err := p.block(true)
 			if err != nil {
 				return nil, err
 			}
+			p.deep--
 			cur.HasBlock, cur.Block = true, b
 			out = append(out, *cur)
 			cur = nil
 		case !quoted && tok == "}":
 			if !inner {
-				return nil, fmt.Errorf("строка %d: лишняя «}»", line)
+				return nil, fmt.Errorf("line %d: unexpected “}”", line)
 			}
 			if cur != nil {
-				return nil, fmt.Errorf("строка %d: директива %s без «;»", cur.Line, cur.Name)
+				return nil, fmt.Errorf("line %d: directive %s without “;”", cur.Line, cur.Name)
 			}
 			return out, nil
 		case cur == nil:

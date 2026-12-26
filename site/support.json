@@ -1,5 +1,5 @@
 {
-  "_comment": "Ссылки «на кофе» и на HearthPanel. Пустой url — ссылка не выводится; нет ни одной — блок не выводится. lang — для какой языковой версии ссылка идёт первой; пустой lang — для всех, в порядке файла. source — адрес репозитория; пусто — «Исходный код: скоро».",
+  "_comment": "Donation links and the link to HearthPanel. An empty url: the link is not shown; no links at all: the block is not shown. lang: the language of the page where the link goes first; an empty lang: every language, in the order of the file. source: the address of the repository; empty: \"Source code: soon\".",
   "donate": [
     { "name": "Ko-fi", "url": "https://ko-fi.com/coderanton", "lang": "en" },
     { "name": "PayPal", "url": "https://paypal.me/AntonCosencov", "lang": "" },

@@ -11,7 +11,7 @@
 //
 // direction is "apache2nginx" or "nginx2apache"; options is an object {lang, nginxTarget, headersMore, headerInheritMerge, phpPass} (may be absent);
 // lang is the language of notes, errors and output comments (webrules.LocalizeResult, dictionaries webrules/i18n/<lang>.json):
-// "ru" or empty — the core's own text, an unknown language — English. src is the note's original (Russian) text,
+// "en" or empty — the core's own (English) text, a language without a dictionary — English too. src is the note's original text,
 // untranslated is true when part of it had no translation; errorSrc is the error's original text.
 // nginxTarget is "merge" (default), "headers-more" or "plain", see webrules.Options.NginxTarget;
 // phpPass is the site's PHP fastcgi_pass value (webrules.Options.PHPPass); a value that does not look like an address counts as empty.
@@ -33,6 +33,7 @@ import (
 	"syscall/js"
 
 	"github.com/HearthPanel/htconv/webrules"
+	"github.com/HearthPanel/htconv/webrules/i18n"
 )
 
 // Options are the conversion settings the site shows.
@@ -47,16 +48,16 @@ type Options struct {
 	PHPPass string
 	// Maps are the RewriteMap tables by name (.htaccess → nginx only).
 	Maps map[string]*webrules.Map
-	// Lang is the language of notes, errors and output comments; empty — the core's own (Russian) text.
+	// Lang is the language of notes, errors and output comments; empty — the core's own (English) text.
 	Lang string
 }
 
 // sourceLang is the core's own language: its texts are returned as they are.
-const sourceLang = "ru"
+const sourceLang = i18n.Source
 
-// say picks this command's own message in the language: Russian for "ru" or empty, English otherwise.
-func say(lang, ru, en string) string {
-	if lang == "" || lang == sourceLang {
+// say picks this command's own message in the language: Russian for "ru", English otherwise.
+func say(lang, en, ru string) string {
+	if lang == "ru" {
 		return ru
 	}
 	return en
@@ -85,7 +86,7 @@ func parseMap(kind, file, text, lang string) (*webrules.Map, error) {
 		kind = webrules.MapTxt
 	}
 	if len(text) > maxMapBytes {
-		return nil, fmt.Errorf(say(lang, "таблица %s: больше %d МБ", "table %s: larger than %d MB"), file, maxMapBytes>>20)
+		return nil, fmt.Errorf(say(lang, "table %s: larger than %d MB", "таблица %s: больше %d МБ"), file, maxMapBytes>>20)
 	}
 	return webrules.ParseMap(file, kind, text)
 }
@@ -173,20 +174,20 @@ func convertFiles(files []File, o Options) (r result) {
 		return result{}
 	}
 	if len(files) > maxFiles {
-		return result{Error: fmt.Sprintf(say(o.Lang, "больше %d файлов: переводите весь сайт командой htconv convert",
-			"more than %d files: convert the whole site with htconv convert"), maxFiles)}
+		return result{Error: fmt.Sprintf(say(o.Lang, "more than %d files: convert the whole site with htconv convert",
+			"больше %d файлов: переводите весь сайт командой htconv convert"), maxFiles)}
 	}
 	seen := map[string]bool{}
 	dirs := make([]*webrules.Dir, 0, len(files))
 	for _, f := range files {
 		dir, ok := CleanDir(f.Dir)
 		if !ok {
-			return result{Error: fmt.Sprintf(say(o.Lang, "неверный каталог %s: путь от корня сайта, например /blog/",
-				"invalid directory %s: a path from the site root, e.g. /blog/"), strconv.Quote(f.Dir)), ErrorFile: f.Dir + ".htaccess"}
+			return result{Error: fmt.Sprintf(say(o.Lang, "invalid directory %s: a path from the site root, e.g. /blog/",
+				"неверный каталог %s: путь от корня сайта, например /blog/"), strconv.Quote(f.Dir)), ErrorFile: f.Dir + ".htaccess"}
 		}
 		name := dir + ".htaccess"
 		if seen[dir] {
-			return result{Error: fmt.Sprintf(say(o.Lang, "каталог %s указан дважды", "directory %s is given twice"), dir), ErrorFile: name}
+			return result{Error: fmt.Sprintf(say(o.Lang, "directory %s is given twice", "каталог %s указан дважды"), dir), ErrorFile: name}
 		}
 		seen[dir] = true
 		ds, err := webrules.ParseApache(f.Text)
@@ -213,8 +214,8 @@ func fromResult(res webrules.Result, lang string) (r result) {
 	return r
 }
 
-// errLine is the line number from a parse error (the core writes it in Russian, see the pattern below).
-var errLine = regexp.MustCompile(`^строка (\d+):`)
+// errLine is the line number from a parse error of the core ("line 3: …").
+var errLine = regexp.MustCompile(`^line (\d+):`)
 
 func convert(direction, text string, o Options) (r result) {
 	defer func() {

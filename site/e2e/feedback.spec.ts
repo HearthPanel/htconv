@@ -88,7 +88,8 @@ test('report a wrong conversion: placeholders, preview and sending', async ({ pa
     output: '', // the input was edited — the result is not sent
   })
   expect(JSON.stringify(body)).not.toContain('shop-moy')
-  expect(String(body!.coreVersion)).toMatch(/^[0-9a-f]{7,}$/)
+  // the commit of the core, or its version when there is no git history
+  expect(String(body!.coreVersion)).toMatch(/^(?:[0-9a-f]{7,}|\d+\.\d+\.\d+)$/)
   await page.screenshot({ path: `test-results/feedback-${test.info().project.name}.png`, fullPage: false })
 })
 
@@ -197,4 +198,27 @@ test('report: server refusal of files is shown in Russian', async ({ page }) => 
   await page.locator('#fb-consent').check()
   await page.locator('#fb-send').click()
   await expect(page.locator('#fb-status')).toHaveText(/двоичный|UTF-8/)
+})
+
+test('the report does not carry a table that is not attached, and the PHP address is masked too', async ({ page }) => {
+  await page.goto('./')
+  await expect(page.locator('#status')).not.toHaveText(/Loading/)
+  await page.locator('#input').fill('RewriteEngine On\nRewriteRule ^u/(.*)$ ${users:$1|/} [R=301,L]\n')
+  await page.locator('#map-input').setInputFiles({ name: 'users.txt', mimeType: 'text/plain', buffer: Buffer.from('anna https://anna.shop-moy.ru/\n') })
+  await expect(page.locator('#output')).toHaveValue(/anna\.shop-moy\.ru/)
+  await page.locator('#opt-php').fill('10.1.2.3:9000')
+  await page.getByRole('button', { name: 'Report a wrong conversion' }).click()
+  const preview = page.locator('#fb-preview')
+  await expect(preview).not.toContainText('anna')
+  await expect(page.locator('#fb-edited')).toBeVisible()
+  // the address of PHP is checked and masked like the rest
+  await expect(page.locator('#fb-sens')).toContainText('10.1.2.3')
+  await page.getByRole('button', { name: 'Replace with placeholders' }).click()
+  await expect(page.locator('#fb-sens')).toBeHidden()
+  await expect(preview).toContainText('192.0.2.1:9000')
+  await expect(preview).not.toContainText('10.1.2.3')
+  // the attached table: masked with the rest, its original lines are nowhere
+  await page.locator('#fb-conv').check()
+  await expect(preview).toContainText('anna.example.com')
+  await expect(preview).not.toContainText('shop-moy')
 })

@@ -13,7 +13,6 @@
 # Output: src/wasm/htconv.wasm, src/wasm/wasm_exec.js (from the same Go), src/wasm/core-version.txt.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
-mode=${1:-head}
 
 if [[ -n ${HTCONV_CORE:-} ]]; then
   core=$(cd "$HTCONV_CORE" && pwd)

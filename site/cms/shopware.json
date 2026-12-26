@@ -8,7 +8,7 @@
     "version": "6.7",
     "license": "MIT"
   },
-  "short": "location ~ ^/(?:theme|media|thumbnail|bundles|css|fonts|js|recovery)/ {\n    location ~* \\.(?:svg|html?)$ {\n        add_header Content-Security-Policy \"script-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'\";\n        try_files $uri =404;\n    }\n    try_files $uri =404;\n}\n\nlocation / {\n    try_files $uri /index.php$is_args$args;\n}\n",
+  "short": "location ~ /\\.ht {\n    deny all;\n}\n\nlocation ~ ^/(?:theme|media|thumbnail|bundles|css|fonts|js|recovery)/ {\n    location ~* \\.(?:svg|html?)$ {\n        add_header Content-Security-Policy \"script-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'\";\n        try_files $uri =404;\n    }\n    try_files $uri =404;\n}\n\nlocation / {\n    try_files $uri /index.php$is_args$args;\n}\n",
   "text": {
     "en": {
       "title": "Shopware 6 .htaccess to nginx: exact rules and a short config | htconv",
@@ -24,11 +24,11 @@
         "The <code>Authorization</code> rule and the <code>RedirectMatch</code> block for servers without mod_rewrite need no translation: nginx passes the header to PHP itself, and the block never applies where rewriting works.",
         "The Shopware docs for nginx also raise the FastCGI buffers (<code>fastcgi_buffers</code>, <code>fastcgi_buffer_size</code>): storefront responses carry long headers and can otherwise end in a 502. That belongs to the PHP location, which neither variant includes."
       ],
-      "short": "A short config in the spirit of the Shopware nginx docs: one location serves only existing files from the asset directories and adds the CSP header to SVG and HTML, and <code>try_files</code> sends everything else to <code>index.php</code>. It drops the <code>/index.php/…</code> redirect and the subdirectory prefix, and applies the CSP to SVG only inside the asset directories. Because the header is set on static files only, PHP responses never get it twice.",
+      "short": "A short config in the spirit of the Shopware nginx docs: one location serves only existing files from the asset directories and adds the CSP header to SVG and HTML, and <code>try_files</code> sends everything else to <code>index.php</code>; the first location closes <code>.ht*</code> files, which Apache closes in its own config. It drops the <code>/index.php/…</code> redirect and the subdirectory prefix, and applies the CSP to SVG only inside the asset directories. Because the header is set on static files only, PHP responses never get it twice.",
       "faq": [
         [
           "Where do I put these nginx rules?",
-          "Inside the <code>server { … }</code> block of the shop, whose <code>root</code> points to the project's <code>public</code> directory, next to the location that passes <code>.php</code> to PHP-FPM. Check with <code>nginx -t</code> and reload nginx."
+          "Inside the <code>server { … }</code> block of the shop, whose <code>root</code> points to the project's <code>public</code> directory, before the location that passes <code>.php</code> to PHP-FPM: of several regex locations nginx uses the first that matches, and in the PHP one the closed <code>.php</code> files would run. Check with <code>nginx -t</code> and reload nginx."
         ],
         [
           "Can I edit the lines between BEGIN Shopware and END Shopware?",
@@ -62,11 +62,11 @@
         "Правило с <code>Authorization</code> и блок <code>RedirectMatch</code> для серверов без mod_rewrite переводить не нужно: nginx сам передаёт заголовок в PHP, а блок не действует там, где перезапись работает.",
         "В документации Shopware для nginx ещё увеличены буферы FastCGI (<code>fastcgi_buffers</code>, <code>fastcgi_buffer_size</code>): ответы витрины несут длинные заголовки и иначе могут закончиться ошибкой 502. Это настройки PHP-location, которого нет ни в одном варианте."
       ],
-      "short": "Короткий конфиг по мотивам документации Shopware для nginx: один location отдаёт из папок статики только существующие файлы и добавляет заголовок CSP к SVG и HTML, а <code>try_files</code> отправляет всё остальное в <code>index.php</code>. Редирект с <code>/index.php/…</code> и префикс подкаталога в нём выпадают, а CSP для SVG действует только внутри папок статики. Заголовок ставится только статике, поэтому у ответов PHP он не задвоится.",
+      "short": "Короткий конфиг по мотивам документации Shopware для nginx: один location отдаёт из папок статики только существующие файлы и добавляет заголовок CSP к SVG и HTML, а <code>try_files</code> отправляет всё остальное в <code>index.php</code>; первый location закрывает файлы <code>.ht*</code>, которые Apache закрывает в своём конфиге. Редирект с <code>/index.php/…</code> и префикс подкаталога в нём выпадают, а CSP для SVG действует только внутри папок статики. Заголовок ставится только статике, поэтому у ответов PHP он не задвоится.",
       "faq": [
         [
           "Куда вставлять эти правила nginx?",
-          "В блок <code>server { … }</code> магазина, у которого <code>root</code> указывает на каталог <code>public</code> проекта, рядом с location, который передаёт <code>.php</code> в PHP-FPM. Проверьте командой <code>nginx -t</code> и перезагрузите nginx."
+          "В блок <code>server { … }</code> магазина, у которого <code>root</code> указывает на каталог <code>public</code> проекта, перед location, который передаёт <code>.php</code> в PHP-FPM: из нескольких location с регулярками nginx берёт первый подходящий, и в PHP-location закрытые файлы <code>.php</code> выполнились бы. Проверьте командой <code>nginx -t</code> и перезагрузите nginx."
         ],
         [
           "Можно ли править строки между BEGIN Shopware и END Shopware?",

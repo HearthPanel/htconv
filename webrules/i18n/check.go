@@ -22,12 +22,12 @@ func verbs(s string) []string {
 }
 
 // Check lists what is wrong with the dictionaries, for the tests of a bundle: every language translates every catalog
-// message (the source language has no notes) with the same values and has no stray keys; the command line messages
-// have the same keys and the same Go verbs as the English ones.
+// message but those marked "skip" (the source language has no notes) with the same values and has no stray keys; the
+// command line messages have the same keys and the same Go verbs as the English ones.
 func (b *Bundle) Check() []string {
 	var bad []string
 	errf := func(f string, a ...any) { bad = append(bad, fmt.Sprintf(f, a...)) }
-	en := b.Get(Fallback)
+	en := b.Get(Source)
 	if en == nil {
 		return []string{"no en.json"}
 	}
@@ -65,6 +65,9 @@ func (b *Bundle) Check() []string {
 		}
 		keys := map[string]bool{}
 		for _, m := range b.Catalog() {
+			if m.Mark == "skip" {
+				continue
+			}
 			keys[m.Key] = true
 			v := d.Notes[m.Key]
 			if strings.TrimSpace(v) == "" {

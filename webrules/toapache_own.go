@@ -329,7 +329,9 @@ func expandExts(alts string, fold bool) (map[string]bool, bool) {
 				for _, w := range words {
 					more = append(more, w, w+string(ch))
 				}
-				words = more
+				if words = more; len(words) > 64 {
+					return nil, false
+				}
 				i++
 				continue
 			}
@@ -427,6 +429,7 @@ func condRefs(x NDirective) map[string]bool {
 
 // own — the ToApache pre-pass: see the file description.
 func (c *acv) own(ds []NDirective) []NDirective {
+	ds = dropOwnChecks(ds)
 	c.hdefs = map[string][]hdef{}
 	c.hbad = map[string]bool{}
 	c.hguard = map[string][]gterm{}
@@ -440,8 +443,8 @@ func (c *acv) own(ds []NDirective) []NDirective {
 			}
 		}
 	}
-	ds = c.ownAuth(ds)
-	ds = c.ownAccess(ds)
+	ds = dropAuthSets(c.ownAuth(ds))
+	ds = foldRechecks(c.ownAccess(ds))
 	ds = c.ownIndex(ds)
 	ds = c.ownExpires(ds)
 	ds = c.ownMaxAge(ds)
@@ -568,13 +571,13 @@ func (c *acv) ownAccess(ds []NDirective) []NDirective {
 			continue
 		}
 		head := "<If " + aqq(strings.Join(terms, " && ")) + ">"
-		if j := slices.Index(c.other, head); j >= 0 && j+1 < len(c.other) && c.other[j+1] == "    Require all denied" {
+		if j := slices.Index(c.deny, head); j >= 0 && j+1 < len(c.deny) && c.deny[j+1] == "    Require all denied" {
 			// the same gate again («access by the new address» after a rewrite): Apache evaluates <If> anew after the
 			// internal redirect, the first block covers it
 			i = k
 			continue
 		}
-		c.other = append(c.other, fmt.Sprintf("# %s:%d", c.o.File, ds[i].Line), head, "    Require all denied", "</If>")
+		c.deny = append(c.deny, fmt.Sprintf("# %s:%d", c.o.File, ds[i].Line), head, "    Require all denied", "</If>")
 		i = k
 	}
 	return out
@@ -709,11 +712,13 @@ func (c *acv) indexBlock(seq []NDirective) (int, []string, bool) {
 		return 0, nil, false
 	}
 	j++
+	in := []string{"    DirectoryIndex " + strings.Join(names, " ")}
 	if x := at(j); x.Name == "if" && len(x.Block) == 1 && x.Block[0].Name == "return" &&
 		slices.Equal(x.Block[0].Args, []string{"403"}) && slices.Equal(ifArgs(x), []string{"$" + dir, "!=", ""}) {
 		j++
+		in = append(in, "    Options -Indexes") // that 403: the server may allow listings
 	}
-	return j, []string{"<If " + aqq(strings.Join(conds, " && ")) + ">", "    DirectoryIndex " + strings.Join(names, " "), "</If>"}, true
+	return j, slices.Concat([]string{"<If " + aqq(strings.Join(conds, " && ")) + ">"}, in, []string{"</If>"}), true
 }
 
 type hmaxv struct{ act, sec, val string }
@@ -1054,7 +1059,7 @@ func (c *acv) ownFilter(ds []NDirective, top bool) []NDirective {
 			case n == "hp_dsl" && v == "2" && top:
 				c.other = append(c.other, fmt.Sprintf("# %s:%d", c.o.File, x.Line), "DirectorySlash Off")
 			case n == "hp_dsl" && v == "2":
-				c.note(x.Line, "DirectorySlash Off для подкаталога: перенесите «DirectorySlash Off» в .htaccess этого каталога")
+				c.note(x.Line, "DirectorySlash Off for a subdirectory: move “DirectorySlash Off” to that directory’s .htaccess")
 			case hpHdrRe.MatchString(n) && top:
 				if v == "" {
 					c.hdefs[n] = nil
@@ -1368,6 +1373,7 @@ func (c *acv) ownExpires(ds []NDirective) []NDirective {
 	def := ""
 	var ents []expEntry
 	bad := false
+	var keep []NDirective // other directives in between: translated as usual
 	// set $hp_exN 1; if (!condition) { set $hp_exN 0; } …; if ($hp_exN = 1) { set $hp_exp off; } — ToNginx's
 	// "Header set Cache-Control" with an expr of several comparisons; nil = a condition not expressible
 	guards := map[string][]string{}
@@ -1383,7 +1389,7 @@ func (c *acv) ownExpires(ds []NDirective) []NDirective {
 			continue
 		}
 		if x.Name != "if" || len(x.Block) != 1 {
-			bad = true
+			keep = append(keep, x)
 			continue
 		}
 		a := ifArgs(x)
@@ -1398,6 +1404,10 @@ func (c *acv) ownExpires(ds []NDirective) []NDirective {
 			continue
 		}
 		if !ok || n != "hp_exp" {
+			keep = append(keep, x)
+			continue
+		}
+		if len(a) == 0 {
 			bad = true
 			continue
 		}
@@ -1465,7 +1475,7 @@ func (c *acv) ownExpires(ds []NDirective) []NDirective {
 		}
 	}
 	if bad {
-		c.note(ds[e].Line, "срок кэша подкаталогов и сложные условия срока не переведены: задайте ExpiresByType / ExpiresDefault в .htaccess каталогов вручную")
+		c.note(ds[e].Line, "cache expiry for subdirectories and complex expiry conditions are not converted: set ExpiresByType / ExpiresDefault in those directories’ .htaccess by hand")
 	}
 	lines := []string{fmt.Sprintf("# %s:%d", c.o.File, ds[s].Line), "ExpiresActive On"}
 	if def != "" && def != "off" {
@@ -1561,7 +1571,7 @@ func (c *acv) ownExpires(ds []NDirective) []NDirective {
 		lines = append(lines, "<FilesMatch "+aqq(x.mask)+">", in, "</FilesMatch>")
 	}
 	c.other = append(c.other, lines...)
-	return append(append([]NDirective{}, ds[:s]...), ds[e+1:]...)
+	return slices.Concat(ds[:s], keep, ds[e+1:])
 }
 
 // expApache — a $hp_exp value ("3600s", "modified 3600s", off) in mod_expires format; "" if it cannot be parsed.
@@ -1618,7 +1628,7 @@ func extOverlap(a, b string) bool {
 
 // aqq — a quoted regex without escaping backslashes: Apache strips "\" only before a quote.
 func aqq(s string) string {
-	return `"` + strings.ReplaceAll(s, `"`, `\"`) + `"`
+	return `"` + escQuotes(s) + `"`
 }
 
 // ---------- rules with the $hp_rN flag ----------
@@ -1660,10 +1670,10 @@ func (c *acv) ownRules(ds []NDirective) []NDirective {
 
 func (c *acv) relNote(line int, pfx string, internal bool) {
 	if internal {
-		c.note(line, "цель перезаписи начинается с переменной: если её значение окажется относительным путём, Apache дополнит его «/», а не %s, как в исходных правилах", pfx)
+		c.note(line, "the rewrite target starts with a variable: if its value turns out to be a relative path, Apache prefixes it with “/”, not %s as in the source rules", pfx)
 		return
 	}
-	c.note(line, "цель редиректа начинается с переменной: если её значение окажется относительным путём, Apache дополнит его «/», а не %s, как в исходных правилах", pfx)
+	c.note(line, "the redirect target starts with a variable: if its value turns out to be a relative path, Apache prefixes it with “/”, not %s as in the source rules", pfx)
 }
 
 var hpPfxRe = regexp.MustCompile(`^hp_p\d+$`)
@@ -2231,16 +2241,19 @@ func (c *acv) andEmit(x NDirective, gate []acond) {
 			a, err := c.ifCond(y)
 			if err != nil {
 				c.note(y.Line, "if: %v", err)
+				c.lostRefusal(r.line, x.Block)
 				return
 			}
 			if it.neg {
 				var ok bool
 				if a, ok = negateConds(a); !ok {
-					c.note(y.Line, "условие правила не записать через RewriteCond — правило не переведено")
+					c.note(y.Line, "the rule’s condition cannot be written with RewriteCond — the rule is not converted")
+					c.lostRefusal(r.line, x.Block)
 					return
 				}
 			} else if len(a) != 1 {
-				c.note(y.Line, "условие [OR] не записать одной строкой RewriteCond — правило не переведено")
+				c.note(y.Line, "an [OR] condition cannot be written as one RewriteCond line — the rule is not converted")
+				c.lostRefusal(r.line, x.Block)
 				return
 			}
 			list = append(list, a...)
@@ -2269,7 +2282,8 @@ func (c *acv) andEmit(x NDirective, gate []acond) {
 	if cIdx >= 0 {
 		for _, a := range conds[cIdx+1:] {
 			if a.regex() {
-				c.note(r.line, "%%N действия: после условия с группами стоит другое выражение — правило не переведено")
+				c.note(r.line, "%%N backreferences: another expression follows the condition with groups — the rule is not converted")
+				c.lostRefusal(r.line, x.Block)
 				return
 			}
 		}
@@ -2301,9 +2315,9 @@ func (c *acv) andEmit(x NDirective, gate []acond) {
 			if p == "" {
 				p = "^"
 			}
-			c.emit(b.Line, append(append([]acond{}, gate...), conds...), p, "-", []string{"END"})
+			c.brk(b.Line, append(append([]acond{}, gate...), conds...), p)
 		default:
-			c.note(r.line, "директива %s внутри if не переводится", b.Name)
+			c.note(r.line, "directive %s inside if is not converted", b.Name)
 		}
 	}
 }
@@ -2318,7 +2332,7 @@ func (c *acv) ownHeader(x NDirective, pre, act, expr string) bool {
 		return false
 	}
 	manual := func() bool {
-		c.note(x.Line, "add_header %s: значение по условию не переведено — задайте Header в <FilesMatch> вручную", x.Args[0])
+		c.note(x.Line, "add_header %s: a conditional value is not converted — set the Header in <FilesMatch> by hand", x.Args[0])
 		return true
 	}
 	if c.hbad[n] {
@@ -2536,7 +2550,7 @@ func (c *acv) ownAuth(ds []NDirective) []NDirective {
 		lines := []string{"AuthType None", "Require all granted"}
 		if e.realm != "" {
 			lines = []string{"AuthType Basic", "AuthName " + aq(e.realm), "AuthUserFile " + aq(e.file), "Require valid-user"}
-			c.note(e.line, "AuthUserFile %s — путь с прежнего сервера: перенесите файл паролей и поправьте путь (формат htpasswd общий)", e.file)
+			c.note(e.line, "AuthUserFile %s is a path on the old server: copy the password file and fix the path (the htpasswd format is shared)", e.file)
 		}
 		from := fmt.Sprintf("# %s:%d", c.o.File, e.line)
 		switch {

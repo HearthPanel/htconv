@@ -1,7 +1,7 @@
 {
   "name": "htconv",
   "private": true,
-  "version": "0.3.2",
+  "version": "0.4.0",
   "license": "Apache-2.0",
   "type": "module",
   "engines": {
@@ -21,7 +21,7 @@
     "@playwright/test": "1.66.1",
     "@types/node": "^26.6.12",
     "typescript": "~7.1.2",
-    "vite": "^8.4.4",
+    "vite": "^8.4.6",
     "vitest": "5.1.2"
   }
 }

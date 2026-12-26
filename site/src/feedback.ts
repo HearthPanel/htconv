@@ -22,8 +22,10 @@ const TLD = /\.([a-z]{2,24}|xn--[a-z0-9-]{2,59})$/i
 
 const RE: [SensitiveKind, RegExp][] = [
   ['email', /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,24}\b/g],
-  ['ip', /\b(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}(?:\/\d{1,2})?\b/g],
-  ['ip', /(?<![\w:])(?:[0-9a-f]{1,4}:){2,7}[0-9a-f]{0,4}(?:\/\d{1,3})?(?![\w:])/gi],
+  // IPv6 in any form ("::", an IPv4 tail): runs of hex digits and colons, checked by isIpv6. Before IPv4 because of the tail.
+  ['ip', /(?<![\w:.])(?=[0-9a-f]*:[0-9a-f]*:)[0-9a-f:]+(?:(?:\.\d{1,3}){3})?(?:\/\d{1,3})?(?![\w:])/gi],
+  // The dots may be escaped as in a regular expression: ^85\.143\.22\.7$
+  ['ip', /\b(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\\?\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}(?:\/\d{1,2})?\b/g],
   // Password files and paths inside home/site directories: they reveal the server layout.
   ['path', /(?:\/(?:home|srv|var\/www|usr\/local\/www|opt|etc)(?:\/[\w.@~+-]+)+)/g],
   ['secret', /\b(?=[A-Za-z0-9_\-]*\d)(?=[A-Za-z0-9_\-]*[A-Za-z])[A-Za-z0-9_\-]{32,}\b/g],
@@ -36,12 +38,13 @@ export function findSensitive(text: string): Sensitive[] {
   const taken = (s: number, e: number) => found.some((f) => s < f.end && e > f.start)
   for (const [kind, re] of RE) {
     for (const m of text.matchAll(re)) {
-      const value = m[0]
+      // a socket is often named after the site (shop.ru.sock) or after PHP (php8.4-fpm.sock): the name without .sock tells which
+      const value = kind === 'domain' ? m[0].replace(/\.sock$/i, '') : m[0]
       const start = m.index!
       const end = start + value.length
       if (taken(start, end)) continue
       if (kind === 'domain' && !isDomain(value, text, start)) continue
-      if (kind === 'ip' && isHarmlessIp(value)) continue
+      if (kind === 'ip' && ((value.includes(':') && !isIpv6(value)) || isHarmlessIp(value))) continue
       found.push({ kind, value, start, end })
     }
   }
@@ -57,10 +60,20 @@ function isDomain(value: string, text: string, start: number): boolean {
   return true
 }
 
+/** Eight groups, or fewer with one "::"; an IPv4 tail counts as two. A time (12:30:45) is not an address. */
+function isIpv6(value: string): boolean {
+  const [addr, mask] = value.split('/')
+  if (mask !== undefined && Number(mask) > 128) return false
+  const halves = addr.replace(/(?:\d{1,3}\.){3}\d{1,3}$/, '0:0').split('::')
+  const groups = halves.flatMap((h) => (h === '' ? [] : h.split(':')))
+  if (halves.length > 2 || !groups.every((g) => /^[0-9a-f]{1,4}$/i.test(g))) return false
+  return halves.length === 2 ? groups.length <= 7 : groups.length === 8
+}
+
 function isHarmlessIp(value: string): boolean {
-  const ip = value.split('/')[0]
+  const ip = value.split('/')[0].replaceAll('\\', '')
   // Loopback, "any address", documentation addresses — these can stay.
-  return /^(127\.|0\.0\.0\.0$|192\.0\.2\.|198\.51\.100\.|203\.0\.113\.)/.test(ip) || ip === '::1' || ip === '::'
+  return /^(127\.|0\.0\.0\.0$|192\.0\.2\.|198\.51\.100\.|203\.0\.113\.|2001:0?db8:)/i.test(ip) || ip === '::1' || ip === '::'
 }
 
 /** Finds domains written as a regular expression too: ^(www\.)?shop\.ru$ → shop\.ru. */
@@ -189,6 +202,8 @@ export interface FeedbackContext {
 
 export interface FeedbackForm {
   input: string
+  /** The PHP address as it goes to the report: ctx.phpPass, or a placeholder after masking. */
+  phpPass: string
   comment: string
   expected: string
   siteUrl: string
@@ -200,18 +215,28 @@ export interface FeedbackForm {
   files: Attachment[]
 }
 
+/**
+ * What was sent differs from what was converted: the rules or the PHP address were edited or masked, or a table of the
+ * converter was removed, edited or not attached. The result and notes hold the original values (a table goes into the
+ * result line by line), so they are not sent.
+ */
+export function resultWithheld(ctx: FeedbackContext, form: Pick<FeedbackForm, 'input' | 'phpPass' | 'files'>): boolean {
+  const tables = ctx.maps.some((m) => !form.files.some((f) => f.text === m.text))
+  return form.input !== ctx.input || (ctx.direction === 'apache2nginx' && form.phpPass !== ctx.phpPass) || tables
+}
+
 /** Body of POST …/api/report (fields as the report server expects them). */
 export function buildSubmission(ctx: FeedbackContext, form: FeedbackForm): Record<string, unknown> {
   const res = ctx.result
-  const edited = form.input !== ctx.input
+  const edited = resultWithheld(ctx, form)
   const site = form.siteUrl.trim()
   return {
     direction: ctx.direction,
     nginxTarget: ctx.direction === 'apache2nginx' ? ctx.nginxTarget : '',
     headerInheritMerge: ctx.direction === 'nginx2apache' && ctx.headerInheritMerge,
-    phpPass: ctx.direction === 'apache2nginx' ? ctx.phpPass : '',
+    phpPass: ctx.direction === 'apache2nginx' ? form.phpPass : '',
     input: form.input,
-    // Edited input: the result is no longer from it, let the developer get it again with the same core version.
+    // Edited input, PHP address or tables: the result is no longer from them, let the developer get it again with the same core version.
     output: edited ? '' : ctx.output,
     // The note's file (several .htaccess) goes at the start of the text: the receiver stores notes without a file field.
     // Notes and the error go in the core's original text (src), whatever the page's language: the developer looks them up in the code.

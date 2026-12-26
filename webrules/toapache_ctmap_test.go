@@ -83,12 +83,12 @@ add_header Access-Control-Allow-Origin $acao;`, ApacheOptions{})
 		got := ctEval(t, r, "Cache-Control", ct)
 		switch {
 		case want == "" && len(got) != 0, want != "" && (len(got) != 1 || got[0] != want):
-			t.Errorf("Cache-Control для %q: %q, нужно %q\n%s", ct, got, want, r.Text)
+			t.Errorf("Cache-Control for %q: %q, want %q\n%s", ct, got, want, r.Text)
 		}
 	}
 	for ct, n := range map[string]int{"image/png": 1, "font/woff2": 1, "FONT/WOFF2": 0, "text/css": 0} {
 		if got := ctEval(t, r, "Access-Control-Allow-Origin", ct); len(got) != n {
-			t.Errorf("Access-Control-Allow-Origin для %q: %q", ct, got)
+			t.Errorf("Access-Control-Allow-Origin for %q: %q", ct, got)
 		}
 	}
 }
@@ -115,25 +115,25 @@ expires $exp;`, ApacheOptions{})
 		`ExpiresByType application/rss+xml "access plus 3600 seconds"`, "AddType application/rss+xml .rss",
 		`ExpiresByType application/atom+xml "access plus 3600 seconds"`)
 	hasNot(t, r, "ExpiresByType image/svg+xml", "ExpiresByType text/html", "ExpiresByType application/json", "AddType image/svg+xml")
-	hasNote(t, r, "ключи-шаблоны map переведены в ExpiresByType")
+	hasNote(t, r, "the map's pattern keys became ExpiresByType")
 	// «"" off»: nginx's empty type is a 304, and Apache's 304 has the headers of the 200 — no note, no lines
-	noNote(t, r, "значение off")
+	noNote(t, r, "off for individual types")
 	for ct, n := range map[string]int{"text/html": 1, "application/json": 1, "text/xml": 1, "application/rss+xml": 0,
 		"image/svg+xml": 0, "application/x-demo+json": 0, "": 0} {
 		if got := ctEval(t, r, "Cache-Control", ct); len(got) != n || n == 1 && got[0] != "no-cache" {
-			t.Errorf("Cache-Control для %q: %q\n%s", ct, got, r.Text)
+			t.Errorf("Cache-Control for %q: %q\n%s", ct, got, r.Text)
 		}
 		if got := ctEval(t, r, "Expires", ct); len(got) != n {
-			t.Errorf("Expires для %q: %q", ct, got)
+			t.Errorf("Expires for %q: %q", ct, got)
 		}
 	}
 	// off by type is lost only under a lifetime default; under epoch the Header lines leave the type out
 	r = toA(t, `map $sent_http_content_type $exp { default 1d; ~*image/ off; }
 expires $exp;`, ApacheOptions{})
-	hasNote(t, r, "значение off для отдельных типов не переводится")
+	hasNote(t, r, "off for individual types is not converted")
 	r = toA(t, `map $sent_http_content_type $exp { default epoch; ~*image/ off; text/css 1h; }
 expires $exp;`, ApacheOptions{})
-	noNote(t, r, "значение off")
+	noNote(t, r, "off for individual types")
 	has(t, r, `ExpiresByType text/css "access plus 3600 seconds"`,
 		`Header set Cache-Control no-cache "expr=%{CONTENT_TYPE} !~ m#(?:^text/css$)|(?:image/)#i"`)
 	hasNot(t, r, "ExpiresDefault")
@@ -144,6 +144,6 @@ expires $exp;`, ApacheOptions{})
 		`map $sent_http_content_type $exp { default 1d; ~*a @10h; } expires $exp;`,
 		`map $uri $exp { default 1d; } expires $exp;`,
 	} {
-		hasNote(t, toA(t, src, ApacheOptions{}), "(время суток или переменная) не переводится")
+		hasNote(t, toA(t, src, ApacheOptions{}), "(time of day or a variable) is not converted")
 	}
 }

@@ -8,6 +8,7 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { inlineMd, newsDate } from './news-pages.ts'
+import { attr, esc } from './html-escape.ts'
 
 const root = import.meta.dirname
 /** Where the changelog is: the template of the public repository in the monorepo, else the repository's root. */
@@ -42,8 +43,6 @@ export interface Changelog {
   releases: ChangeRelease[]
 }
 
-const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-const attr = (s: string) => esc(s).replace(/"/g, '&quot;')
 
 /** The changelog's file in a language: CHANGELOG.md for English, CHANGELOG.<lang>.md for the others. */
 export function changelogFile(lang: string, from = root): string {

@@ -61,8 +61,8 @@ describe('guessName / guessKind', () => {
 
 describe('notes', () => {
   it('the core note about a missing table gives its name', () => {
-    expect(missingMapNote('RewriteRule ${redirs:$1|/}: RewriteMap «redirs» не переводится: таблицы нет — дайте конвертеру её файл')).toBe('redirs')
-    expect(missingMapNote('директива RewriteMap не переводится: перенесите вручную')).toBeNull()
+    expect(missingMapNote('RewriteRule ${redirs:$1|/}: RewriteMap «redirs» is not converted: there is no table — give the converter its file')).toBe('redirs')
+    expect(missingMapNote('RewriteMap directive is not converted: move it by hand')).toBeNull()
   })
   it('binary files', () => {
     expect(looksBinary('a\0b')).toBe(true)

@@ -9,18 +9,18 @@ import (
 )
 
 func TestParseMap(t *testing.T) {
-	data := "# комментарий\n\nabc low\r\nXyZ mixed лишнее\n  отступ x\nnov\nabc again\n"
+	data := "# a comment\n\nabc low\r\nXyZ mixed extra\n  indent x\nnov\nabc again\n"
 	m, err := ParseMap("map.txt", MapTxt, data)
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := []MapEntry{{"abc", "low", 3}, {"XyZ", "mixed", 4}}
 	if len(m.Entries) != len(want) {
-		t.Fatalf("записи: %+v", m.Entries)
+		t.Fatalf("entries: %+v", m.Entries)
 	}
 	for i, e := range want {
 		if m.Entries[i] != e {
-			t.Errorf("запись %d: %+v, ожидалось %+v", i, m.Entries[i], e)
+			t.Errorf("entry %d: %+v, want %+v", i, m.Entries[i], e)
 		}
 	}
 	// dbm (httxt2dbm): for a repeated key the last line wins
@@ -29,10 +29,10 @@ func TestParseMap(t *testing.T) {
 		t.Errorf("dbm: abc → %q", v)
 	}
 	if _, err := ParseMap("map.dbm", MapDbm, "a\x00b"); err == nil || !strings.Contains(err.Error(), "httxt2dbm") {
-		t.Errorf("двоичный dbm: %v", err)
+		t.Errorf("binary dbm: %v", err)
 	}
 	if _, err := ParseMap("x", "rnd", ""); err == nil {
-		t.Error("rnd: нет ошибки")
+		t.Error("rnd: no error")
 	}
 }
 
@@ -51,7 +51,7 @@ RewriteRule ^k/(.*)$ /r/${m:$1|none}?m=${m:$1|none} [R,L]
 RewriteRule ^j/(.*)$ /r?m=${m:$1|none} [R,L]
 RewriteRule ^n/(.*)$ ${m:$1|/fallback} [R,L]`)
 	if !strings.HasPrefix(r.Text, mapsHeader) {
-		t.Errorf("нет пояснения в начале:\n%s", r.Text)
+		t.Errorf("no explanation at the start:\n%s", r.Text)
 	}
 	// the key is the rule's saved group, not $1: a matching regex map key resets the nginx groups
 	has(t, r, `map "${hp_r1_1}" $hp_map_m {`, "    volatile;\n", `    default "none";`,
@@ -66,7 +66,7 @@ RewriteRule ^n/(.*)$ ${m:$1|/fallback} [R,L]`)
 		`set $hp_r3_1 "";`, `set $hp_t2 "${hp_map_m_3}";`, `if ($hp_t2 ~ "^/") {`)
 	// the same key and default value in one rule produce one block
 	if n := strings.Count(r.Text, "map \"${hp_r1_1}\""); n != 1 {
-		t.Errorf("блоков map: %d\n%s", n, r.Text)
+		t.Errorf("map blocks: %d\n%s", n, r.Text)
 	}
 }
 
@@ -88,7 +88,7 @@ func TestMapHashKeys(t *testing.T) {
 RewriteRule ^(.*)$ /${m:$1} [L]`)
 	has(t, r, `    "ABC" "upper";`, `    "\\default" "d";`, `    "$x" "dollar";`)
 	hasNot(t, r, `"lower"`, `"v$1"`)
-	for _, n := range []string{"без учёта регистра", "отличается только регистром", "знак «$» в значении"} {
+	for _, n := range []string{"case-insensitively", "differs only in case", "a “$” sign in an nginx value"} {
 		hasNote(t, r, n)
 	}
 }
@@ -98,19 +98,19 @@ func TestMapNoTable(t *testing.T) {
 RewriteRule ^m/(.*)$ /${map:$1} [L]
 RewriteRule ^n/(.*)$ /${nocolon} [L]`)
 	hasNot(t, r, "rewrite")
-	hasNote(t, r, "RewriteMap «map» не переводится: таблицы нет")
-	hasNote(t, r, "нет «:»")
+	hasNote(t, r, "RewriteMap «map» is not converted: there is no table")
+	hasNote(t, r, "has no “:”")
 }
 
 func TestMapDirectiveNoNote(t *testing.T) {
-	// RewriteMap itself is never "not translated": the table comes from --map, a rule without one gets «таблицы нет»
+	// RewriteMap itself is never "not translated": the table comes from --map, a rule without one gets “there is no table”
 	src := "RewriteEngine On\nRewriteMap m \"txt:/etc/apache2/m.txt\"\nRewriteRule ^k/(.*)$ /r/${m:$1|none} [L]"
 	for _, o := range []Options{{Maps: testMap(t, "a b\n")}, {}} {
 		for _, n := range conv(t, o, "/", src).Notes {
-			if strings.Contains(n.Text, "директива RewriteMap") {
-				t.Errorf("лишняя заметка: %s", n.Text)
+			if strings.HasPrefix(n.Text, "RewriteMap ") && !strings.HasPrefix(n.Text, "RewriteMap «") {
+				t.Errorf("unexpected note: %s", n.Text)
 			}
 		}
 	}
-	hasNote(t, conv(t, Options{}, "/", src), "RewriteMap «m» не переводится: таблицы нет")
+	hasNote(t, conv(t, Options{}, "/", src), "RewriteMap «m» is not converted: there is no table")
 }

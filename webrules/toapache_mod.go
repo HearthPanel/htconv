@@ -27,24 +27,24 @@ var silent = map[string]bool{
 
 // moduleNotes — directives without a counterpart: the reason is in the note.
 var moduleNotes = map[string]string{
-	"gzip": "сжатие ответов задаёт сервер назначения (mod_deflate / mod_brotli)", "gzip_types": "", "gzip_vary": "",
+	"gzip": "response compression is set by the target server (mod_deflate / mod_brotli)", "gzip_types": "", "gzip_vary": "",
 	"gzip_comp_level": "", "gzip_min_length": "", "gzip_proxied": "", "gzip_static": "", "gzip_disable": "",
 	"gzip_http_version": "", "gzip_buffers": "", "brotli": "", "brotli_types": "", "brotli_static": "",
 	"brotli_comp_level": "", "zstd": "", "zstd_types": "",
-	"root":              "корень сайта задаёт сервер назначения; другой root не переводится",
-	"alias":             "alias (другой каталог для части адресов) в .htaccess не записать — перенесите вручную",
-	"proxy_pass":        "проксирование в .htaccess — RewriteRule [P] и mod_proxy, который у хостинга обычно выключен; перенесите вручную",
-	"fastcgi_pass":      "обработчик PHP задаёт сервер назначения",
-	"include":           "include: подключаемый файл не прочитан — переведите его отдельно",
-	"map":               "map — уровня http, в «Своих директивах» его нет; переведите вручную",
-	"limit_req":         "ограничение частоты запросов у Apache — отдельные модули (mod_evasive и др.); не переводится",
-	"limit_conn":        "ограничение числа соединений у Apache не задаётся в .htaccess",
-	"limit_rate":        "ограничение скорости отдачи у Apache — mod_ratelimit (SetOutputFilter RATE_LIMIT); не переводится",
-	"default_type":      "default_type: у Apache 2.4 типа по умолчанию нет — для нужных расширений добавьте AddType",
-	"ssi":               "SSI у Apache — Options +Includes и AddOutputFilter INCLUDES; перенесите вручную",
-	"sub_filter":        "замена текста в ответе у Apache — mod_substitute; перенесите вручную",
+	"root":              "the document root is set by the target server; a different root is not converted",
+	"alias":             "alias (another directory for some URLs) cannot be written in .htaccess — move it manually",
+	"proxy_pass":        "proxying in .htaccess means RewriteRule [P] with mod_proxy, which is usually disabled on shared hosting; move it manually",
+	"fastcgi_pass":      "the PHP handler is set by the target server",
+	"include":           "include: the included file was not read — convert it separately",
+	"map":               "map belongs to the http level and cannot be part of server directives; convert it manually",
+	"limit_req":         "request rate limiting in Apache needs separate modules (mod_evasive etc.); not converted",
+	"limit_conn":        "connection limits cannot be set in Apache .htaccess",
+	"limit_rate":        "bandwidth limiting in Apache is mod_ratelimit (SetOutputFilter RATE_LIMIT); not converted",
+	"default_type":      "default_type: Apache 2.4 has no default type — add AddType for the extensions you need",
+	"ssi":               "SSI in Apache is Options +Includes with AddOutputFilter INCLUDES; move it manually",
+	"sub_filter":        "response text substitution in Apache is mod_substitute; move it manually",
 	"absolute_redirect": "", "port_in_redirect": "", "server_name_in_redirect": "",
-	"resolver": "", "satisfy": "satisfy any|all: у Apache — RequireAny / RequireAll; перенесите вручную",
+	"resolver": "", "satisfy": "satisfy any|all: in Apache that is RequireAny / RequireAll; move it manually",
 }
 
 // charsetTypes — the charset_types list that applies to the block: its own, else the server's (nil: nginx default).
@@ -98,7 +98,7 @@ func (c *acv) module(x NDirective, loc *nloc, gate []acond) bool {
 			case strings.HasPrefix(x.Name, "gzip"), strings.HasPrefix(x.Name, "brotli"), strings.HasPrefix(x.Name, "zstd"):
 				why = moduleNotes["gzip"]
 			default:
-				why = "у Apache в .htaccess пары нет"
+				why = "Apache .htaccess has no counterpart"
 			}
 			c.noteOnce(x.Line, why, "%s: %s", x.Name, why)
 			return true
@@ -120,7 +120,7 @@ func (c *acv) module(x NDirective, loc *nloc, gate []acond) bool {
 	}
 	switch x.Name {
 	case "location":
-		c.note(x.Line, "вложенный location не переводится — перенесите вручную")
+		c.note(x.Line, "a nested location is not converted — move it manually")
 	case "expires":
 		c.expires(x, loc, gate)
 	case "charset":
@@ -154,7 +154,7 @@ func (c *acv) module(x NDirective, loc *nloc, gate []acond) bool {
 				}
 			}
 			if !plain && (len(alt) == 0 || alt[0] != `[^;\s]+`) {
-				c.note(x.Line, "charset_types без text/plain: AddDefaultCharset всё равно добавит charset к text/plain")
+				c.note(x.Line, "charset_types without text/plain: AddDefaultCharset adds the charset to text/plain anyway")
 			}
 			edit = ""
 			if len(alt) > 0 {
@@ -163,7 +163,7 @@ func (c *acv) module(x NDirective, loc *nloc, gate []acond) bool {
 		}
 		lines := []string{"AddDefaultCharset " + x.Args[0]}
 		if edit != "" {
-			lines = append(lines, `Header edit Content-Type "`+edit+`" "$1; charset=`+x.Args[0]+`"`)
+			lines = append(lines, `Header edit Content-Type "`+edit+`" `+aq("$1; charset="+x.Args[0]))
 		}
 		put("AddDefaultCharset", lines...)
 	case "charset_types":
@@ -183,20 +183,24 @@ func (c *acv) module(x NDirective, loc *nloc, gate []acond) bool {
 		}
 		if x.Args[0] == "on" {
 			put("Options +Indexes", "Options +Indexes")
-		} else if loc != nil {
+		} else {
 			put("Options -Indexes", "Options -Indexes")
 		}
 	case "index":
 		// DirectoryIndex takes the same list: names in the directory, and a last "/path" as the fallback URL.
 		for _, a := range x.Args {
 			if strings.Contains(a, "$") {
-				c.note(x.Line, "index: имена с переменными не переводятся")
+				c.note(x.Line, "index: names with variables are not converted")
 				return true
 			}
 		}
-		put("DirectoryIndex", "DirectoryIndex "+strings.Join(x.Args, " "))
+		names := make([]string, len(x.Args))
+		for i, a := range x.Args {
+			names[i] = aq(a)
+		}
+		put("DirectoryIndex", "DirectoryIndex "+strings.Join(names, " "))
 	case "autoindex_exact_size", "autoindex_localtime", "autoindex_format":
-		c.noteOnce(x.Line, x.Name, "%s: вид списка файлов у Apache задаёт IndexOptions — не переводится", x.Name)
+		c.noteOnce(x.Line, x.Name, "%s: Apache sets the directory listing look with IndexOptions — not converted", x.Name)
 	case "client_max_body_size":
 		if len(x.Args) != 1 {
 			return true
@@ -208,10 +212,10 @@ func (c *acv) module(x NDirective, loc *nloc, gate []acond) bool {
 		}
 		if n > 2147483647 {
 			n = 0
-			c.note(x.Line, "client_max_body_size %s: больше предела Apache (2 ГБ) — без ограничения", x.Args[0])
+			c.note(x.Line, "client_max_body_size %s: above Apache's limit (2 GB) — no limit set", x.Args[0])
 		}
 		put("LimitRequestBody", "LimitRequestBody "+strconv.FormatInt(n, 10))
-		c.noteOnce(x.Line, "body-php", "client_max_body_size: размер загрузки ограничивает и PHP (upload_max_filesize, post_max_size) — проверьте настройки PHP сайта")
+		c.noteOnce(x.Line, "body-php", "client_max_body_size: PHP also limits upload size (upload_max_filesize, post_max_size) — check the site's PHP settings")
 	case "auth_basic":
 		if loc != nil {
 			return true // locAuth
@@ -228,7 +232,7 @@ func (c *acv) module(x NDirective, loc *nloc, gate []acond) bool {
 	case "types":
 		if t := locForceType(loc); t != "" && len(x.Block) == 0 {
 			// «types { } default_type T» in a location: every file there gets type T (ToNginx's [T=…])
-			put("ForceType", "ForceType "+t)
+			put("ForceType", "ForceType "+aq(t))
 			return true
 		}
 		var lines []string
@@ -244,7 +248,7 @@ func (c *acv) module(x NDirective, loc *nloc, gate []acond) bool {
 				}
 			}
 			if len(ext) > 0 {
-				lines = append(lines, "AddType "+t.Name+" "+strings.Join(ext, " "))
+				lines = append(lines, "AddType "+aq(t.Name)+" "+strings.Join(ext, " "))
 			}
 		}
 		if len(lines) == 0 {
@@ -252,7 +256,7 @@ func (c *acv) module(x NDirective, loc *nloc, gate []acond) bool {
 		}
 		put("AddType", lines...)
 		if loc != nil || !c.mimeInc {
-			c.note(x.Line, "types у nginx заменяет весь список типов, у Apache AddType дополняет его — проверьте")
+			c.note(x.Line, "types in nginx replaces the whole type list, Apache's AddType extends it — check it")
 		}
 	default:
 		return false
@@ -286,12 +290,12 @@ func (c *acv) authFinish() {
 		return
 	}
 	if c.authFile == "" {
-		c.note(c.authLine, "auth_basic без auth_basic_user_file не переводится")
+		c.note(c.authLine, "auth_basic without auth_basic_user_file is not converted")
 		return
 	}
 	c.other = append(c.other, fmt.Sprintf("# %s:%d", c.o.File, c.authLine), "AuthType Basic", "AuthName "+aq(c.authRealm),
 		"AuthUserFile "+aq(c.authFile), "Require valid-user")
-	c.note(c.authLine, "AuthUserFile %s — путь с прежнего сервера: перенесите файл паролей и поправьте путь (формат htpasswd общий)", c.authFile)
+	c.note(c.authLine, "AuthUserFile %s is a path on the old server: copy the password file and fix the path (the htpasswd format is shared)", c.authFile)
 }
 
 // nginxTime — an nginx time (30d, 1h30m, 10, -1) in seconds.
@@ -302,12 +306,12 @@ func nginxTime(s string) (int64, error) {
 	re := regexp.MustCompile(`^(?:([0-9]+)(ms|[yMwdhms])?)`)
 	var total int64
 	if s == "" {
-		return 0, fmt.Errorf("пустое время")
+		return 0, fmt.Errorf("empty time")
 	}
 	for s != "" {
 		m := re.FindStringSubmatch(s)
 		if m == nil {
-			return 0, fmt.Errorf("время %q не разобрано", s)
+			return 0, fmt.Errorf("cannot parse time %q", s)
 		}
 		n, _ := strconv.ParseInt(m[1], 10, 64)
 		switch m[2] {
@@ -315,7 +319,7 @@ func nginxTime(s string) (int64, error) {
 			n /= 1000
 		case "":
 			if len(m[0]) != len(s) {
-				return 0, fmt.Errorf("время %q не разобрано", s)
+				return 0, fmt.Errorf("cannot parse time %q", s)
 			}
 		default:
 			n *= units[m[2]]
@@ -346,7 +350,7 @@ func nginxSize(s string) (int64, error) {
 	}
 	n, err := strconv.ParseInt(num, 10, 64)
 	if err != nil || n < 0 {
-		return 0, fmt.Errorf("размер %q не разобран", s)
+		return 0, fmt.Errorf("cannot parse size %q", s)
 	}
 	return n * mul, nil
 }
@@ -360,7 +364,7 @@ func (c *acv) expires(x NDirective, loc *nloc, gate []acond) {
 		mod, args = true, args[1:]
 	}
 	if len(args) != 1 {
-		c.note(x.Line, "expires %s не переводится", strings.Join(x.Args, " "))
+		c.note(x.Line, "expires %s is not converted", strings.Join(x.Args, " "))
 		return
 	}
 	a := args[0]
@@ -369,7 +373,7 @@ func (c *acv) expires(x NDirective, loc *nloc, gate []acond) {
 	case a == "off":
 		if loc != nil && c.serverExpires {
 			c.locHeader(x.Line, loc, "Header unset Expires", "Header unset Cache-Control")
-			c.note(x.Line, "expires off в location: срок кэша server здесь снят целиком")
+			c.note(x.Line, "expires off in a location: the server-level expiry is removed here entirely")
 		}
 		return
 	case a == "max":
@@ -380,7 +384,7 @@ func (c *acv) expires(x NDirective, loc *nloc, gate []acond) {
 		if loc == nil && c.ctExpires(x, a, mod) {
 			return
 		}
-		c.note(x.Line, "expires %s (время суток или переменная) не переводится", a)
+		c.note(x.Line, "expires %s (time of day or a variable) is not converted", a)
 		return
 	default:
 		// expires (only it) takes a leading "+": "expires modified +24h"
@@ -409,7 +413,7 @@ func (c *acv) expires(x NDirective, loc *nloc, gate []acond) {
 		return
 	}
 	if mod {
-		c.note(x.Line, "expires modified в location: у Apache срок от изменения файла задаётся только для всего каталога — переведён от времени запроса")
+		c.note(x.Line, "expires modified in a location: Apache sets modification-based expiry only for a whole directory — converted as access-based")
 	}
 	// nginx expires acts on the same codes as add_header without always, its own redirects included (dir → dir/);
 	// Apache's onsuccess table misses those, so the always table with the code condition, as for add_header.
@@ -443,6 +447,7 @@ func (c *acv) locHeader(line int, loc *nloc, lines ...string) {
 	expr := locExpr(loc.name)
 	c.other = append(c.other, fmt.Sprintf("# %s:%d", c.o.File, line))
 	for _, l := range lines {
+		c.grow(len(l) + len(expr))
 		c.other = append(c.other, l+" "+aq(expr))
 	}
 }
@@ -456,43 +461,6 @@ func (c *acv) internal(l nloc, gate []acond) {
 			return
 		}
 	}
-}
-
-// limitExcept — limit_except methods { allow …; deny all; }: other methods get 403 (in nginx, in the access phase).
-func (c *acv) limitExcept(x NDirective, gate []acond) {
-	methods := map[string]bool{}
-	var list []string
-	for _, m := range x.Args {
-		m = strings.ToUpper(m)
-		if !methods[m] {
-			methods[m] = true
-			list = append(list, m)
-		}
-	}
-	if methods["GET"] && !methods["HEAD"] {
-		list = append(list, "HEAD") // in nginx, GET also allows HEAD
-	}
-	var allowed []string
-	for i, b := range x.Block {
-		switch {
-		case b.Name == "allow" && len(b.Args) == 1 && b.Args[0] != "all":
-			allowed = append(allowed, b.Args[0])
-		case b.Name == "deny" && len(b.Args) == 1 && b.Args[0] == "all" && i == len(x.Block)-1:
-		default:
-			c.note(b.Line, "limit_except: %s %s не переводится", b.Name, strings.Join(b.Args, " "))
-			return
-		}
-	}
-	conds := append(append([]acond{}, gate...), acond{test: "%{REQUEST_METHOD}", pat: "!^(?:" + strings.Join(list, "|") + ")$"})
-	if len(allowed) > 0 {
-		re, ok := ipPattern(allowed)
-		if !ok {
-			c.note(x.Line, "limit_except: allow %s — только IPv4 и сети /8, /16, /24, /32", strings.Join(allowed, " "))
-			return
-		}
-		conds = append(conds, acond{test: "%{REMOTE_ADDR}", pat: "!" + re})
-	}
-	c.emit(x.Line, conds, "^", "-", []string{"F"})
 }
 
 // referers — valid_referers: the invalid_referer environment flag, "1" means the referer is not in the list.
@@ -518,8 +486,8 @@ func (c *acv) referers(x NDirective, gate []acond) {
 		case a == "blocked":
 			valid(acond{test: "%{HTTP_REFERER}", pat: "."}, acond{test: "%{HTTP_REFERER}", pat: "!^https?://", flags: []string{"NC"}})
 		case a == "server_names":
-			valid(acond{test: "%{HTTP_REFERER}#%{HTTP_HOST}", pat: `^https?://([^/:#]+)[^#]*#\1(?::[0-9]+)?$`, flags: []string{"NC"}})
-			c.noteOnce(x.Line, "server_names", "valid_referers server_names: сверяется с именем из запроса (Host), а не со всеми именами сайта — добавьте псевдонимы списком")
+			valid(acond{test: "%{HTTP_REFERER}#%{HTTP_HOST}", pat: `^https?://([^/:#]+)(?:[/:][^#]*)?#\1(?::[0-9]+)?$`, flags: []string{"NC"}})
+			c.noteOnce(x.Line, "server_names", "valid_referers server_names: compared with the requested name (Host), not all site names — list the aliases explicitly")
 		case strings.HasPrefix(a, "~"):
 			re := a[1:]
 			p := `^https?://.*(?:` + re + `)`
@@ -605,7 +573,7 @@ func (c *acv) hval(s string) (string, error) {
 		i += len(m) - 1
 		name := strings.Trim(m[1:], "{}")
 		if name[0] >= '0' && name[0] <= '9' {
-			return "", fmt.Errorf("$%s в заголовке не переводится", name)
+			return "", fmt.Errorf("$%s in a header is not converted", name)
 		}
 		v, err := c.avar(name)
 		if err != nil {
@@ -631,7 +599,7 @@ func (c *acv) hval(s string) (string, error) {
 func (c *acv) gzip(x NDirective) {
 	switch x.Name {
 	case "gzip_comp_level", "gzip_disable", "gzip_proxied", "gzip_http_version", "gzip_buffers":
-		c.note(x.Line, "%s: у mod_deflate настраивается сервером, в .htaccess не переводится", x.Name)
+		c.note(x.Line, "%s: in mod_deflate this is set by the server, not converted into .htaccess", x.Name)
 		return
 	case "gzip":
 	default:

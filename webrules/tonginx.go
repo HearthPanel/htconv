@@ -3,8 +3,11 @@
 package webrules
 
 import (
+	"bytes"
+	"cmp"
 	"fmt"
 	"maps"
+	"path"
 	"regexp"
 	"slices"
 	"sort"
@@ -40,6 +43,9 @@ type Options struct {
 	// the new path goes to auth_basic_user_file without the «path from the old server» note. A key equal to its value
 	// marks a file written for this server.
 	AuthFiles map[string]string
+	// OwnRoot is the site's directory on this server (/srv/www/site): the rules are those of a working site, so an AuthUserFile
+	// inside it is not a path on the old server.
+	OwnRoot string
 }
 
 // Values of Options.NginxTarget.
@@ -62,7 +68,15 @@ type Result struct {
 // Output order follows Apache's request processing: access denials first (authz runs before mod_rewrite),
 // then RewriteRule (mod_rewrite fixup, first), Redirect / RedirectMatch (mod_alias fixup), FallbackResource
 // (mod_dir fixup), ErrorDocument and headers.
-func ToNginx(dirs []*Dir, o Options) Result {
+func ToNginx(dirs []*Dir, o Options) (res Result) {
+	defer func() {
+		if x := recover(); x != nil {
+			if _, ok := x.(tooBig); !ok {
+				panic(x)
+			}
+			res = Result{Text: tooBigText, Notes: []Note{{Text: "the rules are too large to convert: the site is closed (403) until they are shortened or moved by hand"}}}
+		}
+	}()
 	switch o.NginxTarget {
 	case "":
 		o.NginxTarget = NginxMerge
@@ -71,7 +85,7 @@ func ToNginx(dirs []*Dir, o Options) Result {
 		}
 	case NginxHeadersMore, NginxMerge, NginxPlain:
 	default:
-		return Result{Notes: []Note{{Text: fmt.Sprintf("неизвестный nginx назначения %q: ожидается %s, %s или %s", o.NginxTarget, NginxHeadersMore, NginxMerge, NginxPlain)}}}
+		return Result{Notes: []Note{{Text: fmt.Sprintf("unknown target nginx %q: expected %s, %s or %s", o.NginxTarget, NginxHeadersMore, NginxMerge, NginxPlain)}}}
 	}
 	o.HeadersMore = o.NginxTarget == NginxHeadersMore
 	g := &gen{o: o}
@@ -86,6 +100,10 @@ func ToNginx(dirs []*Dir, o Options) Result {
 			c := *d
 			c.Rules = rs
 			d = &c
+			if g.curURI == nil {
+				g.curURI = map[string]bool{}
+			}
+			g.curURI[d.Path] = true
 		}
 		if rs := slices.DeleteFunc(slices.Clone(d.Rules), ownSubreqRule); len(rs) < len(d.Rules) {
 			// ToApache's subrequest rules: nginx has no subrequests, so they never fire — dropped without a note
@@ -110,8 +128,8 @@ func ToNginx(dirs []*Dir, o Options) Result {
 		// Apache denies .ht* files by default (<Files ".ht*"> in apache2.conf), nginx does not: without this,
 		// migrated .htaccess and .htpasswd would be served as static files. Apache denies before rewrite, even for
 		// a nonexistent file, hence a return at the start of the rewrite phase rather than a location.
-		g.line("# .ht* закрыты, как у Apache по умолчанию")
-		g.line(`if ($uri ~ "/\\.ht[^/]*$") { return 403; }`)
+		g.line("# .ht* files are denied, as in Apache by default")
+		g.line("%s", htFiles)
 	}
 	g.access()
 	g.bodyLimits()
@@ -167,7 +185,7 @@ func ToNginx(dirs []*Dir, o Options) Result {
 		ds = false
 	}
 	if ds || len(fileHdr) > 0 || len(g.envHdrVars()) > 0 || g.exr != "" || exf != "" {
-		seg, recalc, xfDone := lastGuards(text[rwFrom:rwTo], ds, g.dsOn, g.anyDirSlashOff(), fileHdr, g.envHdrVars(), early1, g.exr != "", exf)
+		seg, recalc, xfDone := g.lastGuards(text[rwFrom:rwTo], ds, g.dsOn, g.anyDirSlashOff(), fileHdr, g.envHdrVars(), early1, g.exr != "", exf)
 		text = text[:rwFrom] + seg + text[rwTo:]
 		early1 += recalc
 		if len(g.expNote) > 0 && len(xfDone) > 0 {
@@ -186,14 +204,14 @@ func ToNginx(dirs []*Dir, o Options) Result {
 		// lines as at the start (they depend only on $uri etc., so repeating them without a rewrite changes nothing).
 		blk := ""
 		if i := strings.IndexByte(early0, '\n'); i >= 0 && early0 != "" {
-			blk = "# заголовки по новому адресу (Apache считает их заново после перезаписи)\n" + early0[i+1:]
+			blk = "# headers by the new address (Apache evaluates them again after the rewrite)\n" + early0[i+1:]
 			if g.exr != "" {
 				// redirect expiry is for the new URL (turning off the expiry from the start would reset it)
 				blk = strings.Replace(blk, "set $hp_exp off;\n", g.exr, 1)
 			}
 		}
 		if acc := text[pre:early]; acc != "" {
-			blk += "# доступ по новому адресу\n" + acc
+			blk += recheckBlock(acc)
 		}
 		if regexp.MustCompile(`\$\{?hp_rs\b`).MatchString(text) {
 			// Apache performs a rewrite into a subdirectory as an internal redirect: in the subdirectory's rules
@@ -203,9 +221,11 @@ func ToNginx(dirs []*Dir, o Options) Result {
 		}
 		text = strings.ReplaceAll(text, chainMark+"\n", blk)
 	}
+	text = recheckRewrites(text, recheckBlock(text[pre:early]), g.hdrBlock, g.passes)
 	errBlk, swap := errPageHdrs(early1, g.ctPat)
 	text = text[:pre] + early1 + g.matchInit() + errBlk + text[pre:early] + g.exr + text[early:]
 	if swap != "" {
+		g.grow(strings.Count(text, "return ") * len(swap))
 		text = retRe.ReplaceAllStringFunc(text, func(l string) string {
 			m := retRe.FindStringSubmatch(l)
 			if m[2] != "" {
@@ -221,7 +241,7 @@ func ToNginx(dirs []*Dir, o Options) Result {
 		// nginx keeps variables set with set across an internal redirect but reruns the server-level rewrite phase:
 		// $hp_seen marks a repeated pass. A pass via index is Apache's DirectoryIndex subrequest, without
 		// REDIRECT_STATUS. On the first pass $hp_seen is unset: nginx logs this at the warn level.
-		text = "# %{ENV:REDIRECT_STATUS}: пуст на первом проходе, после внутреннего перенаправления — код ответа\n" +
+		text = "# %{ENV:REDIRECT_STATUS}: empty on the first pass, the status code after an internal redirect\n" +
 			"set $hp_rs \"\";\n" +
 			"if ($hp_seen = 1) { set $hp_rs $status; }\n" +
 			"if ($hp_rs = 000) { set $hp_rs 200; }\n" +
@@ -232,25 +252,37 @@ func ToNginx(dirs []*Dir, o Options) Result {
 		}
 	}
 	if g.usedSub || usedRS {
-		text = "# Проход после перенаправления по index (у Apache — подзапрос DirectoryIndex): правила с [R] и [NS] пропускаются\n" +
+		text = "# Pass after an index redirect (a DirectoryIndex subrequest in Apache): rules with [R] and [NS] are skipped\n" +
 			"set $hp_sub_t \"${request_uri}|${uri}\";\n" +
 			"set $hp_sub 0;\n" +
-			"if ($hp_sub_t ~ " + q(`^([^?]*/)(?:\?[^|]*)?\|\1[^/]+$`) + ") { set $hp_sub 1; }\n" + text
+			"if ($hp_sub_t ~ " + q(`^([^?]*/)(?:\?[^|]*)?\|\1[^/]+$`) + ") { set $hp_sub 1; }\n" +
+			"if ($request_uri ~ \"[|#]\") { set $hp_sub 0; }\n" + text // these signs would let the address itself pass for such a pass
 	}
 	if g.usedRU {
-		text = "# %{REQUEST_URI} в цели редиректа: путь со слитыми «//», как у Apache; с символами, которые надо кодировать, — исходный\n" +
+		text = "# %{REQUEST_URI} in a redirect target: the path with “//” merged, like Apache; the original one if it has characters that must be encoded\n" +
 			"set $hp_ru \"${request_uri}\";\n" +
-			"if ($uri ~ \"^[A-Za-z0-9/._~!&'()*+,;=:@-]*$\") { set $hp_ru \"${uri}${is_args}${args}\"; }\n" + text
+			"if ($uri ~ \"^[A-Za-z0-9/._~!&'()*+,;=:@-]*\\\\z\") { set $hp_ru \"${uri}${is_args}${args}\"; }\n" + text
 	}
 	if g.usedRUNE {
 		// With [NE] Apache sends the decoded path as is: UTF-8 bytes, spaces, «"», «#», «%» and tabs included
 		// (checked on Apache 2.4.72). A path with other control characters stays in its original form: Apache
 		// answers 500 there, and CR/LF must not get into the header. «?» from %3F too: Apache 2.4.60+ answers 403.
-		text = "# %{REQUEST_URI} в цели редиректа с [NE]: раскодированный путь, если в нём нет управляющих символов и «?»\n" +
+		text = "# %{REQUEST_URI} in a redirect target with [NE]: the decoded path, unless it has control characters or “?”\n" +
 			"set $hp_rune \"${request_uri}\";\n" +
-			"if ($uri ~ " + q(`^[^\x00-\x08\x0a-\x1f\x7f?]*$`) + ") { set $hp_rune \"${uri}${is_args}${args}\"; }\n" + text
+			"if ($uri ~ " + q(`^[^\x00-\x08\x0a-\x1f\x7f?]*\z`) + ") { set $hp_rune \"${uri}${is_args}${args}\"; }\n" + text
 	}
-	text = g.authAtTarget(text)
+	if strings.Contains(text, "hp_time") {
+		text = "# %{TIME}: 20261231235959\nset $hp_time \"\";\n" +
+			"if ($time_iso8601 ~ " + q(`^(\d+)-(\d+)-(\d+)T(\d+):(\d+):(\d+)`) + ") { set $hp_time $1$2$3$4$5$6; }\n" + text
+	}
+	if g.noUser {
+		text = "set $hp_nouser \"\";\n" + text
+	}
+	if strings.Contains(text, "hp_ruser") {
+		text = strings.Replace(text, "auth_basic $hp_auth;\n", "auth_basic $hp_auth;\n# %{REMOTE_USER}: only a name whose password nginx checks\n"+
+			"set $hp_ruser $remote_user;\nif ($hp_auth = off) { set $hp_ruser \"\"; }\n", 1)
+	}
+	text = ctlGuard(g.authAtTarget(text), g.mapBlocks)
 	text = dropAdjacentDup(text)
 	g.encTypeLocs()
 	g.ifTypeLocs()
@@ -286,10 +318,9 @@ func dsLoc(b *strings.Builder, ind, tq string) string {
 	if qs != "" {
 		qs = "?" + qs
 	}
-	b.WriteString(ind + "set $hp_dsx \"${request_uri}/" + qs + "\";\n")
-	b.WriteString(ind + "if ($request_uri ~ \"^([^?]*)\\?\") { set $hp_dsx \"$1/" + qs + "\"; }\n")
+	b.WriteString(ind + "if ($request_uri ~ " + q(`^[/\\]*([^?]*)`) + ") { set $hp_dsx \"/$1/" + qs + "\"; }\n")
 	if qsa {
-		b.WriteString(ind + "if ($request_uri ~ \"^([^?]*)\\?(.+)$\") { set $hp_dsx \"$1/" + qs + "&$2\"; }\n")
+		b.WriteString(ind + "if ($request_uri ~ " + q(`^[/\\]*([^?]*)\?(.+)$`) + ") { set $hp_dsx \"/$1/" + qs + "&$2\"; }\n")
 	}
 	return "$hp_dsx"
 }
@@ -302,17 +333,18 @@ func dsLoc(b *strings.Builder, ind, tq string) string {
 //     internal rewrite Apache recomputes them for the new URL (usually index.php). For a constant target they are
 //     recomputed in advance (a copy of the early lines with $uri = target, variables suffixed _tN, returned as the
 //     second value) and inserted before «rewrite … last»; for a target with variables they are cleared.
-func lastGuards(seg string, ds, dsOn, off bool, fileHdr, envHdr []string, early string, exr bool, exf string) (string, string, map[string]bool) {
+func (g *gen) lastGuards(seg string, ds, dsOn, off bool, fileHdr, envHdr []string, early string, exr bool, exf string) (string, string, map[string]bool) {
 	lastRe := regexp.MustCompile(`^(\s*)(?:if \((.*)\) \{ )?(?:rewrite ("(?:[^"\\]|\\.)*") ("(?:[^"\\]|\\.)*")(?: (last))?|break);(?: \})?$`)
-	var reset string
+	var rb, eb strings.Builder
 	for _, v := range fileHdr {
-		reset += " set $" + v + ` "";`
+		rb.WriteString(" set $" + v + ` "";`)
 	}
+	reset := rb.String()
 	// headers by env= from a rule's [E=]: after an internal redirect the variable is REDIRECT_NAME, env=NAME is false
-	var ehReset string
 	for _, v := range envHdr {
-		ehReset += " set $" + v + ` "";`
+		eb.WriteString(" set $" + v + ` "";`)
 	}
+	ehReset := eb.String()
 	// early lines that set header variables (with intermediate $hp_hgN)
 	hdrSet := regexp.MustCompile(`set \$hp_hg?\d+ `)
 	var hdrLines []string
@@ -325,6 +357,10 @@ func lastGuards(seg string, ds, dsOn, off bool, fileHdr, envHdr []string, early 
 	ren := regexp.MustCompile(`\$(\{?)(hp_hg?\d+)\b`)
 	targets := map[string]int{}
 	var recalc strings.Builder
+	hdrSize := len(exf)
+	for _, l := range hdrLines {
+		hdrSize += len(l) + 8
+	}
 	// target with rule backreferences and $uri: recompute with the same expression if $uri did not change before the rule
 	dynRe := regexp.MustCompile(`\$(?:\d|\{\d\}|uri\b|\{uri\})`)
 	changed := false
@@ -359,7 +395,7 @@ func lastGuards(seg string, ds, dsOn, off bool, fileHdr, envHdr []string, early 
 			sfx = "_t" + strconv.Itoa(k)
 		} else {
 			targets[key] = len(targets) + 1
-			recalc.WriteString("# заголовки после внутренней перезаписи на " + t + " (Apache считает их по новому адресу)\n")
+			recalc.WriteString("# headers after the internal rewrite to " + t + " (Apache evaluates them for the new address)\n")
 			switch {
 			case !dyn || re == `"^"` || re == `"^/"` || re == "" && !regexp.MustCompile(`\$\{?\d`).MatchString(t):
 				recalc.WriteString("set $hp_hu " + q(t) + ";\n")
@@ -367,6 +403,7 @@ func lastGuards(seg string, ds, dsOn, off bool, fileHdr, envHdr []string, early 
 				recalc.WriteString("set $hp_hu \"\";\n")
 				recalc.WriteString("if ($uri ~ " + re + ") { set $hp_hu " + q(t) + "; }\n")
 			}
+			g.grow(2*len(t) + hdrSize)
 			for _, l := range hdrLines {
 				l = uriRe.ReplaceAllStringFunc(l, func(u string) string { return strings.Replace(u, "uri", "hp_hu", 1) })
 				l = ren.ReplaceAllString(l, "$$${1}${2}"+sfx)
@@ -380,16 +417,27 @@ func lastGuards(seg string, ds, dsOn, off bool, fileHdr, envHdr []string, early 
 		}
 		return sfx, true
 	}
+	g.hdrBlock = headerBlock(early, exf != "")
+	copies := 0
+	// again: the values are computed after the rewrite, from the address it gave
+	again := func(re, tq string) bool {
+		if _, ok := target(re, tq); ok || copies+len(g.hdrBlock) > maxHdrCopies {
+			return false
+		}
+		copies += len(g.hdrBlock)
+		return true
+	}
 	resetFor := func(re, tq string) string {
+		g.grow(len(reset))
 		sfx, ok := target(re, tq)
 		if !ok || len(hdrLines) == 0 {
 			return reset
 		}
-		r := ""
+		var r strings.Builder
 		for _, v := range fileHdr {
-			r += " set $" + v + " $" + v + sfx + ";"
+			r.WriteString(" set $" + v + " $" + v + sfx + ";")
 		}
-		return r
+		return r.String()
 	}
 	xfDone := map[string]bool{}
 	var b strings.Builder
@@ -426,9 +474,9 @@ func lastGuards(seg string, ds, dsOn, off bool, fileHdr, envHdr []string, early 
 				}
 			}
 			if !chn && (hdr || exr || xf) {
-				r := ""
+				r, late := "", !brk && (hdr && reset != "" || xf) && again(m[3], m[4])
 				if hdr {
-					if reset != "" {
+					if reset != "" && !late {
 						r = resetFor(m[3], m[4])
 					}
 					r += ehReset
@@ -452,7 +500,12 @@ func lastGuards(seg string, ds, dsOn, off bool, fileHdr, envHdr []string, early 
 					// the redirect expiry must not end up on the file after an internal rewrite
 					r += " set $hp_exp off;"
 				}
-				b.WriteString(ind + "if ($hp_lk = 1) {" + r + " }\n")
+				if r != "" {
+					b.WriteString(ind + "if ($hp_lk = 1) {" + r + " }\n")
+				}
+				if late {
+					l += "\n" + hdrMark
+				}
 			}
 		}
 		if chn {
@@ -470,6 +523,11 @@ func lastGuards(seg string, ds, dsOn, off bool, fileHdr, envHdr []string, early 
 	}
 	return b.String(), recalc.String(), xfDone
 }
+
+var (
+	hdrVarRe  = regexp.MustCompile(`^hp_h\d+$`)
+	envTestRe = regexp.MustCompile(`^\$hp_env_\w+ !?= 1$`)
+)
 
 // retRe matches a response with a built-in error page: «return 403;», including in a one-line if.
 var retRe = regexp.MustCompile(`(?m)^([ \t]*)(?:if \((.*)\) \{ )?return (403|404|410);(?: \})?$`)
@@ -523,16 +581,17 @@ func errPageHdrs(early string, ctPat map[string]bool) (string, string) {
 	if !ct {
 		return "", ""
 	}
-	var swap string
+	var sb strings.Builder
 	for _, v := range order {
-		if regexp.MustCompile(`^hp_h\d+$`).MatchString(v) {
-			swap += " set $" + v + " $" + v + "_e;"
+		if hdrVarRe.MatchString(v) {
+			sb.WriteString(" set $" + v + " $" + v + "_e;")
 		}
 	}
+	swap := sb.String()
 	if swap == "" {
 		return "", ""
 	}
-	return "# заголовки встроенной страницы ошибки: у Apache её тип text/html — условия %{CONTENT_TYPE} для неё истинны\n" + b.String(), swap
+	return "# headers of the built-in error page: in Apache its type is text/html — %{CONTENT_TYPE} conditions are true for it\n" + b.String(), swap
 }
 
 // indexExpiry computes the cache expiry for the DirectoryIndex file before its «rewrite … last»: at server level the
@@ -545,7 +604,7 @@ func indexExpiry(text, exf string) string {
 		m := ixRe.FindStringSubmatch(l)
 		sfx := "_i" + m[1]
 		var b strings.Builder
-		b.WriteString("# срок кэша индексного файла: после «rewrite … last» расчёт ниже не выполнится\n")
+		b.WriteString("# cache expiry of the index file: after “rewrite … last” the calculation below does not run\n")
 		for _, x := range strings.Split(exf, "\n") {
 			if x == "" || strings.HasPrefix(x, "#") {
 				continue
@@ -582,7 +641,7 @@ func earlySets(seg string) (string, []string, string) {
 			xf.WriteString(exRe.ReplaceAllString(l, "$$${1}hp_xf${2}") + "\n")
 			continue
 		}
-		if regexp.MustCompile(`^hp_h\d+$`).MatchString(m[2]) && m[1] != "" && !regexp.MustCompile(`^\$hp_env_\w+ !?= 1$`).MatchString(m[1]) && !seen[m[2]] {
+		if hdrVarRe.MatchString(m[2]) && m[1] != "" && !envTestRe.MatchString(m[1]) && !seen[m[2]] {
 			seen[m[2]] = true
 			fileHdr = append(fileHdr, m[2])
 		}
@@ -592,12 +651,12 @@ func earlySets(seg string) (string, []string, string) {
 	if xf.Len() > 0 {
 		// copy of the cache expiry computation from the original path ($hp_ex… → $hp_xf…): for break, after which the
 		// computation below does not run, while Apache sets the expiry on the served file
-		x = "# срок кэша по исходному пути — для break (тот же файл)\nset $hp_xfp off;\n" + xf.String()
+		x = xfComment + "set $hp_xfp off;\n" + xf.String()
 	}
 	if b.Len() == 0 {
 		return "", nil, x
 	}
-	return "# переменные заголовков и окружения — до rewrite: «rewrite … last» и «break» прерывают директивы ниже\n" + b.String(), fileHdr, x
+	return "# header and environment variables go before rewrites: “rewrite … last” and “break” stop the directives below\n" + b.String(), fileHdr, x
 }
 
 // contKey names a rule of the directory being translated (file and line) for gen.cont.
@@ -622,32 +681,42 @@ type gen struct {
 	expNote       map[int]string     // notes on cache expiry after an internal rewrite: index in notes → target
 	piScripts     []string           // scripts of PATH_INFO targets (Options.PHPPass): they get their own location
 	dirs          []*Dir
-	b             strings.Builder
+	b             bytes.Buffer
+	expCfgs       map[*Dir]expCfg
+	typeExts      map[string]string // typeExt
+	noUser        bool              // $hp_nouser is needed: %{REMOTE_USER} of <If> where nothing checks a password
 	notes         []Note
 	n             int // number of the last rule: variable names $hp_rN
 	m             int // number of other variables
 
-	hasAlias bool                // there is a Redirect: $hp_alias
-	canBreak bool                // «- [L]» can be translated to break
-	end      string              // variable that stops the rules of the current set
-	lastRule bool                // the rule being translated is the last of its set: nothing after it reads end
-	usedRU   bool                // $hp_ru is needed: %{REQUEST_URI} at the end of a redirect target
-	usedSub  bool                // $hp_sub is needed: a pass after an internal redirect via index
-	usedRUNE bool                // $hp_rune is needed: same as $hp_ru, for a redirect with [NE]
-	ccOff    [][]ncond           // where Header set Cache-Control replaces Cache-Control from mod_expires
-	ccExp    []ccExpiry          // expiry from Header pairs (ToApache's translation of a location's expires)
-	envDone  map[string]bool     // SetEnvIf variables whose set lines are already written (false: not translated)
-	envVal   map[string]bool     // SetEnvIf variables whose value is used (envNeedValue)
-	exr      string              // computation of $hp_exr, the cache expiry for redirects, placed before rewrite rules
-	rwEnv    map[string]bool     // [E=…] variables read via %{ENV:…} in rules: $hp_e_NAME
-	onMatch  []matchHdr          // headers a rule sets when it fires: [CO] and condition Vary
-	typeLocs []string            // locations for RewriteRule [T=…]: the file type by its URL
-	envHdr   map[string][]envHdr // Header … env=NAME where NAME is set by a RewriteRule [E=NAME:…]
-	ctPat    map[string]bool     // %{CONTENT_TYPE} condition patterns (quoted) → whether text/html matches them
+	hasAlias    bool                // there is a Redirect: $hp_alias
+	canBreak    bool                // «- [L]» can be translated to break
+	end         string              // variable that stops the rules of the current set
+	lastRule    bool                // the rule being translated is the last of its set: nothing after it reads end
+	usedRU      bool                // $hp_ru is needed: %{REQUEST_URI} at the end of a redirect target
+	usedSub     bool                // $hp_sub is needed: a pass after an internal redirect via index
+	outN, workN int                 // limits.go
+	usedRUNE    bool                // $hp_rune is needed: same as $hp_ru, for a redirect with [NE]
+	ccOff       [][]ncond           // where Header set Cache-Control replaces Cache-Control from mod_expires
+	ccExp       []ccExpiry          // expiry from Header pairs (ToApache's translation of a location's expires)
+	envDone     map[string]bool     // SetEnvIf variables whose set lines are already written (false: not translated)
+	envVal      map[string]bool     // SetEnvIf variables whose value is used (envNeedValue)
+	exr         string              // computation of $hp_exr, the cache expiry for redirects, placed before rewrite rules
+	rwEnv       map[string]bool     // [E=…] variables read via %{ENV:…} in rules: $hp_e_NAME
+	onMatch     []matchHdr          // headers a rule sets when it fires: [CO] and condition Vary
+	typeLocs    []string            // locations for RewriteRule [T=…]: the file type by its URL
+	envHdr      map[string][]envHdr // Header … env=NAME where NAME is set by a RewriteRule [E=NAME:…]
+	ctPat       map[string]bool     // %{CONTENT_TYPE} condition patterns (quoted) → whether text/html matches them
+
+	hdrBlock string          // headers and cache expiry by the address after a rewrite (hdrMark)
+	passes   []string        // the blocks of passMark
+	pass     string          // the block for the rule being translated: goes after its rewrite
+	uriVar   string          // where %{REQUEST_URI} of the conditions is, once a rewrite without [L] has changed $uri
+	curURI   map[string]bool // directories whose %{REQUEST_URI} stands for the current path (ownUriEnv)
 
 	authTab   []authEnt         // password protection in order (auth): set for the target of an internal rewrite
 	mapVars   map[string]string // map block variables: table name, key, default value → variable
-	mapNamed  map[string]int    // how many variables a table already has (suffix _N)
+	mapNamed  map[string]bool   // variable names in use, lower case
 	mapBlocks []string          // http-level map blocks
 	okVars    map[string]string // Header without always: map variable by name and value (okHeader)
 	varyVals  []string          // values of the Vary headers written (okHeader): a variable or a literal
@@ -705,7 +774,10 @@ func (g *gen) rwEnvSets(r Rule) []envSet {
 	return out
 }
 
-func (g *gen) line(format string, a ...any) { fmt.Fprintf(&g.b, format+"\n", a...) }
+func (g *gen) line(format string, a ...any) {
+	n, _ := fmt.Fprintf(&g.b, format+"\n", a...)
+	g.grow(n)
+}
 
 func (g *gen) from(file string, line int) { g.line("# %s:%d", file, line) }
 
@@ -717,9 +789,6 @@ func (g *gen) nextVar(prefix string) string {
 	g.m++
 	return fmt.Sprintf("hp_%s%d", prefix, g.m)
 }
-
-// q returns an nginx quoted string: «\» and «"» are escaped, nginx unescapes them when reading.
-func q(s string) string { return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(s) + `"` }
 
 // parent returns the directory's nearest ancestor from the list for which ok holds.
 func (g *gen) parent(d *Dir, ok func(*Dir) bool) *Dir {
@@ -796,6 +865,36 @@ func (g *gen) gate(prefix string, conds []ncond, action string) {
 
 // ---------- access ----------
 
+// ownAccess reports whether the directory itself, not some of its files, has Require or Allow / Deny: in Apache they replace
+// the parent's.
+func ownAccess(d *Dir, old bool) bool {
+	return slices.ContainsFunc(d.Access, func(a Access) bool { return a.Files == "" && len(a.If) == 0 && a.Old == old })
+}
+
+// dirScope is the condition «in directory d, but not in its subdirectories with access rules of their own». Files a
+// subdirectory grants to everyone are out of it too.
+func (g *gen) dirScope(d *Dir, old bool) []ncond {
+	var scope []ncond
+	if d.Path != "/" {
+		scope = append(scope, reCond("$uri", regionPattern(d.Path), false, false))
+	}
+	sub := g.below(d, func(x *Dir) bool { return ownAccess(x, old) })
+	if len(sub) > 0 {
+		scope = append(scope, reCond("$uri", regionPattern(sub...), true, false))
+	}
+	for _, x := range g.dirs {
+		if !strings.HasPrefix(x.Path, d.Path) || slices.ContainsFunc(sub, func(p string) bool { return strings.HasPrefix(x.Path, p) }) {
+			continue
+		}
+		for _, e := range x.Access {
+			if e.Grant && e.Old == old && e.Files != "" && len(e.If) == 0 {
+				scope = append(scope, reCond("$uri", filesPattern(x.Path, e.Files, e.Regex), true, false))
+			}
+		}
+	}
+	return scope
+}
+
 func (g *gen) access() {
 	for _, d := range g.dirs {
 		for _, a := range d.Access {
@@ -804,7 +903,13 @@ func (g *gen) access() {
 			}
 			scope, ok := g.ifConds(d, a.Line, a.If)
 			if !ok {
-				continue
+				if a.Files == "" && d.Path == "/" {
+					g.note(d.File, a.Line, "the access restriction inside <If> does NOT work: move it manually")
+					continue
+				}
+				// the condition is not known: the restriction holds without it
+				g.note(d.File, a.Line, "the access restriction inside <If> is applied without its condition")
+				a.If = nil
 			}
 			switch {
 			case a.Files != "":
@@ -813,68 +918,145 @@ func (g *gen) access() {
 				// «Require all granted» section (Matomo: <Files "*"> denied, then allowed static files) is an exception.
 				if len(a.If) == 0 {
 					for _, e := range d.Access {
-						if e.Grant && e.Files != "" && e.Line > a.Line && len(e.If) == 0 {
+						if e.Grant && e.Old == a.Old && e.Files != "" && e.Line > a.Line && len(e.If) == 0 {
 							scope = append(scope, reCond("$uri", filesPattern(d.Path, e.Files, e.Regex), true, false))
 						}
 					}
 				}
+			case len(a.If) == 0:
+				// A subdirectory with own access rules and <Files … > with «Require all granted» are exceptions to the denial.
+				scope = append(scope, g.dirScope(d, a.Old)...)
 			case d.Path != "/":
 				scope = append(scope, reCond("$uri", regionPattern(d.Path), false, false))
 			}
-			if a.Files == "" && len(a.If) == 0 {
-				// A subdirectory with own access rules and <Files … > with «Require all granted» are exceptions to the denial.
-				if sub := g.below(d, func(x *Dir) bool { return len(x.Access) > 0 && x != d }); len(sub) > 0 {
-					scope = append(scope, reCond("$uri", regionPattern(sub...), true, false))
-				}
-				for _, e := range d.Access {
-					if e.Grant && e.Files != "" {
-						scope = append(scope, reCond("$uri", filesPattern(d.Path, e.Files, e.Regex), true, false))
-					}
-				}
-			}
 			g.from(d.File, a.Line)
+			whole := len(scope) == 0
 			if a.Deny {
-				if len(scope) == 0 && len(a.If) == 0 {
+				if whole {
 					g.line("deny all;")
 					continue
 				}
 				g.gate("a", scope, "return 403;")
 				continue
 			}
-			re, ok := ipPattern(a.AllowIPs)
-			if ok {
+			if len(a.DenyIPs) > 0 {
+				g.denyIPs(d, a, scope)
+				continue
+			}
+			re, rest := ipPatternOf(a.AllowIPs)
+			if len(rest) == 0 {
 				g.gate("a", append(scope, reCond("$remote_addr", re, true, false)), "return 403;")
 				continue
 			}
-			if len(scope) == 0 && len(a.If) == 0 {
+			if whole {
 				for _, ip := range a.AllowIPs {
+					if !nginxAddress(ip) {
+						if re, ok := ipAlt(ip); !ok || re == "" {
+							g.note(d.File, a.Line, "Require %s is not converted", "ip "+printable(ip))
+							continue
+						}
+						ip = fullNetwork(ip)
+					}
 					g.line("allow %s;", ip)
 				}
 				g.line("deny all;")
-				g.note(d.File, a.Line, "доступ по адресам %s переведён в allow/deny: nginx проверяет их после редиректов", strings.Join(a.AllowIPs, " "))
+				g.note(d.File, a.Line, "IP access rules %s converted to allow/deny: nginx checks them after redirects", strings.Join(a.AllowIPs, " "))
 				continue
 			}
-			g.note(d.File, a.Line, "доступ по адресам %s для части сайта не переводится (IPv6 или маска не /8, /16, /24): перенесите вручную", strings.Join(a.AllowIPs, " "))
+			if re != "" {
+				scope = append(scope, reCond("$remote_addr", re, true, false))
+			}
+			g.gate("a", scope, "return 403;")
+			g.note(d.File, a.Line, "IP access rules for part of the site: %s (an IPv6 network or a host name) is not converted, these visitors are refused — let them in manually", strings.Join(rest, " "))
 		}
 	}
 }
 
+// denyIPs writes an entry that refuses some addresses only.
+func (g *gen) denyIPs(d *Dir, a Access, scope []ncond) {
+	whole := len(scope) == 0
+	re, rest := ipPatternOf(a.DenyIPs)
+	if re != "" {
+		g.gate("a", append(scope, reCond("$remote_addr", re, false, false)), "return 403;")
+	}
+	var lost []string
+	for _, ip := range rest {
+		if whole && nginxAddress(ip) {
+			g.line("deny %s;", ip)
+			continue
+		}
+		lost = append(lost, printable(ip))
+	}
+	if len(lost) > 0 {
+		g.note(d.File, a.Line, "the denial for %s is not converted: these visitors are let in", strings.Join(lost, " "))
+	}
+}
+
+// fullNetwork writes a partial address of Apache (10.1) as a network nginx knows (10.1.0.0/16).
+func fullNetwork(a string) string {
+	addr, mask, hasMask := strings.Cut(a, "/")
+	parts := strings.Split(strings.TrimSuffix(addr, "."), ".")
+	if !hasMask {
+		mask = strconv.Itoa(8 * len(parts))
+	}
+	for len(parts) < 4 {
+		parts = append(parts, "0")
+	}
+	return strings.Join(parts, ".") + "/" + mask
+}
+
 // authFile is the password file path on the target: Options.AuthFiles or the path as written; placed — the file
-// is already there.
+// is already there (Options.OwnRoot too).
 func (g *gen) authFile(f string) (string, bool) {
 	if n, ok := g.o.AuthFiles[f]; ok {
 		return n, true
 	}
-	return f, false
+	return f, g.o.OwnRoot != "" && strings.HasPrefix(path.Clean(f), strings.TrimRight(g.o.OwnRoot, "/")+"/")
+}
+
+// dirAuth is the directory's protection with what Apache takes from the parents: AuthType, AuthName and AuthUserFile.
+func (g *gen) dirAuth(d *Dir) Auth {
+	a := d.Auth
+	for x := d; x != nil && (a.Type == "" || a.Name == "" || a.File == ""); x = g.parent(x, func(*Dir) bool { return true }) {
+		a.Type, a.Name, a.File = cmp.Or(a.Type, x.Auth.Type), cmp.Or(a.Name, x.Auth.Name), cmp.Or(a.File, x.Auth.File)
+	}
+	return a
+}
+
+// usersOnly refuses the users of the password file that Require user does not name. An empty name is a request without a
+// password yet: nginx asks for it.
+func (g *gen) usersOnly(scope []ncond, users []string) {
+	if len(users) == 0 {
+		return
+	}
+	names := []string{""}
+	for _, u := range users {
+		names = append(names, regexp.QuoteMeta(u))
+	}
+	g.gate("a", append(slices.Clone(scope), reCond("$remote_user", "^(?:"+strings.Join(names, "|")+")$", true, false)), "return 403;")
+}
+
+// closeDir refuses everyone where the password protection of the old server cannot be set up.
+func (g *gen) closeDir(file string, line int, scope []ncond) {
+	g.from(file, line)
+	if len(scope) == 0 {
+		g.line("deny all;")
+		return
+	}
+	g.gate("a", scope, "return 403;")
 }
 
 // auth handles directory password protection. auth_basic and auth_basic_user_file accept variables, and «off» for
 // auth_basic disables the check, so the directory is chosen by the original URL at the server level, as in Apache
 // (the password is checked before mod_rewrite), and a deeper directory overrides its parent.
 func (g *gen) auth() {
-	var on []*Dir
+	type dirProt struct {
+		*Dir
+		a Auth
+	}
+	var on []dirProt
 	for _, d := range g.dirs {
-		a := d.Auth
+		a := g.dirAuth(d)
 		if a.At == 0 && a.Valid == 0 && a.None == 0 {
 			continue
 		}
@@ -882,22 +1064,24 @@ func (g *gen) auth() {
 			if a.At == 0 && a.Valid == 0 {
 				continue
 			}
-			g.note(d.File, max(a.At, a.Valid), "защита паролем каталога %s — включите её в карточке сайта", d.Path)
+			g.note(d.File, max(a.At, a.Valid), "password protection of directory %s — enable it in the site settings", d.Path)
 			continue
 		}
 		switch {
 		case a.None > 0 && a.Valid == 0:
-			on = append(on, d)
-		case a.Type != "basic" && a.Type != "":
-			g.note(d.File, a.TypeAt, "AuthType %s не переводится: у nginx только Basic", a.Type)
+			on = append(on, dirProt{d, a})
+		case a.Valid > 0 && a.Type != "basic" && a.Type != "":
+			g.note(d.File, cmp.Or(a.TypeAt, a.Valid), "AuthType %s is not converted: nginx supports only Basic. The directory is closed to everyone until you protect it another way", a.Type)
+			g.closeDir(d.File, a.Valid, g.dirScope(d, false))
 		case a.Valid == 0:
-			if !hasIfValid(d) {
-				g.note(d.File, a.At, "AuthType без Require valid-user: защиты нет и у Apache — не переводится")
+			if !ownAccess(d, false) && !ownAccess(d, true) && len(d.Limits) == 0 && !hasIfValid(d) && len(g.below(d, func(x *Dir) bool { return x.Auth.Valid > 0 || hasIfValid(x) })) == 0 {
+				g.note(d.File, a.At, "AuthType without Require valid-user: Apache does not protect anything either — not converted")
 			}
 		case a.File == "" || a.Name == "" || a.Type == "":
-			g.note(d.File, a.Valid, "Require valid-user без AuthType Basic, AuthName и AuthUserFile в том же файле не переводится")
+			g.note(d.File, a.Valid, "Require valid-user without AuthType Basic, AuthName and AuthUserFile is not converted: the directory is closed to everyone")
+			g.closeDir(d.File, a.Valid, g.dirScope(d, false))
 		default:
-			on = append(on, d)
+			on = append(on, dirProt{d, a})
 		}
 	}
 	// Protection inside <If>: Apache applies <If> sections after directories, and a later Require replaces an earlier one.
@@ -913,29 +1097,32 @@ func (g *gen) auth() {
 			line := max(a.Valid, a.Off)
 			if g.o.PanelAuth {
 				if a.Valid > a.Off {
-					g.note(d.File, line, "защита паролем по условию <If> — в карточке сайта защита только целиком: перенесите вручную")
+					g.note(d.File, line, "password protection under an <If> condition or for <Files> — the site card only protects the whole site: move it manually")
 				}
 				continue
-			}
-			x := ifAuth{d: d, a: a, name: a.Name, file: a.File}
-			if a.Valid > a.Off {
-				if x.name == "" {
-					x.name = d.Auth.Name
-				}
-				if x.file == "" {
-					x.file = d.Auth.File
-				}
-				if x.name == "" || x.file == "" {
-					g.note(d.File, a.Valid, "Require valid-user внутри <If> без AuthName и AuthUserFile (в блоке или в том же файле) не переводится")
-					continue
-				}
 			}
 			conds, ok := g.ifConds(d, line, a.If)
 			if !ok {
-				continue
+				if a.Valid <= a.Off {
+					continue
+				}
+				g.note(d.File, line, "the password inside <If> is asked for without its condition")
 			}
-			if d.Path != "/" {
+			if a.Files != "" {
+				conds = append([]ncond{reCond("$uri", closedFilesPattern(d.Path, a.Files, a.Regex), false, false)}, conds...)
+			} else if d.Path != "/" {
 				conds = append([]ncond{reCond("$uri", regionPattern(d.Path), false, false)}, conds...)
+			}
+			x := ifAuth{d: d, a: a, name: a.Name, file: a.File}
+			if a.Valid > a.Off {
+				da := g.dirAuth(d)
+				typ := cmp.Or(a.Type, da.Type)
+				x.name, x.file = cmp.Or(a.Name, da.Name), cmp.Or(a.File, da.File)
+				if typ != "" && typ != "basic" || x.name == "" || x.file == "" {
+					g.note(d.File, a.Valid, "Require valid-user inside <If> or <Files> without AuthType Basic, AuthName and AuthUserFile is not converted: what it covers is closed to everyone")
+					g.closeDir(d.File, a.Valid, conds)
+					continue
+				}
 			}
 			x.conds = conds
 			ifs = append(ifs, x)
@@ -946,8 +1133,8 @@ func (g *gen) auth() {
 	}
 	first := ""
 	for _, d := range on {
-		if d.Auth.Valid > 0 && first == "" {
-			first = d.Auth.File
+		if d.a.Valid > 0 && first == "" {
+			first = d.a.File
 		}
 	}
 	for _, x := range ifs {
@@ -963,14 +1150,15 @@ func (g *gen) auth() {
 	old := false // a password file from the old server: only then the note about the panel's own auth_basic
 	g.line("set $hp_authf %s;", q(first))
 	for _, d := range on {
-		g.from(d.File, max(d.Auth.At, d.Auth.Valid))
+		g.from(d.File, max(d.a.At, d.a.Valid))
 		set := "set $hp_auth off;"
-		if d.Auth.Valid > 0 {
-			file, placed := g.authFile(d.Auth.File)
-			set = fmt.Sprintf("set $hp_auth %s; set $hp_authf %s;", q(d.Auth.Name), q(file))
+		if d.a.Valid > 0 {
+			g.usersOnly(g.dirScope(d.Dir, false), d.a.Users)
+			file, placed := g.authFile(d.a.File)
+			set = fmt.Sprintf("set $hp_auth %s; set $hp_authf %s;", q(realm(d.a.Name)), q(file))
 			if !placed {
 				old = true
-				g.note(d.File, d.Auth.At, "AuthUserFile %s — путь с прежнего сервера: перенесите файл паролей и поправьте путь (формат htpasswd общий)", d.Auth.File)
+				g.note(d.File, cmp.Or(d.a.At, d.a.Valid), "AuthUserFile %s is a path on the old server: copy the password file and fix the path (the htpasswd format is shared)", d.a.File)
 			}
 		}
 		if d.Path == "/" {
@@ -985,13 +1173,14 @@ func (g *gen) auth() {
 		g.from(x.d.File, max(x.a.Valid, x.a.Off))
 		set := "set $hp_auth off;"
 		if x.a.Valid > x.a.Off {
+			g.usersOnly(x.conds, x.a.Users)
 			file, placed := g.authFile(x.file)
-			set = fmt.Sprintf("set $hp_auth %s; set $hp_authf %s;", q(x.name), q(file))
+			set = fmt.Sprintf("set $hp_auth %s; set $hp_authf %s;", q(realm(x.name)), q(file))
 			if !placed {
 				old = true
 			}
 			if x.a.File != "" && !placed {
-				g.note(x.d.File, x.a.Valid, "AuthUserFile %s — путь с прежнего сервера: перенесите файл паролей и поправьте путь (формат htpasswd общий)", x.file)
+				g.note(x.d.File, x.a.Valid, "AuthUserFile %s is a path on the old server: copy the password file and fix the path (the htpasswd format is shared)", x.file)
 			}
 		}
 		g.gate("hg", x.conds, set)
@@ -1004,11 +1193,19 @@ func (g *gen) auth() {
 	}
 	nf, nl := "", 0
 	if len(on) > 0 {
-		nf, nl = on[0].File, max(on[0].Auth.At, on[0].Auth.Valid)
+		nf, nl = on[0].File, max(on[0].a.At, on[0].a.Valid)
 	} else {
 		nf, nl = ifs[0].d.File, max(ifs[0].a.Valid, ifs[0].a.Off)
 	}
-	g.note(nf, nl, "защита паролем — auth_basic уровня server: если у сайта уже есть свой auth_basic (защита паролем в панели), уберите один из них; Apache спрашивает пароль и для адреса после внутреннего rewrite, nginx — по исходному адресу")
+	g.note(nf, nl, "password protection is a server-level auth_basic: if the site already has its own auth_basic, remove one of them; Apache also asks for the password for the URL after an internal rewrite, nginx only for the original URL")
+}
+
+// realm is the text of the password dialog: nginx takes «off» for no protection.
+func realm(name string) string {
+	if name == "off" {
+		return "off "
+	}
+	return name
 }
 
 // hasIfValid reports whether the directory has Require valid-user inside <If> (the directory's AuthType and AuthName are for it).
@@ -1044,6 +1241,7 @@ func (g *gen) effRules(d *Dir) []Rule {
 		return rules
 	}
 	pr := g.effRules(p)
+	g.spend(20 * (len(pr) + len(rules)))
 	if d.Inherit == 1 {
 		return append(append([]Rule{}, rules...), pr...)
 	}
@@ -1189,6 +1387,15 @@ func internalLast(r Rule) bool {
 	return r.Subst != "-" && (r.F.L || r.F.End) && r.F.R == 0 && !r.F.F && !r.F.G && !hasScheme(r.Subst)
 }
 
+// plainRewrite reports an internal rewrite without [L]: the rules after it see the new path, their %{REQUEST_URI} the old one.
+func plainRewrite(r Rule) bool {
+	return r.Subst != "-" && !endsPass(r)
+}
+
+func readsURI(r Rule) bool {
+	return slices.ContainsFunc(r.Conds, func(c Cond) bool { return strings.Contains(strings.ToUpper(c.Test), "%{REQUEST_URI}") })
+}
+
 func (g *gen) aliasMark() {
 	// Apache checks Redirect / RedirectMatch even after an internal mod_rewrite rewrite in .htaccess (it changes the
 	// file name, not the URI): Redirect yields only to rules with [R], [F], [G]. So we mark in advance that the request
@@ -1224,7 +1431,7 @@ func (g *gen) rewrites() {
 			continue
 		}
 		if !g.engineOn(d) {
-			g.note(d.File, rules[0].Line, "RewriteEngine выключен — правила каталога не действуют и не переводятся")
+			g.note(d.File, rules[0].Line, "RewriteEngine is off — the directory's rules have no effect and are not converted")
 			continue
 		}
 		if !g.encSlashNoted && !g.ownApache {
@@ -1233,16 +1440,13 @@ func (g *gen) rewrites() {
 			// nginx decodes %2F into «/» and hands the request to the rules. A server-wide check would break sites
 			// that need %2F, so the translation only tells how to add it.
 			g.encSlashNoted = true
-			g.note(d.File, rules[0].Line, "%%2F в пути: Apache по умолчанию отвечает 404 ещё до правил (AllowEncodedSlashes Off), "+
-				"а nginx раскодирует %%2F в «/» и передаёт запрос правилам. Перевод такую проверку не добавляет: она сломает "+
-				"адреса, которым %%2F нужен (путь или имя в части адреса, API с закодированным «/»). Чтобы было как у Apache, "+
-				"добавьте в начало server: if ($request_uri ~* \"^[^?]*%%2F\") { return 404; }")
+			g.note(d.File, rules[0].Line, "%%2F in the path: by default Apache answers 404 before any rules "+
+				"(AllowEncodedSlashes Off), while nginx decodes %%2F into “/” and hands the request to the "+
+				"rules. The translation does not add such a check: it would break URLs that need %%2F (a path or a "+
+				"name inside the URL, APIs with an encoded “/”). To behave like Apache, add at the start of "+
+				"server: if ($request_uri ~* \"^[^?]*%%2F\") { return 404; }")
 		}
-		var excl []ncond
-		if sub := g.below(d, func(x *Dir) bool { return x.RewriteSet }); len(sub) > 0 {
-			// A subdirectory's rule set replaces this directory's rules.
-			excl = append(excl, reCond("$uri", regionPattern(sub...), true, false))
-		}
+		excl := g.rulesExcl(d) // a subdirectory's rule set replaces this directory's rules
 		first := g.n + 1
 		g.end = ""
 		guards := make([][]string, len(rules))
@@ -1273,33 +1477,67 @@ func (g *gen) rewrites() {
 				referenced[i] = true
 			}
 			for j := i + 1; j <= i+r.F.Skip && j < len(rules); j++ {
+				g.spend(50)
 				guards[j] = append(guards[j], fmt.Sprintf("$hp_r%d = 1", first+i))
 				referenced[i] = true
 			}
 		}
 		g.cont = map[contKey]bool{}
+		if len(rules) > 1 {
+			pairs := 0
+			for _, r := range rules {
+				if internalLast(r) {
+					pairs += len(rules)
+				}
+			}
+			g.spend(4 * pairs)
+		}
 		for i, r := range rules {
 			if g.passOn(d, rules, i) {
 				g.cont[contKey{r.File, r.Line}] = true
 			}
 		}
-		g.diffNotes(d, rules)
+		plans := make([]*passPlan, len(rules))
+		for i := range rules {
+			plans[i] = g.rulePlan(d, rules, i)
+		}
+		g.diffNotes(d, rules, plans)
 		extra := 0
+		extraID := func() int { extra++; return first + len(rules) - 1 + extra }
 		for i, r := range rules {
-			for _, c := range g.passDenies(d, rules, i) {
+			var checks []passCheck
+			if plans[i] == nil {
+				checks = g.passDenies(d, rules, i)
+			}
+			for _, c := range checks {
 				file := r.File
 				if file == "" {
 					file = d.File
 				}
-				g.line("# %s:%d: запрет строки %d и для цели — Apache после перезаписи проходит правила каталога заново",
+				g.line("# %s:%d: line %d denial also for the target — after a rewrite Apache runs the directory rules again",
 					file, r.Line, c.line)
-				extra++
 				g.lastRule = false
-				g.rule(d, c.rule, first+len(rules)-1+extra, guards[i], false, excl)
+				g.rule(d, c.rule, extraID(), guards[i], false, excl)
+			}
+			if pl := plans[i]; pl != nil {
+				guard := "$hp_rk != 1"
+				if !internalLast(r) || g.cont[contKey{r.File, r.Line}] {
+					guard = fmt.Sprintf("$hp_r%d != 1", first+i)
+				}
+				g.pass = g.passBlock(pl, guard, extraID)
+			}
+			if g.uriVar == "" && !g.curURI[d.Path] && plainRewrite(r) && slices.ContainsFunc(rules[i+1:], readsURI) {
+				g.uriVar = g.nextVar("uo")
+				g.line("set $%s $uri;", g.uriVar)
 			}
 			g.lastRule = i == len(rules)-1
 			g.rule(d, r, first+i, guards[i], referenced[i], excl)
+			g.pass = ""
+			if g.cont[contKey{r.File, r.Line}] && g.uriVar != "" {
+				g.uriVar = "" // a new pass: the address is the new one
+			}
 		}
+		g.uriVar = ""
 		g.n += len(rules) + extra
 	}
 }
@@ -1315,7 +1553,7 @@ func (g *gen) mayHitIndex(d *Dir, r Rule) bool {
 	} else if x := g.parent(d, func(x *Dir) bool { return len(x.Index) > 0 }); x != nil {
 		names = x.Index
 	}
-	re, err := regexp.Compile(absPattern(r.Pattern, d.Path, r.F.NC, false))
+	re, err := rxCompile(absPattern(r.Pattern, d.Path, r.F.NC, false))
 	if err != nil {
 		return true // a PCRE expression Go cannot parse: assume it may
 	}
@@ -1489,7 +1727,7 @@ func (g *gen) collectRwEnv() {
 // filesDirPattern is filesPattern plus the directory itself requested without «/» (/config): Apache matches <Files> of
 // the directory's .htaccess against its own name too, so Matomo's config/ with <Files "*"> denied gives 403, not 301.
 func filesDirPattern(prefix, pat string, isRegex bool) string {
-	p := filesPattern(prefix, pat, isRegex)
+	p := closedFilesPattern(prefix, pat, isRegex)
 	if prefix == "/" {
 		return p
 	}
@@ -1499,7 +1737,7 @@ func filesDirPattern(prefix, pat string, isRegex bool) string {
 	if isRegex {
 		re = pat
 	}
-	if m, err := regexp.Compile(re); err != nil || !m.MatchString(name) {
+	if m, err := rxCompile(re); err != nil || !m.MatchString(name) {
 		return p
 	}
 	return "(?:" + p + ")|^" + regexp.QuoteMeta(dir) + "$"
@@ -1546,28 +1784,28 @@ func (g *gen) rule(d *Dir, r Rule, id int, guards []string, referenced bool, exc
 		k, _, _ := strings.Cut(strings.ToLower(f), "=")
 		switch k {
 		case "p", "proxy":
-			skip("RewriteRule [P] (проксирование) не переводится: настройте проксирование сайта")
+			skip("RewriteRule [P] (proxy) is not converted: configure proxying for the site")
 			return
 		case "h", "handler":
 			// without a handler nginx would serve the target as a file, source code included if it is a script
-			skip("RewriteRule [%s] (обработчик) не переводится, правило пропущено: nginx отдал бы цель как обычный файл, "+
-				"а скрипт — исходным текстом; выполнение настройте в рецепте или настройках PHP сайта", f)
+			skip("RewriteRule [%s] (handler) is not converted, the rule is skipped: nginx would serve the target as a "+
+				"plain file, and a script as source text; set up execution in the recipe or the site's PHP settings", f)
 			return
 		case "n", "next":
-			skip("RewriteRule [N] (повтор набора правил) не переводится: перенесите вручную")
+			skip("RewriteRule [N] (restart the rule set) is not converted: move it manually")
 			return
 		case "co", "cookie":
 			_, v, _ := strings.Cut(f, "=")
 			if c, ok := cookieFlag(v); ok {
 				cookies = append(cookies, c)
 			} else {
-				g.note(file, r.Line, "флаг [%s] не разобран (нужны имя, значение и домен) — у Apache cookie тоже не ставится", f)
+				g.note(file, r.Line, "flag [%s] could not be parsed (name, value and domain are needed) — Apache does not set the cookie either", f)
 			}
 		case "qsl", "qslast":
 			// Apache splits the target at the last «?», nginx at the «?» in the target itself: with a single «?» and no
 			// $N/%N after it, these are the same.
 			if i := strings.LastIndexByte(r.Subst, '?'); strings.Count(r.Subst, "?") > 1 || (i >= 0 && hasRef(r.Subst[i:])) {
-				g.note(file, r.Line, "флаг [%s] не переводится: nginx делит цель по первому «?», а не по последнему", f)
+				g.note(file, r.Line, "flag [%s] is not converted: nginx splits the target at the first “?”, not the last", f)
 			}
 		case "t", "type":
 			// «RewriteRule \.css\.gz$ - [T=text/css]» (Joomla: precompressed files): nginx picks the type by the last
@@ -1576,23 +1814,24 @@ func (g *gen) rule(d *Dir, r Rule, id int, guards []string, referenced bool, exc
 			v = strings.Trim(v, `"'`)
 			if r.Subst != "-" || len(r.Conds) > 0 || r.Negate || r.F.R != 0 || r.F.F || r.F.G || v == "" ||
 				strings.ContainsAny(v, "$%{}; \t\"'") {
-				g.note(file, r.Line, "флаг [%s] не переводится — правило переведено без него (тип по флагу переводится только у правила "+
-					"«шаблон - [T=…]» без условий)", f)
+				g.note(file, r.Line, "flag [%s] is not converted — the rule was converted without it (a flag type is "+
+					"converted only for a “pattern - [T=…]” rule without conditions)", f)
 				break
 			}
 			op := "~"
 			if r.F.NC {
 				op = "~*"
 			}
-			g.typeLocs = append(g.typeLocs, fmt.Sprintf("# %s:%d — [%s]: тип по адресу файла, nginx берёт его только по последнему расширению\n"+
-				"location %s %s { types { } default_type %s; }\n", file, r.Line, f, op, q(absPattern(r.Pattern, d.Path, false, false)), v))
+			g.typeLocs = append(g.typeLocs, fmt.Sprintf("# %s:%d — [%s]: the type comes from the file's address, nginx takes it only from the last extension\n"+
+				"location %s %s { types { } default_type %s; }\n", file, r.Line, f, op, q(noScripts(absPattern(r.Pattern, d.Path, false, false), r.Pattern)), word(v)))
 		case "unsafeallowspace":
 			// nginx keeps a space from a group in the path anyway: no flag needed
 		case "unsafeallow3f":
 			// nginx keeps a «?» from a group in the file name; Apache with the flag splits the target there into path + query
 			if path, _ := splitSubst(r.Subst); r.F.R == 0 && hasDollarRef(path) {
-				g.note(file, r.Line, "флаг [UnsafeAllow3F]: «?» из $N (%%3F в адресе) Apache считает началом строки запроса "+
-					"(/x.php%%3F → скрипт /x.php), nginx оставляет его в имени файла — цель не найдётся (404)")
+				g.note(file, r.Line, "flag [UnsafeAllow3F]: Apache treats “?” from $N (%%3F in the address) as the start "+
+					"of the query string (/x.php%%3F → the script /x.php), nginx keeps it in the file name — "+
+					"the target is not found (404)")
 			}
 		case "b", "bnp", "bctls", "bne":
 			// nginx itself escapes $N in the target's query string (space, «#», «%», «&», «+», «;», «?», control
@@ -1601,16 +1840,17 @@ func (g *gen) rule(d *Dir, r Rule, id int, guards []string, referenced bool, exc
 			_, v, hasV := strings.Cut(f, "=")
 			switch {
 			case hasDollarRef(path):
-				g.note(file, r.Line, "флаг [%s] не переводится — правило переведено без него", f)
+				g.note(file, r.Line, "flag [%s] is not converted — the rule was converted without it", f)
 			case !hasDollarRef(query):
 			case k == "b" && !hasV && !hasFlag(r.F.Other, "bnp"):
-				g.note(file, r.Line, "флаг [%s]: nginx сам экранирует $N в строке запроса цели, но пробел пишет как %%20, а не «+»", f)
+				g.note(file, r.Line, "flag [%s]: nginx escapes $N in the target query string itself, but writes a space as %%20, not “+”", f)
 			case k == "bctls" || k == "b" && hasV || k == "bne" && strings.ContainsAny(v, " #%&+;?"):
-				g.note(file, r.Line, "флаг [%s]: nginx экранирует $N в строке запроса цели по-своему (пробел, «#», «%%», «&», «+», «;», «?», "+
-					"управляющие символы) — значение с этими символами разделится на параметры не так, как у Apache", f)
+				g.note(file, r.Line, "flag [%s]: nginx escapes $N in the target query string its own way (space, “#”, "+
+					"“%%”, “&”, “+”, “;”, “?”, control characters) — a value with these "+
+					"characters splits into parameters differently than in Apache", f)
 			}
 		default:
-			g.note(file, r.Line, "флаг [%s] не переводится — правило переведено без него", f)
+			g.note(file, r.Line, "flag [%s] is not converted — the rule was converted without it", f)
 		}
 	}
 	if refInPath(r.Subst, r.F.Other) {
@@ -1618,8 +1858,9 @@ func (g *gen) rule(d *Dir, r Rule, id int, guards []string, referenced bool, exc
 	}
 	if r.F.R != 0 && d.Base == "" && r.Subst != "-" && r.Subst != "" && !strings.HasPrefix(r.Subst, "/") &&
 		!hasScheme(r.Subst) && !strings.HasPrefix(r.Subst, "$") && !strings.HasPrefix(r.Subst, "%") {
-		g.note(file, r.Line, "редирект на относительный путь без RewriteBase: Apache допишет к нему путь каталога на диске "+
-			"(/var/www/…), nginx — путь каталога в адресе; поставьте RewriteBase или путь от корня")
+		g.note(file, r.Line, "redirect to a relative path without RewriteBase: Apache prepends the directory's path on "+
+			"disk (/var/www/…), nginx — the directory's path in the address; set RewriteBase or use a path "+
+			"from the root")
 	}
 	if _, query := splitSubst(r.Subst); r.Subst != "-" && r.F.R == 0 && !hasScheme(r.Subst) && hasDollarRef(query) && !escFlag(r.F.Other) && !g.qNoted[file] {
 		if g.qNoted == nil {
@@ -1637,9 +1878,9 @@ func (g *gen) rule(d *Dir, r Rule, id int, guards []string, referenced bool, exc
 			continue // ToApache repeated-pass marker
 		}
 		if strings.HasPrefix(strings.ToUpper(e), "HTTP_AUTHORIZATION:") {
-			g.note(file, r.Line, "[E=HTTP_AUTHORIZATION] не нужен: заголовок Authorization nginx передаёт в PHP сам")
+			g.note(file, r.Line, "[E=HTTP_AUTHORIZATION] is not needed: nginx passes the Authorization header to PHP itself")
 		} else {
-			g.note(file, r.Line, "переменная окружения [E=%s] не переводится", e)
+			g.note(file, r.Line, "environment variable [E=%s] is not converted", e)
 		}
 	}
 	// The path in .htaccess has no leading "/": "^/…" never matches, an unanchored "/…" only matches a "/" inside the
@@ -1650,9 +1891,9 @@ func (g *gen) rule(d *Dir, r Rule, id int, guards []string, referenced bool, exc
 		slash = slash && (strings.HasPrefix(a, "/") || strings.HasPrefix(a, "^/"))
 	}
 	if anchored {
-		g.note(file, r.Line, "шаблон %q начинается с «/»: в .htaccess путь сравнивается без него, и в Apache правило не срабатывает", r.Pattern)
+		g.note(file, r.Line, "pattern %q starts with “/”: in .htaccess the path is matched without it, so the rule never fires in Apache", r.Pattern)
 	} else if slash {
-		g.note(file, r.Line, "шаблон %q начинается с «/»: в .htaccess путь сравнивается без ведущего «/», и правило срабатывает только на «/» внутри пути", r.Pattern)
+		g.note(file, r.Line, "pattern %q starts with “/”: in .htaccess the path is matched without the leading “/”, so the rule fires only on a “/” inside the path", r.Pattern)
 	}
 
 	dollar, percent := map[int]bool{}, map[int]bool{}
@@ -1679,7 +1920,7 @@ func (g *gen) rule(d *Dir, r Rule, id int, guards []string, referenced bool, exc
 	}
 	for n := range dollar {
 		if n+shift > 9 {
-			skip("$%d вместе с $0 не помещается в группы nginx ($1…$9): правило не переведено", n)
+			skip("$%d together with $0 does not fit into nginx groups ($1…$9): rule not converted", n)
 			return
 		}
 	}
@@ -1701,9 +1942,12 @@ func (g *gen) rule(d *Dir, r Rule, id int, guards []string, referenced bool, exc
 			}
 		}
 		if g.condRefused {
-			skip("условие не переведено — правило не переведено целиком, чтобы не сработать шире исходного")
+			if g.denyWider(d, r, id, guards, referenced, excl, file) {
+				return
+			}
+			skip("the condition is not converted — the whole rule is left out so it cannot match wider than the original")
 		} else {
-			skip("условия правила никогда не выполняются — правило не переведено")
+			skip("the rule's conditions never match — rule not converted")
 		}
 		return
 	}
@@ -1715,14 +1959,17 @@ func (g *gen) rule(d *Dir, r Rule, id int, guards []string, referenced bool, exc
 		groups = append(groups, []ncond{reCond("$uri", regionPattern(d.Path), false, false)})
 	}
 
-	alias := g.hasAlias && internalLast(r)
+	alias := g.hasAlias && r.Subst != "-" && (internalLast(r) || plainRewrite(r))
+	pass := g.pass
+	inline := pass != "" && (!internalLast(r) || g.cont[contKey{r.File, r.Line}]) // the block reads $hp_rN
 	var vary []string
 	if r.F.R == 0 && !r.F.F && !r.F.G && r.Subst != "-" {
 		// Apache puts Vary into headers_out: redirects and errors don't get it. Rules without substitution (Laravel:
 		// [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]) are left alone: caches don't need Vary: Authorization.
 		vary = varyHeaders(r.Conds)
 	}
-	extra := len(cookies) > 0 || len(vary) > 0
+	guard := r.F.R == 0 && !r.F.F && !r.F.G && r.Subst != "-" && !plainTarget(r)
+	extra := len(cookies) > 0 || len(vary) > 0 || guard
 	simple0 := len(groups) == 0 && len(guards) == 0 && !referenced && !alias && len(envs) == 0 && !extra
 	simple1 := len(envs) == 0 && !extra && len(groups) == 1 && len(groups[0]) == 1 && len(groups[0][0].saves) == 0 && !condRefs && !targetPercent &&
 		len(guards) == 0 && !referenced && !r.Negate && !alias
@@ -1730,6 +1977,9 @@ func (g *gen) rule(d *Dir, r Rule, id int, guards []string, referenced bool, exc
 		// RewriteMap table: a matched regex map key resets the $N groups of the last expression (nginx), and rewrite
 		// evaluates the target twice (length, then copy); with reset $N the key and value differ the second time
 		// («no buffer space in script copy», 500). The general form takes $N from saved variables.
+		simple0, simple1 = false, false
+	}
+	if inline {
 		simple0, simple1 = false, false
 	}
 
@@ -1769,7 +2019,7 @@ func (g *gen) rule(d *Dir, r Rule, id int, guards []string, referenced bool, exc
 		}
 	}
 	orTerm := plainConds && !alias && len(groups) == 1 && len(groups[0]) > 1
-	aliasFC := plainConds && alias && g.lastRule && len(groups) > 0
+	aliasFC := plainConds && alias && g.lastRule && len(groups) > 0 && !inline
 	for _, grp := range groups {
 		aliasFC = aliasFC && len(grp) == 1
 	}
@@ -1818,6 +2068,7 @@ func (g *gen) rule(d *Dir, r Rule, id int, guards []string, referenced bool, exc
 				g.line("if (%s) { set $%s 1; }", grp[0].neg, v)
 			}
 			g.line("if ($%s = 0) { %s }", v, a.render(abs))
+			g.recheck(d, a.target, keeps(r), pass)
 			return
 		}
 	}
@@ -1860,6 +2111,8 @@ func (g *gen) rule(d *Dir, r Rule, id int, guards []string, referenced bool, exc
 			}
 			if a.chain {
 				g.line("%s", chainMark)
+			} else if a.kind == aRewrite && a.flag == "last" {
+				g.recheck(d, a.target, keeps(r), pass)
 			}
 			return
 		}
@@ -1875,6 +2128,9 @@ func (g *gen) rule(d *Dir, r Rule, id int, guards []string, referenced bool, exc
 		return
 	}
 	v := fmt.Sprintf("hp_r%d", id)
+	if guard && a.kind == aRewrite && (a.flag == "last" || a.flag == "") {
+		a.pre = append(a.pre, dotDotGuard(id, a.target)...)
+	}
 	if trivial {
 		g.line("set $%s 1;", v)
 	} else {
@@ -1925,7 +2181,7 @@ func (g *gen) rule(d *Dir, r Rule, id int, guards []string, referenced bool, exc
 	if alias {
 		// The request will hit a Redirect: the rewrite is skipped, but the rules after it no longer apply.
 		g.line("if ($hp_alias = 1) { set $%s \"${%s}a\"; }", v, v)
-		if g.end != "" {
+		if g.end != "" && internalLast(r) {
 			g.line("if ($%s = 1a) { set $%s 1; }", v, g.end)
 		}
 	}
@@ -1937,7 +2193,7 @@ func (g *gen) rule(d *Dir, r Rule, id int, guards []string, referenced bool, exc
 		if !e.del {
 			var err string
 			if val, _, err = g.value(e.val, saved, false); err != "" {
-				g.note(file, r.Line, "[E=%s]: %s — переменная остаётся пустой", e.name, err)
+				g.note(file, r.Line, "[E=%s]: %s — the variable stays empty", e.name, err)
 				continue
 			}
 		}
@@ -1956,7 +2212,7 @@ func (g *gen) rule(d *Dir, r Rule, id int, guards []string, referenced bool, exc
 	for _, c := range cookies {
 		val, _, err := g.value(c, saved, false)
 		if err != "" {
-			g.note(file, r.Line, "[CO]: %s — cookie не переведён", err)
+			g.note(file, r.Line, "[CO]: %s — the cookie is not converted", err)
 			continue
 		}
 		g.matchSet(v, matchHdr{name: "Set-Cookie", always: true, file: file, line: r.Line}, val)
@@ -1974,6 +2230,11 @@ func (g *gen) rule(d *Dir, r Rule, id int, guards []string, referenced bool, exc
 		g.line("if ($%s = 1) { %s }", v, a.render("^"))
 		if a.chain {
 			g.line("%s", chainMark)
+		} else if a.kind == aRewrite && a.flag == "last" {
+			g.recheck(d, a.target, keeps(r), pass)
+		}
+		if inline && a.kind == aRewrite {
+			g.b.WriteString(pass)
 		}
 	}
 }
@@ -2046,7 +2307,7 @@ func (g *gen) gateInto(d *Dir, tgt string) bool {
 				if c.NC {
 					rx = "(?i)" + rx
 				}
-				if re, err := regexp.Compile(rx); err == nil {
+				if re, err := rxCompile(rx); err == nil {
 					if re.MatchString(pre) {
 						return true
 					}
@@ -2151,7 +2412,7 @@ func (g *gen) conds(d *Dir, r Rule, id, shift int, file string) ([][]ncond, bool
 		}
 	}
 	if orderNote {
-		g.note(file, r.Line, "%%N из условий с [OR]: Apache берёт группы первого совпавшего условия цепочки, nginx — последнего")
+		g.note(file, r.Line, "%%N from [OR] conditions: Apache takes the groups of the first matching condition in the chain, nginx of the last one")
 	}
 
 	// «Not a link» is dropped as true only next to !-f and !-d on the same string (not in an [OR] chain): there only
@@ -2228,7 +2489,7 @@ func (g *gen) conds(d *Dir, r Rule, id, shift int, file string) ([][]ncond, bool
 	}
 	if len(cur) > 0 || curTrue {
 		// A last condition with [OR] and nothing after it: Apache treats the chain as satisfied.
-		g.note(file, r.Line, "последний RewriteCond с [OR]: Apache считает такую цепочку выполненной — так и переведено")
+		g.note(file, r.Line, "the last RewriteCond has [OR]: Apache treats such a chain as satisfied — converted that way")
 	}
 	_ = shift
 	return mergeNotFileNotDir(groups), true
@@ -2238,35 +2499,40 @@ func (g *gen) conds(d *Dir, r Rule, id, shift int, file string) ([][]ncond, bool
 // «!-e X», as in FallbackResource: the rule then fits the short form, one if without the $hp_rN flag. They differ
 // only on a special file (socket, FIFO), which no site keeps in its document root.
 func mergeNotFileNotDir(groups [][]ncond) [][]ncond {
-	single := func(i int, op string) (string, bool) {
-		g := groups[i]
+	single := func(g []ncond, op string) (string, bool) {
 		if len(g) != 1 || len(g[0].setup) > 0 || len(g[0].saves) > 0 || !strings.HasPrefix(g[0].pos, op+" ") {
 			return "", false
 		}
 		return strings.TrimPrefix(g[0].pos, op+" "), true
 	}
-	for i := range groups {
-		fv, ok := single(i, "!-f")
-		if !ok {
-			continue
-		}
-		for j := range groups {
-			if dv, ok := single(j, "!-d"); ok && dv == fv {
-				out := make([][]ncond, 0, len(groups)-1)
-				for k, g := range groups {
-					switch k {
-					case i:
-						out = append(out, []ncond{{pos: "!-e " + fv, neg: "-e " + fv}})
-					case j:
-					default:
-						out = append(out, g)
-					}
-				}
-				return mergeNotFileNotDir(out)
-			}
+	dirs := map[string][]int{} // «!-d X» still without its «!-f X»
+	for i, g := range groups {
+		if v, ok := single(g, "!-d"); ok {
+			dirs[v] = append(dirs[v], i)
 		}
 	}
-	return groups
+	pair := map[int]int{} // «!-f X» → its «!-d X»
+	used := map[int]bool{}
+	for i, g := range groups {
+		if v, ok := single(g, "!-f"); ok && len(dirs[v]) > 0 {
+			pair[i], used[dirs[v][0]] = dirs[v][0], true
+			dirs[v] = dirs[v][1:]
+		}
+	}
+	if len(pair) == 0 {
+		return groups
+	}
+	out := make([][]ncond, 0, len(groups)-len(pair))
+	for i, g := range groups {
+		if _, ok := pair[i]; ok {
+			v, _ := single(g, "!-f")
+			g = []ncond{{pos: "!-e " + v, neg: "-e " + v}}
+		}
+		if !used[i] {
+			out = append(out, g)
+		}
+	}
+	return out
 }
 
 // refsPct reports whether the string has %N references.
@@ -2314,7 +2580,7 @@ func (g *gen) cond(c Cond, res resolver, tmp, file string) (ncond, int, bool) {
 		// -eq/-ne/-lt/-le/-gt/-ge: atoi(test) against atoi(rest of the pattern), as a regex over the string.
 		n, fits := atoi(c.Pattern[3:])
 		if !fits || strings.ContainsAny(c.Pattern[3:], "%$") {
-			g.note(file, c.Line, "RewriteCond %s %s: число не переводится — правило не переведено", c.Test, c.Pattern)
+			g.note(file, c.Line, "RewriteCond %s %s: the number is not converted — the rule is not converted", c.Test, c.Pattern)
 			return ncond{}, 0, false
 		}
 		re := intRegex(intRanges(c.Pattern[:3], n, c.Negate))
@@ -2328,19 +2594,19 @@ func (g *gen) cond(c Cond, res resolver, tmp, file string) (ncond, int, bool) {
 		// -f and -d (nginx follows the link), so «not a link» is true and «a link» is false.
 		if c.Negate {
 			if !g.linkSafe[c.Test] {
-				g.note(file, c.Line, "RewriteCond %s !%s без !-f и !-d по той же строке: символьные ссылки nginx не различает — правило не переведено", c.Test, c.Pattern)
+				g.note(file, c.Line, "RewriteCond %s !%s without !-f and !-d on the same string: nginx does not tell symbolic links apart — the rule is not converted", c.Test, c.Pattern)
 				return ncond{}, 0, false
 			}
 			return ncond{}, 1, true
 		}
-		g.note(file, c.Line, "RewriteCond %s %s: символьные ссылки nginx не различает — условие считается ложным", c.Test, c.Pattern)
+		g.note(file, c.Line, "RewriteCond %s %s: nginx does not tell symbolic links apart — the condition is treated as false", c.Test, c.Pattern)
 		return ncond{}, -1, true
 	}
 	if re, ok := lexRegex(c.Pattern); ok && kind == kUnsupported && !c.NoCase {
 		c.Pattern, kind = re, kRegex
 	}
 	if kind == kUnsupported {
-		g.note(file, c.Line, "RewriteCond %s %s не переводится", c.Test, c.Pattern)
+		g.note(file, c.Line, "RewriteCond %s %s is not converted", c.Test, c.Pattern)
 		return ncond{}, 0, false
 	}
 	upper := strings.ToUpper(c.Test)
@@ -2364,10 +2630,17 @@ func (g *gen) cond(c Cond, res resolver, tmp, file string) (ncond, int, bool) {
 			return nc, 0, true
 		}
 		if upper == "%{SERVER_PORT}" {
-			g.note(file, c.Line, "%%{SERVER_PORT} %s переведён через $server_port: у сайта с HTTPS внутренний порт другой — проверьте", c.Pattern)
+			g.note(file, c.Line, "%%{SERVER_PORT} %s converted via $server_port: behind HTTPS termination the internal port may differ — check it", c.Pattern)
 		}
 	}
 	val, dynamic, err := g.value(c.Test, res, false)
+	if strings.Contains(upper, "%{REMOTE_USER}") {
+		val = g.userVar(val)
+		dynamic = strings.Contains(val, "$")
+	}
+	if g.uriVar != "" && strings.Contains(upper, "%{REQUEST_URI}") {
+		val = strings.ReplaceAll(val, "${uri}", "${"+g.uriVar+"}")
+	}
 	if err != "" {
 		g.note(file, c.Line, "RewriteCond %s: %s", c.Test, err)
 		return ncond{}, 0, false
@@ -2382,19 +2655,19 @@ func (g *gen) cond(c Cond, res resolver, tmp, file string) (ncond, int, bool) {
 		case "-U":
 			// mod_rewrite: ap_sub_req_lookup_uri, true when the subrequest status is below 400. The lookup runs the
 			// access phases but not the handler, so a missing file is no 404 there: true for any URL access allows
-			g.note(file, c.Line, "-U (подзапрос): Apache не проверяет им наличие файла — условие истинно для любого адреса, кроме закрытых доступом (401, 403); переведено как всегда истинное")
+			g.note(file, c.Line, "-U (subrequest): Apache does not use it to check that a file exists — the condition is true for any address except those closed by access rules (401, 403); converted as always true")
 			if c.Negate {
 				return ncond{}, -1, true
 			}
 			return ncond{}, 1, true
 		case "-s":
 			if c.Negate {
-				g.note(file, c.Line, "!-s (файл пустой или его нет) переведён как !-f: размер nginx не проверяет, на пустом файле условие ложно")
+				g.note(file, c.Line, "!-s (empty file or no file) converted as !-f: nginx does not check the size, so for an empty file the condition is false")
 			} else {
-				g.note(file, c.Line, "-s (файл не пустой) переведён как -f: размер nginx не проверяет, пустой файл тоже подходит")
+				g.note(file, c.Line, "-s (non-empty file) converted as -f: nginx does not check the size, so an empty file matches too")
 			}
 		case "-F":
-			g.note(file, c.Line, "-F (подзапрос) переведён как -f")
+			g.note(file, c.Line, "-F (subrequest) converted as -f")
 		}
 		nc := ncond{pos: op + " " + q(val), neg: "!" + op + " " + q(val)}
 		if c.Negate {
@@ -2409,7 +2682,7 @@ func (g *gen) cond(c Cond, res resolver, tmp, file string) (ncond, int, bool) {
 	if !dynamic {
 		m, ok := matchConst(Cond{Pattern: c.Pattern, NoCase: c.NoCase, Negate: c.Negate}, val)
 		if !ok {
-			g.note(file, c.Line, "RewriteCond %s %s: выражение не проверить заранее", c.Test, c.Pattern)
+			g.note(file, c.Line, "RewriteCond %s %s: the expression cannot be checked in advance", c.Test, c.Pattern)
 			return ncond{}, 0, false
 		}
 		if m != c.Negate {
@@ -2427,11 +2700,31 @@ func (g *gen) cond(c Cond, res resolver, tmp, file string) (ncond, int, bool) {
 	return reCond("$"+strings.Trim(val, "${}"), re, c.Negate, c.NoCase), 0, true
 }
 
+// userVar replaces $remote_user in a condition: nginx has there any name the visitor sends, checked or not.
+func (g *gen) userVar(val string) string {
+	v := "${hp_ruser}"
+	switch {
+	case g.ownApache:
+		return val
+	case g.o.PanelAuth:
+		if slices.ContainsFunc(g.dirs, func(d *Dir) bool { return d.Auth.Valid > 0 || hasIfValid(d) }) {
+			return val // the panel's protection asks for the password
+		}
+		v = ""
+	case len(g.authTab) == 0:
+		v = ""
+	}
+	return strings.ReplaceAll(val, "${remote_user}", v)
+}
+
 // lexRegex — a lexicographic comparison (<S, >S, <=S, >=S: byte by byte, as strcmp) as a regex: «less» is a proper
 // prefix of S or a smaller byte where the strings first differ; «greater» is S with more after it or a larger byte
 // there. S must be a plain string (no variables): the regex is built in advance.
 func lexRegex(p string) (string, bool) {
 	op := ""
+	if len(p) > maxLex {
+		return "", false
+	}
 	for _, o := range []string{"<=", ">=", "<", ">"} {
 		if strings.HasPrefix(p, o) {
 			op = o
@@ -2480,7 +2773,7 @@ func matchConst(c Cond, s string) (bool, bool) {
 		if c.NoCase {
 			p = "(?i)" + p
 		}
-		re, err := regexp.Compile(p)
+		re, err := rxCompile(p)
 		if err != nil {
 			return false, false
 		}
@@ -2503,7 +2796,7 @@ func (g *gen) value(s string, res resolver, hashEsc bool) (string, bool, string)
 		case c == '\\' && i+1 < len(s):
 			i++
 			if s[i] == '$' {
-				return "", false, "знак «$» в строке nginx не записать"
+				return "", false, "a “$” sign cannot be written in an nginx string"
 			}
 			b.WriteByte(s[i])
 		case (c == '$' || c == '%') && i+1 < len(s) && s[i+1] >= '0' && s[i+1] <= '9':
@@ -2516,7 +2809,7 @@ func (g *gen) value(s string, res resolver, hashEsc bool) (string, bool, string)
 		case c == '%' && i+1 < len(s) && s[i+1] == '{':
 			end := strings.IndexByte(s[i:], '}')
 			if end < 0 {
-				return "", false, "не закрыта %{"
+				return "", false, "unclosed %{"
 			}
 			name := s[i+2 : i+end]
 			if len(name) > 4 && strings.EqualFold(name[:4], "ENV:") && g.rwEnv[name[4:]] {
@@ -2545,7 +2838,7 @@ func (g *gen) value(s string, res resolver, hashEsc bool) (string, bool, string)
 			b.WriteString(v)
 			i += n - 1
 		case c == '$':
-			return "", false, "знак «$» в строке nginx не записать"
+			return "", false, "a “$” sign cannot be written in an nginx string"
 		case c == '#' && hashEsc:
 			b.WriteString("%23")
 		default:
@@ -2561,9 +2854,15 @@ func apacheVar(name string) (string, bool, string) {
 	nv := func(v string) (string, bool, string) { return "${" + v + "}", true, "" }
 	switch {
 	case strings.HasPrefix(up, "HTTP:"):
-		return nv("http_" + strings.ToLower(strings.ReplaceAll(name[5:], "-", "_")))
+		if v, ok := headerVar(name[5:]); ok {
+			return nv(v)
+		}
+		return "", false, "variable %{" + name + "} is not converted"
 	case strings.HasPrefix(up, "HTTP_"):
-		return nv(strings.ToLower(up))
+		if v, ok := headerVar(name[5:]); ok {
+			return nv(v)
+		}
+		return "", false, "variable %{" + name + "} is not converted"
 	case up == "ENV:REDIRECT_STATUS" || up == "REDIRECT_STATUS":
 		// Empty on the first pass; after an internal redirect (error_page, try_files) it is the status code, as in
 		// Apache after ErrorDocument and an internal rewrite. $hp_rs is set at the start of the output (ToNginx).
@@ -2577,7 +2876,7 @@ func apacheVar(name string) (string, bool, string) {
 	case strings.HasPrefix(up, "ENV:") && literalChars[up[4:]] != "":
 		return literalChars[up[4:]], false, ""
 	case strings.HasPrefix(up, "ENV:"), strings.HasPrefix(up, "SSL:"):
-		return "", false, "переменная %{" + name + "} не переводится"
+		return "", false, "variable %{" + name + "} is not converted"
 	}
 	m := map[string]string{
 		"REQUEST_URI": "uri", "REQUEST_FILENAME": "request_filename", "SCRIPT_FILENAME": "request_filename",
@@ -2585,7 +2884,7 @@ func apacheVar(name string) (string, bool, string) {
 		"REMOTE_ADDR": "remote_addr", "REMOTE_HOST": "remote_addr", "REMOTE_PORT": "remote_port", "REMOTE_USER": "remote_user",
 		"SERVER_NAME": "host", "SERVER_ADDR": "server_addr", "SERVER_PORT": "server_port", "SERVER_PROTOCOL": "server_protocol",
 		"DOCUMENT_ROOT": "document_root", "CONTEXT_DOCUMENT_ROOT": "document_root", "HTTPS": "https",
-		"TIME": "time_iso8601", "REQUEST_TIME": "msec",
+		"TIME": "hp_time", "REQUEST_TIME": "msec",
 	}
 	if v, ok := m[up]; ok {
 		return nv(v)
@@ -2593,7 +2892,7 @@ func apacheVar(name string) (string, bool, string) {
 	if up == "CONTEXT_PREFIX" {
 		return "", false, ""
 	}
-	return "", false, "переменная %{" + name + "} не переводится"
+	return "", false, "variable %{" + name + "} is not converted"
 }
 
 // absPath returns the substitution path: Apache prefixes a relative one with RewriteBase, or without it, the directory path.
@@ -2673,15 +2972,15 @@ func (g *gen) action(d *Dir, r Rule, res resolver, file string) (action, bool) {
 		return action{kind: aReturn, code: 410}, true
 	case code != 0 && (code < 300 || code > 399):
 		if code < 300 && code != 204 {
-			g.note(file, r.Line, "[R=%d]: Apache отвечает своей HTML-страницей «%d …», а nginx на return %d — пустым телом "+
-				"(для ответа на OPTIONS это обычно неважно)", code, code, code)
+			g.note(file, r.Line, "[R=%d]: Apache answers with its own HTML page “%d …”, while nginx return %d has an "+
+				"empty body (usually irrelevant for an OPTIONS answer)", code, code, code)
 		}
 		return action{kind: aReturn, code: code}, true
 	}
 	if r.Subst == "-" {
 		switch {
 		case code != 0:
-			g.note(file, r.Line, "редирект с подстановкой «-» не переводится")
+			g.note(file, r.Line, "a redirect with the “-” substitution is not converted")
 			return action{}, false
 		case (r.F.L || r.F.End) && g.canBreak:
 			return action{kind: aBreak}, true
@@ -2694,7 +2993,7 @@ func (g *gen) action(d *Dir, r Rule, res resolver, file string) (action, bool) {
 	isURL := hasScheme(r.Subst) || strings.HasPrefix(strings.ToUpper(r.Subst), "%{REQUEST_SCHEME}://")
 	if isURL && code == 0 {
 		code = 302
-		g.note(file, r.Line, "полный адрес без [R]: Apache отвечает редиректом 302 — так и переведено")
+		g.note(file, r.Line, "full URL without [R]: Apache responds with a 302 redirect — converted that way")
 	}
 	t, _, err := g.value(r.Subst, res, code != 0 && !r.F.NE)
 	if err != "" {
@@ -2705,6 +3004,10 @@ func (g *gen) action(d *Dir, r Rule, res resolver, file string) (action, bool) {
 	var pre []string
 	if code == 0 {
 		tgt := dotSegments(g.absTarget(r.Subst, t, d, &pre, ""))
+		if climbs(tgt) {
+			g.note(file, r.Line, "RewriteRule %s: “..” after a variable is not converted: nginx would take such a path as is", r.Subst)
+			return action{}, false
+		}
 		a := action{kind: aRewrite, target: rewriteQuery(tgt, hasQ, r.F.QSA, r.F.QSD), pre: pre}
 		g.pathInfoNote(file, r.Line, "RewriteRule "+r.Subst, tgt)
 		if r.F.L || r.F.End {
@@ -2712,7 +3015,7 @@ func (g *gen) action(d *Dir, r Rule, res resolver, file string) (action, bool) {
 			if !r.F.End && (g.chainsInto(d, tgt) || g.cont[contKey{r.File, r.Line}]) {
 				a.flag, a.chain = "", true
 			}
-		} else if g.chainsInto(d, tgt) || g.gateInto(d, tgt) {
+		} else if g.chainsInto(d, tgt) || g.gateInto(d, tgt) || g.mayBeClosed(d, tgt, keeps(r)) || g.authed(tgt) {
 			// without [L] Apache also reprocesses .htaccess for the new URL once the directory's rules end: access and
 			// headers of the subdirectory are rechecked (Silverstripe: «RewriteRule ^(.*)$ public/$1» and <Files> in public/)
 			a.chain = true
@@ -2792,7 +3095,7 @@ func (g *gen) redirectRe(d *Dir, r Redirect, note bool) (string, string, bool) {
 		cap0 := dl[0]
 		for n := range dl {
 			if cap0 && n+1 > 9 {
-				return fail("$%d вместе с $0 не помещается в группы nginx: RedirectMatch не переведён", n)
+				return fail("$%d together with $0 does not fit into nginx groups: RedirectMatch not converted", n)
 			}
 		}
 		if cap0 {
@@ -2811,7 +3114,7 @@ func (g *gen) redirectRe(d *Dir, r Redirect, note bool) (string, string, bool) {
 		return re, to, true
 	}
 	if d.Path != "/" && !strings.HasPrefix(r.From, d.Path) && r.From+"/" != d.Path {
-		return fail("Redirect %s в каталоге %s никогда не срабатывает (путь вне каталога) — не переведён", r.From, d.Path)
+		return fail("Redirect %s in directory %s never fires (the path is outside the directory) — not converted", r.From, d.Path)
 	}
 	// Redirect matches the prefix by whole path segments: /foo means /foo and /foo/…, but not /foobar.
 	re := "^" + regexp.QuoteMeta(r.From) + "(/.*)?$"
@@ -2867,6 +3170,10 @@ func dotSegments(t string) string {
 		return t
 	}
 	cut := strings.LastIndex(t[:end], "/") // the last segment may continue with a variable: leave it alone
+	if last := t[cut+1 : end]; (last == "." || last == "..") && (end == len(t) || t[end] == '?') {
+		t = t[:end] + "/" + t[end:]
+		cut = end
+	}
 	if cut < 1 {
 		return t
 	}
@@ -2896,15 +3203,24 @@ func dotSegments(t string) string {
 	return p + t[cut+1:]
 }
 
+// climbs reports a «..» segment in the path of an internal target: nginx takes the target as is, and in a location that
+// serves files it would lead out of its folder.
+func climbs(t string) bool {
+	if i := strings.IndexByte(t, '?'); i >= 0 {
+		t = t[:i]
+	}
+	return slices.Contains(strings.Split(t, "/"), "..")
+}
+
 // redirectTarget returns the Redirect target: a full URL or a path from the site root (then with the request scheme and host).
 func redirectTarget(to string, subst, cap0 bool) (string, string) {
 	if to == "" {
-		return "", "нет цели"
+		return "", "no target"
 	}
 	var b strings.Builder
 	if !hasScheme(to) {
 		if !strings.HasPrefix(to, "/") {
-			return "", "цель — не адрес и не путь от корня"
+			return "", "the target is neither a URL nor a root-relative path"
 		}
 		b.WriteString("${scheme}://${http_host}")
 	}
@@ -2914,7 +3230,7 @@ func redirectTarget(to string, subst, cap0 bool) (string, string) {
 		case subst && c == '\\' && i+1 < len(to):
 			i++
 			if to[i] == '$' {
-				return "", "знак «$» в строке nginx не записать"
+				return "", "a “$” sign cannot be written in an nginx string"
 			}
 			b.WriteByte(to[i])
 		case subst && c == '$' && i+1 < len(to) && to[i+1] >= '0' && to[i+1] <= '9':
@@ -2925,7 +3241,7 @@ func redirectTarget(to string, subst, cap0 bool) (string, string) {
 			b.WriteString("$" + strconv.Itoa(n))
 			i++
 		case c == '$':
-			return "", "знак «$» в строке nginx не записать"
+			return "", "a “$” sign cannot be written in an nginx string"
 		default:
 			b.WriteByte(c)
 		}
@@ -2946,12 +3262,13 @@ func (g *gen) fallbacks() {
 		if !strings.HasPrefix(target, "/") {
 			target = d.Path + target
 		}
+		target = dotSegments(target)
 		if d.Path == "/" && g.o.FrontController != "" && target == g.o.FrontController {
-			g.note(d.File, d.FallbackAt, "FallbackResource %s — как у рецепта сайта: адреса без файла и так уходят в %s", d.Fallback, target)
+			g.note(d.File, d.FallbackAt, "FallbackResource %s matches the site's front controller: requests without a file already go to %s", d.Fallback, target)
 			continue
 		}
 		if strings.Contains(target, "$") {
-			g.note(d.File, d.FallbackAt, "FallbackResource %s: знак «$» в строке nginx не записать", d.Fallback)
+			g.note(d.File, d.FallbackAt, "FallbackResource %s: a “$” sign cannot be written in an nginx string", d.Fallback)
 			continue
 		}
 		var conds []ncond
@@ -2964,6 +3281,7 @@ func (g *gen) fallbacks() {
 		conds = append(conds, ncond{pos: "!-e $request_filename", neg: "-e $request_filename"})
 		g.from(d.File, d.FallbackAt)
 		g.gate("fb", conds, fmt.Sprintf("rewrite ^ %s last;", q(target)))
+		g.recheck(d, target, 0, g.fallbackPass(d, target))
 	}
 }
 
@@ -3009,11 +3327,15 @@ func (g *gen) indexes() {
 // indexNames reports whether a DirectoryIndex list translates, with a note when it does not.
 func (g *gen) indexNames(d *Dir, line int, names []string) bool {
 	if len(names) == 1 && strings.EqualFold(names[0], "disabled") {
-		g.note(d.File, line, "DirectoryIndex disabled в %s: у nginx файлы каталога по умолчанию задаёт index в location; перенесите вручную", d.Path)
+		g.note(d.File, line, "DirectoryIndex disabled in %s: in nginx the default files of a directory are set by index in the location; move it by hand", d.Path)
 		return false
 	}
 	if slices.ContainsFunc(names, func(n string) bool { return strings.ContainsAny(n, "$?") || strings.EqualFold(n, "disabled") }) {
-		g.note(d.File, line, "DirectoryIndex %s: имена с «$», «?» и disabled в списке не переводятся", strings.Join(names, " "))
+		g.note(d.File, line, "DirectoryIndex %s: names with “$”, “?” and disabled in the list are not converted", strings.Join(names, " "))
+		return false
+	}
+	if slices.ContainsFunc(names, climbs) {
+		g.note(d.File, line, "DirectoryIndex %s: names with “..” are not converted", strings.Join(names, " "))
 		return false
 	}
 	return true
@@ -3024,7 +3346,7 @@ func (g *gen) indexBlock(d *Dir, line int, names []string, conds []ncond, autoin
 	dir, file := g.nextVar("ix"), g.nextVar("ixf")
 	conds = append(slices.Clone(conds), ncond{pos: "-d $request_filename", neg: "!-d $request_filename"})
 	g.from(d.File, line)
-	g.line("# DirectoryIndex: первый существующий файл из списка, как у Apache (подзапрос — внутреннее перенаправление)")
+	g.line("# DirectoryIndex: the first existing file from the list, as in Apache (a subrequest is an internal redirect)")
 	g.line(`set $%s "";`, dir)
 	g.line(`set $%s "";`, file)
 	g.gate("ixd", conds, fmt.Sprintf("set $%s $uri;", dir))
@@ -3040,6 +3362,15 @@ func (g *gen) indexBlock(d *Dir, line int, names []string, conds []ncond, autoin
 	}
 	g.gate("ixr", []ncond{{pos: "$" + dir + ` != ""`, neg: "$" + dir + ` = ""`}, {pos: "$" + file + ` ~ "^/"`, neg: "$" + file + ` !~ "^/"`}},
 		fmt.Sprintf("rewrite ^ $%s last;", file))
+	if slices.ContainsFunc(names, func(n string) bool {
+		if strings.HasPrefix(n, "/") {
+			return g.mayBeClosed(d, n, 0)
+		}
+		return g.mayBeClosed(d, d.Path+"$d/"+n, keepDir)
+	}) {
+		g.line("%s", recheckMark)
+	}
+	g.indexPass(d, names)
 	if !autoindex {
 		g.line(`if ($%s != "") { return 403; }`, dir)
 	}
@@ -3090,10 +3421,11 @@ func (g *gen) dirSlash() {
 			g.dsOn = g.dsOn || d.Path != "/" && d.DirSlash == -1
 		}
 		g.dsFrom = g.b.Len()
-		g.line("# каталог без «/» в конце: редиректы правил действуют, а итог внутренней перезаписи mod_dir заменяет на 301 с «/» (DirectorySlash Off — 403, если правила не перезаписали адрес)")
+		g.line("# directory without a trailing “/”: rule redirects still apply, but mod_dir replaces the result of an internal rewrite with a 301 to the “/” URL (with DirectorySlash Off — 403 unless rules rewrote the URL)")
 		if g.dsOn {
-			g.line("set $hp_dsu \"${request_uri}/\";")
-			g.line("if ($request_uri ~ \"^([^?]*)\\?(.*)$\") { set $hp_dsu \"$1/?$2\"; }")
+			// one «/» at the start: the browser takes «//host/…» for another site
+			g.line(`set $hp_dsu "/";`)
+			g.line(`if ($request_uri ~ %s) { set $hp_dsu "/$1/$2"; }`, q(`^[/\\]*([^?]*)(\?.*)?$`))
 		}
 		// own name instead of g.gate: the variable counter does not advance
 		g.line("set $hp_dsl %s;", root)
@@ -3106,7 +3438,7 @@ func (g *gen) dirSlash() {
 				v = "2"
 			}
 			g.from(d.File, d.DirSlashAt)
-			g.line("if ($uri ~ \"^%s(?:/|$)\") { set $hp_dsl %s; }", regexp.QuoteMeta(strings.TrimSuffix(d.Path, "/")), v)
+			g.line("if ($uri ~ %s) { set $hp_dsl %s; }", q("^"+regexp.QuoteMeta(strings.TrimSuffix(d.Path, "/"))+"(?:/|$)"), v)
 		}
 		conds := append([]ncond{}, alias...)
 		conds = append(conds, reCond("$uri", "/$", true, false), ncond{pos: "-d $request_filename", neg: "!-d $request_filename"})
@@ -3149,8 +3481,8 @@ func (g *gen) pathInfoLocs() string {
 	var b strings.Builder
 	for _, s := range g.piScripts {
 		re := regexp.QuoteMeta(s)
-		b.WriteString("# " + s + "/путь: Apache запускает скрипт с PATH_INFO (PHP сайта принимает только адреса на .php);\n")
-		b.WriteString("# «= " + s + "» — иначе nginx на сам скрипт ответит 301 на " + s + "/ (префикс с «/» и fastcgi_pass)\n")
+		fmt.Fprintf(&b, "# %s/path: Apache runs the script with PATH_INFO (site PHP accepts only addresses ending in .php);\n", s)
+		fmt.Fprintf(&b, "# «= %s» — otherwise, for the script itself nginx answers 301 with %s/ (a prefix ending in “/” plus fastcgi_pass)\n", s, s)
 		for _, head := range []string{"location = " + s + " {\n", "location ^~ " + s + "/ {\n"} {
 			b.WriteString(head)
 			b.WriteString("    fastcgi_split_path_info " + q("^("+re+")(/.*)$") + ";\n")
@@ -3178,7 +3510,7 @@ func (g *gen) pathInfoNote(file string, line int, what, tgt string) {
 			}
 			return
 		}
-		g.note(file, line, `%s: адрес вида «скрипт.php/путь» (PATH_INFO) — обычный обработчик PHP сайта (location ~ \.php$) принимает только адреса на .php, без своего location с PATH_INFO ответ будет 404`, what)
+		g.note(file, line, `%s: a “script.php/path” address (PATH_INFO) — the site's usual PHP handler (location ~ \.php$) accepts only addresses ending in .php; without its own location with PATH_INFO the answer is 404`, what)
 	}
 }
 
@@ -3188,15 +3520,18 @@ func (g *gen) errorDocs() {
 	for _, d := range g.dirs {
 		for _, e := range d.ErrorDocs {
 			if d.Path != "/" {
-				g.note(d.File, e.Line, "ErrorDocument %d в подкаталоге %s: у nginx страница ошибки — на весь сайт; не переведено", e.Code, d.Path)
+				g.note(d.File, e.Line, "ErrorDocument %d in subdirectory %s: nginx error pages apply to the whole site; not converted", e.Code, d.Path)
 				continue
 			}
 			if strings.EqualFold(e.Target, "default") {
 				continue
 			}
 			if strings.Contains(e.Target, "$") {
-				g.note(d.File, e.Line, "ErrorDocument %d: знак «$» в строке nginx не записать", e.Code)
+				g.note(d.File, e.Line, "ErrorDocument %d: a “$” sign cannot be written in an nginx string", e.Code)
 				continue
+			}
+			if strings.HasPrefix(e.Target, "/") {
+				e.Target = dotSegments(e.Target)
 			}
 			g.from(d.File, e.Line)
 			g.pathInfoNote(d.File, e.Line, fmt.Sprintf("ErrorDocument %d", e.Code), e.Target)
@@ -3247,10 +3582,10 @@ func (g *gen) statusHeader(d *Dir, hi int) {
 	val, ok, why := headerValue(h.Value)
 	switch {
 	case d.Path != "/" || h.Files != "" || h.Env != "" || len(h.If) > 0 || h.Action == "unset" || g.o.HeadersMore:
-		g.note(d.File, h.Line, "Header always %s %s по коду ответа для части сайта не переводится", h.Action, h.Name)
+		g.note(d.File, h.Line, "Header always %s %s by response code for part of the site is not converted", h.Action, h.Name)
 		return
 	case strings.Contains(h.Value, "$"):
-		g.note(d.File, h.Line, "Header %s: знак «$» в строке nginx не записать", h.Name)
+		g.note(d.File, h.Line, "Header %s: a “$” sign cannot be written in an nginx string", h.Name)
 		return
 	case !ok:
 		g.note(d.File, h.Line, "Header %s: %s", h.Name, why)
@@ -3263,7 +3598,7 @@ func (g *gen) statusHeader(d *Dir, hi int) {
 		v = g.nextVar("h")
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "# %s:%d: Header always %s %s по коду ответа\nmap $status $%s {\n    default \"\";\n", d.File, h.Line, h.Action, h.Name, v)
+	fmt.Fprintf(&b, "# %s:%d: Header always %s %s by response code\nmap $status $%s {\n    default \"\";\n", d.File, h.Line, h.Action, h.Name, v)
 	for _, c := range h.Codes {
 		fmt.Fprintf(&b, "    %s %s;\n", c, q(val))
 	}
@@ -3356,7 +3691,7 @@ func ifStatic(conds []IfCond, uri string) (match, ok bool) {
 		if c.NC {
 			re = "(?i)" + re
 		}
-		r, err := regexp.Compile(re)
+		r, err := rxCompile(re)
 		if err != nil {
 			return false, false
 		}
@@ -3485,31 +3820,31 @@ func (g *gen) envCond(env string) (ncond, bool) {
 				}
 				on, val := "1", ""
 				if strings.HasPrefix(set, "!") {
-					on, val = `""`, `""`
+					on = `""`
 				} else if i := strings.IndexByte(set, '='); i >= 0 {
 					val = set[i+1:]
 				} else {
 					val = "1"
 				}
 				if strings.Contains(val, "$") && needVal {
-					g.note(d.File, e.Line, "SetEnvIf %s: значение со ссылкой «$» на часть совпадения не переводится", set)
+					g.note(d.File, e.Line, "SetEnvIf %s: a value with a “$” reference to part of the match is not converted", set)
 					continue
 				}
 				if val == "" && !strings.HasPrefix(set, "!") && needVal {
-					g.note(d.File, e.Line, "SetEnvIf %s: пустое значение у nginx не отличить от незаданной переменной", set)
+					g.note(d.File, e.Line, "SetEnvIf %s: in nginx an empty value cannot be told apart from an unset variable", set)
 				}
 				var attr string
 				if g.envChain(e.Attr) {
 					// before the header check: Apache tests a header of that name first (rare in .htaccess)
 					if _, ok := g.envCond(e.Attr); !ok {
-						g.note(d.File, e.Line, "SetEnvIf %s %s: переменная %s задаётся не через SetEnvIf — не переведено", e.Attr, e.Regex, e.Attr)
+						g.note(d.File, e.Line, "SetEnvIf %s %s: variable %s is not set through SetEnvIf — not converted", e.Attr, e.Regex, e.Attr)
 						continue
 					}
 					attr = "$hp_envv_" + envVar(e.Attr)
 				} else if a, ok := envAttr(e.Attr); ok {
 					attr = a
 				} else {
-					g.note(d.File, e.Line, "SetEnvIf %s %s не переводится", e.Attr, e.Regex)
+					g.note(d.File, e.Line, "SetEnvIf %s %s is not converted", e.Attr, e.Regex)
 					continue
 				}
 				conds := []ncond{reCond(attr, e.Regex, false, e.NC)}
@@ -3520,10 +3855,7 @@ func (g *gen) envCond(env string) (ncond, bool) {
 				}
 				action := fmt.Sprintf("set $%s %s;", v, on)
 				if needVal {
-					if !strings.HasPrefix(val, `"`) {
-						val = q(val)
-					}
-					action += fmt.Sprintf(" set $%s %s;", vv, val)
+					action += fmt.Sprintf(" set $%s %s;", vv, q(val))
 				}
 				sub.from(d.File, e.Line)
 				sub.gate("ev", conds, action)
@@ -3571,10 +3903,14 @@ func (g *gen) ifConds(d *Dir, line int, ifs []IfCond) ([]ncond, bool) {
 		v, dyn, err := apacheVar(c.Var)
 		if err != "" || !dyn {
 			if err == "" {
-				err = "переменная %{" + c.Var + "} не переводится"
+				err = "variable %{" + c.Var + "} is not converted"
 			}
-			g.note(d.File, line, "условие <If>: %s — директива не переведена", err)
+			g.note(d.File, line, "<If> condition: %s — the directive is not converted", err)
 			return nil, false
+		}
+		if nc, ok := g.valueCond(c, v); ok {
+			out = append(out, nc)
+			continue
 		}
 		out = append(out, reCond("$"+strings.Trim(v, "${}"), c.Re, c.Neg, c.NC))
 	}
@@ -3588,7 +3924,7 @@ func (g *gen) plainNote(file string, line int) {
 		return
 	}
 	g.plainNoted = true
-	g.note(file, line, "nginx до 1.29.3 без headers-more: add_header уровня server не действует в location со своим add_header (например, в location PHP) — повторите эти add_header там или включите add_header_inherit merge (nginx 1.29.3+)")
+	g.note(file, line, "nginx before 1.29.3 without headers-more: server-level add_header does not apply in a location with its own add_header (for example, the PHP location) — repeat those add_header lines there or enable add_header_inherit merge (nginx 1.29.3+)")
 }
 
 // collapseHeaders applies Apache's order of Header directives of one name and table (onsuccess / always) within one
@@ -3708,7 +4044,7 @@ func (g *gen) headers() {
 		g.line("%s", g.okHeader(h.name, "$"+h.v, h.always, false, h.file, h.line))
 		g.plainNote(h.file, h.line)
 		if g.o.HeadersMore {
-			g.note(h.file, h.line, "%s от правила: add_header уровня server не доходит до location со своим add_header", h.name)
+			g.note(h.file, h.line, "%s from the rule: a server-level add_header does not reach a location with its own add_header", h.name)
 		}
 	}
 	// Header set of one name in several places (root and <FilesMatch>, directories): in Apache the last replaces
@@ -3785,7 +4121,7 @@ func (g *gen) headers() {
 			if h.Env != "" {
 				c, ok := g.envCond(h.Env)
 				if !ok {
-					g.note(d.File, h.Line, "Header %s %s env=%s: переменная задаётся не через SetEnvIf — не переведено", h.Action, h.Name, h.Env)
+					g.note(d.File, h.Line, "Header %s %s env=%s: the variable is not set via SetEnvIf — not converted", h.Action, h.Name, h.Env)
 					continue
 				}
 				envc = append(envc, c)
@@ -3803,11 +4139,11 @@ func (g *gen) headers() {
 				}
 			}
 			if part && (g.o.HeadersMore || h.Action == "unset") {
-				g.note(d.File, h.Line, "Header %s %s для части сайта не переводится: у nginx это отдельный location — перенесите вручную", h.Action, h.Name)
+				g.note(d.File, h.Line, "Header %s %s for part of the site is not converted: in nginx this is a separate location — move it manually", h.Action, h.Name)
 				continue
 			}
 			if strings.Contains(h.Value, "$") {
-				g.note(d.File, h.Line, "Header %s: знак «$» в строке nginx не записать", h.Name)
+				g.note(d.File, h.Line, "Header %s: a “$” sign cannot be written in an nginx string", h.Name)
 				continue
 			}
 			h.Value = envFmtRe.ReplaceAllStringFunc(h.Value, func(m string) string {
@@ -3877,7 +4213,7 @@ func (g *gen) headers() {
 				g.line("%s", g.okHeader(h.Name, "$"+v, always != "", h.NgxOk, d.File, h.Line))
 				g.plainNote(d.File, h.Line)
 				if h.Action == "set" && !ov {
-					g.note(d.File, h.Line, "Header set %s для части сайта: nginx добавляет заголовок, а не заменяет — у ответов PHP с таким же заголовком их будет два", h.Name)
+					g.note(d.File, h.Line, "Header set %s for part of the site: nginx adds the header instead of replacing it — PHP responses with the same header will have two", h.Name)
 					if strings.EqualFold(h.Name, "Cache-Control") && ccDropsExpires(h.Value) {
 						g.ccOff = append(g.ccOff, conds)
 					}
@@ -3890,7 +4226,7 @@ func (g *gen) headers() {
 					g.line("more_clear_headers %s;", q(h.Name))
 				} else {
 					g.line("fastcgi_hide_header %s;", h.Name)
-					g.note(d.File, h.Line, "Header unset %s: заголовок убирается из ответов PHP, у статики nginx его и так не ставит", h.Name)
+					g.note(d.File, h.Line, "Header unset %s: the header is removed from PHP responses; nginx does not set it on static files anyway", h.Name)
 				}
 			case "set":
 				if g.o.HeadersMore {
@@ -3907,7 +4243,7 @@ func (g *gen) headers() {
 				g.line("%s", g.okHeader(h.Name, h.Value, always != "", h.NgxOk, d.File, h.Line))
 				g.plainNote(d.File, h.Line)
 				if g.o.HeadersMore {
-					g.note(d.File, h.Line, "Header %s %s: add_header уровня server не доходит до location со своим add_header", h.Action, h.Name)
+					g.note(d.File, h.Line, "Header %s %s: a server-level add_header does not reach a location that has its own add_header", h.Action, h.Name)
 				}
 			}
 		}
@@ -3921,11 +4257,11 @@ func (g *gen) headers() {
 				used = used || g.envDone["hp_env_"+strings.ToLower(regexp.MustCompile(`[^A-Za-z0-9_]`).ReplaceAllString(n, "_"))]
 			}
 			if !used {
-				g.note(d.File, e.Line, "SetEnvIf %s: переводится только для Header … env=; здесь не переведено", strings.Join(append([]string{e.Attr, e.Regex}, e.Sets...), " "))
+				g.note(d.File, e.Line, "SetEnvIf %s: converted only for Header … env=; not converted here", strings.Join(append([]string{e.Attr, e.Regex}, e.Sets...), " "))
 			}
 		}
 		if d.Path == "/" && len(d.Index) > 0 {
-			g.note(d.File, d.IndexAt, "DirectoryIndex %s: файлы каталога по умолчанию задаёт сервер назначения — проверьте", strings.Join(d.Index, " "))
+			g.note(d.File, d.IndexAt, "DirectoryIndex %s: directory index files are set by the target server — check them", strings.Join(d.Index, " "))
 		}
 	}
 	g.varyDedup()
@@ -3948,7 +4284,10 @@ func (g *gen) varyDedup() {
 			continue
 		}
 		var src []string
+		size := 0
+		g.spend(len(g.varyVals))
 		for _, val := range g.varyVals {
+			g.spend(len(src) / 16)
 			if val == "$"+h.v || slices.Contains(src, val) {
 				continue
 			}
@@ -3958,7 +4297,9 @@ func (g *gen) varyDedup() {
 				}
 			}
 			src = append(src, val)
+			size += len(val) + 1
 		}
+		g.grow(size)
 		if len(src) == 0 {
 			continue
 		}
@@ -3969,9 +4310,10 @@ func (g *gen) varyDedup() {
 		g.varyDD[h.v] = nv
 		ref := regexp.MustCompile(`\$` + h.v + `\b`)
 		for i, b := range g.mapBlocks {
+			g.spend(1 + len(b)/32)
 			g.mapBlocks[i] = ref.ReplaceAllString(b, "$$"+nv)
 		}
-		own = append(own, fmt.Sprintf("# %s:%d: Vary правила без повтора имени %s (у Apache одна строка)\nmap %s $%s {\n    %s \"\";\n    default $%s;\n}\n",
+		own = append(own, fmt.Sprintf("# %s:%d: rule Vary without repeating the name %s (Apache sends one line)\nmap %s $%s {\n    %s \"\";\n    default $%s;\n}\n",
 			h.file, h.line, tok, q(strings.Join(src, "|")), nv, q(`~*(?:^|[,|])[ \t]*`+regexp.QuoteMeta(tok)+`[ \t]*(?:[,|]|$)`), h.v))
 	}
 	g.mapBlocks = append(g.mapBlocks, own...)
@@ -4021,7 +4363,7 @@ func (g *gen) respCacheControl(d *Dir, hi int) bool {
 	} else {
 		v = g.nextVar("h")
 	}
-	g.mapBlocks = append(g.mapBlocks, fmt.Sprintf("# %s:%d: Header %s Cache-Control при Cache-Control: max-age=%d от ExpiresByType / ExpiresDefault\nmap $status:$hp_exp $%s {\n    default \"\";\n    \"~^(?:2..|304):%s$\" %s;\n}\n",
+	g.mapBlocks = append(g.mapBlocks, fmt.Sprintf("# %s:%d: Header %s Cache-Control when Cache-Control: max-age=%d comes from ExpiresByType / ExpiresDefault\nmap $status:$hp_exp $%s {\n    default \"\";\n    \"~^(?:2..|304):%s$\" %s;\n}\n",
 		d.File, h.Line, h.Action, sec, v, expVal(sec, false), q(val)))
 	g.from(d.File, h.Line)
 	always := ""
@@ -4030,15 +4372,57 @@ func (g *gen) respCacheControl(d *Dir, hi int) bool {
 	}
 	g.line("add_header Cache-Control $%s%s;", v, always)
 	g.plainNote(d.File, h.Line)
-	g.note(d.File, h.Line, "условие %%{resp:Cache-Control} == 'max-age=%d': проверяется срок кэша из Expires (блок map уровня http); свой заголовок Cache-Control ответов PHP nginx здесь не видит", sec)
+	g.note(d.File, h.Line, "condition %%{resp:Cache-Control} == 'max-age=%d': the cache lifetime from Expires is checked (a map block of the http level); nginx does not see a Cache-Control header that PHP sets itself here", sec)
 	return true
 }
+
+// denyWider writes a denial ([F], [G]) one of whose conditions cannot be converted without that condition: the place stays
+// closed for everyone it may concern. Not for a rule about the whole site: that would close the site itself.
+func (g *gen) denyWider(d *Dir, r Rule, id int, guards []string, referenced bool, excl []ncond, file string) bool {
+	if !r.F.F && !r.F.G || r.Negate || d.Path == "/" && anyPattern(r.Pattern) {
+		return false
+	}
+	n := len(g.notes)
+	var keep []Cond
+	for i := 0; i < len(r.Conds); {
+		j := i
+		for j < len(r.Conds)-1 && r.Conds[j].Or {
+			j++
+		}
+		x := r
+		x.Conds = r.Conds[i : j+1]
+		g.condRefused = false
+		_, ok := g.conds(d, x, id, 0, file)
+		if ok {
+			keep = append(keep, x.Conds...)
+		} else if !g.condRefused {
+			g.notes = g.notes[:n]
+			return false // the other conditions never hold
+		}
+		i = j + 1
+	}
+	g.notes = g.notes[:n]
+	if len(keep) == len(r.Conds) {
+		return false
+	}
+	g.note(file, r.Line, "the condition is not converted — the denial works without it, for all requests to these addresses")
+	r.Conds = keep
+	g.rule(d, r, id, guards, referenced, excl)
+	return true
+}
+
+var addrExprRe = regexp.MustCompile(`^(?:-R|%\{REMOTE_ADDR\}\s+-(?:ipmatch|R))\s+['"]([^'"]+)['"]$`)
 
 // exprCond handles RewriteCond expr "…": constants true / false and one %{VARIABLE} comparison with =~ !~ == != (as in <If>).
 func (g *gen) exprCond(c Cond, file string) (ncond, int, bool) {
 	e, neg := strings.TrimSpace(c.Pattern), c.Negate
 	for strings.HasPrefix(e, "!") {
 		e, neg = strings.TrimSpace(e[1:]), !neg
+	}
+	if m := addrExprRe.FindStringSubmatch(e); m != nil {
+		if re, ok := ipPattern([]string{m[1]}); ok {
+			return reCond("$remote_addr", re, neg, false), 0, true
+		}
 	}
 	switch strings.ToLower(e) {
 	case "true", "false":
@@ -4055,12 +4439,43 @@ func (g *gen) exprCond(c Cond, file string) (ncond, int, bool) {
 	v, dyn, why := apacheVar(ic.Var)
 	if why != "" || !dyn {
 		if why == "" {
-			why = "переменная %{" + ic.Var + "} не переводится"
+			why = "variable %{" + ic.Var + "} is not converted"
 		}
 		g.note(file, c.Line, "RewriteCond expr: %s", why)
 		return ncond{}, 0, false
 	}
-	return reCond("$"+strings.Trim(v, "${}"), ic.Re, ic.Neg != neg, ic.NC), 0, true
+	ic.Neg = ic.Neg != neg
+	if nc, ok := g.valueCond(ic, v); ok {
+		return nc, 0, true
+	}
+	return reCond("$"+strings.Trim(v, "${}"), ic.Re, ic.Neg, ic.NC), 0, true
+}
+
+// valueCond is a condition on a variable nginx keeps in another form: %{HTTPS} is on or off in Apache, $https is empty
+// without TLS; %{REMOTE_USER} is a checked name.
+func (g *gen) valueCond(c IfCond, v string) (ncond, bool) {
+	switch strings.ToUpper(c.Var) {
+	case "HTTPS":
+		mc := Cond{Pattern: c.Re, NoCase: c.NC}
+		on, ok1 := matchConst(mc, "on")
+		off, ok2 := matchConst(mc, "off")
+		if none, ok := matchConst(mc, ""); !ok || !ok1 || !ok2 || on == off || none == off {
+			return ncond{}, false
+		}
+		nc := ncond{pos: "$https = on", neg: "$https != on"}
+		if on == c.Neg {
+			nc.pos, nc.neg = nc.neg, nc.pos
+		}
+		return nc, true
+	case "REMOTE_USER":
+		if u := g.userVar(v); u != v {
+			if u == "" {
+				u, g.noUser = "${hp_nouser}", true
+			}
+			return reCond("$"+strings.Trim(u, "${}"), c.Re, c.Neg, c.NC), true
+		}
+	}
+	return ncond{}, false
 }
 
 // matchInit empties the header variables of the fired rules before any rule: an earlier rule's «rewrite … last» skips
@@ -4163,7 +4578,7 @@ func hasRef(s string) bool {
 // came from $N/%N into the target path (without B or UnsafeAllow3F). nginx does not: a «?» from a group stays in the path.
 // The note covers only $N: pattern groups come from the decoded path; %N usually comes from REQUEST_URI or HTTP_HOST,
 // which have no «?» or space (Laravel's «^ %1» rule gets no note).
-const note403 = "$N в пути цели: если там окажется «?» (из %%3F в адресе), Apache 2.4.60+ ответит 403, а на пробел или управляющий символ — 2.4.57+; nginx отдаст страницу"
+const note403 = "$N in the target path: if it turns out to hold “?” (from %%3F in the address), Apache 2.4.60+ answers 403, and 2.4.57+ does the same for a space or a control character; nginx serves the page"
 
 // docRootTargets handles an internal «%{DOCUMENT_ROOT}/path» target: Apache strips the site root and rewrites to «/path».
 func docRootTargets(rules []Rule) []Rule {
@@ -4188,7 +4603,7 @@ func docRootTargets(rules []Rule) []Rule {
 }
 
 // noteQuery: $N in the target query string without B flags; Apache substitutes the decoded value as is.
-const noteQuery = "$N в строке запроса цели (здесь и в остальных правилах файла): Apache подставляет его как есть — пробел или управляющий символ из адреса дают 403 (2.4.56+), «&» делит значение на параметры; nginx их экранирует (%%20, %%26)"
+const noteQuery = "$N in the target query string (here and in the other rules of the file): Apache inserts it as is — a space or control character from the address gives 403 (2.4.56+), “&” splits the value into parameters; nginx escapes them (%%20, %%26)"
 
 // refInPath reports whether $N is in the target path (before the first «?») and no flags lift Apache's check.
 func refInPath(subst string, flags []string) bool {
@@ -4239,7 +4654,10 @@ type authEnt struct {
 	set   string
 }
 
-var lastRwRe = regexp.MustCompile(`(?m)^(.*?)(rewrite \S+ "(/[^"$?]*)(?:\?[^"]*)?" last;)`)
+// ifHeadRe — the head of a one-line if before its rewrite.
+var ifHeadRe = regexp.MustCompile(`^(\s*)if \((.*)\) \{ [^{}]*$`)
+
+var lastRwRe = regexp.MustCompile(`(?m)^(.*?)(rewrite ("(?:[^"\\]|\\.)*"|\S+) "(/[^"$?]*)(?:\?[^"]*)?" last;)`)
 
 // authAtTarget — Apache checks the password after an internal rewrite once more, for the new URL (the .htaccess
 // sections are merged for it), while nginx with auth_basic $hp_auth computed at the start of the server rewrite phase
@@ -4252,12 +4670,36 @@ func (g *gen) authAtTarget(text string) string {
 	}
 	return lastRwRe.ReplaceAllStringFunc(text, func(l string) string {
 		m := lastRwRe.FindStringSubmatch(l)
-		set, ok := authFor(g.authTab, m[3])
+		g.spend(10 * len(g.authTab))
+		set, ok := authFor(g.authTab, m[4])
 		if !ok || set == "set $hp_auth off;" {
 			return l
 		}
-		return m[1] + set + " " + m[2]
+		g.grow(len(set) + 200)
+		if m[3] == `"^"` || m[3] == `"^/"` || m[3] == "^" {
+			return m[1] + set + " " + m[2]
+		}
+		// only when the rewrite fires: the protection of its target must not replace the one of any other address
+		if m[1] == "" {
+			return "if ($uri ~ " + m[3] + ") { " + set + " }\n" + l
+		}
+		c := ifHeadRe.FindStringSubmatch(m[1])
+		if c == nil {
+			return l
+		}
+		return c[1] + "set $hp_at 0;\n" + c[1] + "if (" + c[2] + ") { set $hp_at 1; }\n" + c[1] + "if ($uri !~ " + m[3] + ") { set $hp_at 0; }\n" +
+			c[1] + "if ($hp_at = 1) { " + set + " }\n" + l
 	})
+}
+
+// authed reports that a fixed target is behind a password.
+func (g *gen) authed(tgt string) bool {
+	p, _, _ := strings.Cut(tgt, "?")
+	if len(g.authTab) == 0 || strings.Contains(p, "$") {
+		return false
+	}
+	set, ok := authFor(g.authTab, p)
+	return ok && set != "set $hp_auth off;"
 }
 
 // authFor replays the protection steps for a fixed $uri; ok is false when a condition is not a plain $uri regex.
@@ -4297,7 +4739,7 @@ func uriCondStatic(c ncond, uri string) (match, ok bool) {
 	if m[2] == "*" {
 		re = "(?i)" + re
 	}
-	x, err := regexp.Compile(re)
+	x, err := rxCompile(re)
 	if err != nil {
 		return false, false
 	}
@@ -4337,9 +4779,9 @@ func (g *gen) okHeader(name, val string, always, ngx bool, file string, line int
 		v = fmt.Sprintf("hp_ho%d", len(g.okVars)+1) // own counter: the numbering of other variables stays
 		g.okVars[k] = v
 		var b strings.Builder
-		fmt.Fprintf(&b, "# %s:%d: Header %s как у Apache: ответы PHP с любым кодом, свои ответы сервера — только 2xx", file, line, name)
+		fmt.Fprintf(&b, "# %s:%d: Header %s as in Apache: PHP responses with any code, the server's own responses only 2xx", file, line, name)
 		if notModifiedHdrs[strings.ToLower(name)] {
-			b.WriteString(" и 304")
+			b.WriteString(" and 304")
 		}
 		fmt.Fprintf(&b, "\nmap $upstream_status:$status $%s {\n", v)
 		ok := "2.."

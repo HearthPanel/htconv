@@ -2,7 +2,7 @@
 // First paint: the style sheet goes into the pages, and the header's language list is in the HTML (no shift on start).
 import { describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
-import { inlineCss, localize, renderHtml } from '../html-plugin.ts'
+import { inlineCss, localize, lowPriorityScripts, renderHtml } from '../html-plugin.ts'
 
 const cfg = { base: '/preview/', index: false }
 const asset = (fileName: string, source: string) => ({ type: 'asset', fileName, source })
@@ -39,5 +39,15 @@ describe('language list in the header', () => {
     expect(en).toContain('<select id="lang" class="lang-select"><option value="en" selected>English</option><option value="ru">Русский</option></select>')
     const ru = localize(en, 'ru', cfg)
     expect(ru).toContain('<select id="lang" class="lang-select"><option value="en">English</option><option value="ru" selected>Русский</option></select>')
+  })
+})
+
+describe('scripts do not hold the first paint', () => {
+  it('module script and modulepreload get fetchpriority="low", once', () => {
+    const html = '<script type="module" crossorigin src="/assets/index-a.js"></script>\n<link rel="modulepreload" crossorigin href="/assets/site-b.js">'
+    const low = lowPriorityScripts(html)
+    expect(low).toBe('<script type="module" fetchpriority="low" crossorigin src="/assets/index-a.js"></script>\n<link rel="modulepreload" fetchpriority="low" crossorigin href="/assets/site-b.js">')
+    expect(lowPriorityScripts(low)).toBe(low)
+    expect(lowPriorityScripts('<script type="application/ld+json">{}</script><script>x</script>')).toBe('<script type="application/ld+json">{}</script><script>x</script>')
   })
 })

@@ -37,8 +37,8 @@ requested without a trailing `/` gets a 301 to the `/` URL from mod_dir:
 # .ht* files are denied, as in Apache by default
 if ($uri ~ "/\\.ht[^/]*$") { return 403; }
 # directory without a trailing “/”: rule redirects still apply, but mod_dir replaces the result of an internal rewrite with a 301 to the “/” URL (with DirectorySlash Off — 403 unless rules rewrote the URL)
-set $hp_dsu "${request_uri}/";
-if ($request_uri ~ "^([^?]*)\?(.*)$") { set $hp_dsu "$1/?$2"; }
+set $hp_dsu "/";
+if ($request_uri ~ "^[/\\\\]*([^?]*)(\\?.*)?$") { set $hp_dsu "/$1/$2"; }
 set $hp_dsl 1;
 if ($uri ~ "/$") { set $hp_dsl 0; }
 if (!-d $request_filename) { set $hp_dsl 0; }
@@ -82,8 +82,8 @@ check it against `SHA256SUMS` and put `htconv` somewhere in your `PATH`:
 
 ```sh
 sha256sum -c SHA256SUMS --ignore-missing
-tar -xzf htconv-0.3.2-linux-amd64.tar.gz
-sudo install htconv-0.3.2-linux-amd64/htconv /usr/local/bin/
+tar -xzf htconv-0.4.0-linux-amd64.tar.gz
+sudo install htconv-0.4.0-linux-amd64/htconv /usr/local/bin/
 ```
 
 Or build it with Go 1.27+:
@@ -129,6 +129,7 @@ The output of `--to nginx` is a set of directives for the `server { }` block of 
 | `--php-pass ADDR` | `fastcgi_pass` of the site's PHP (e.g. `unix:/run/php/php.sock`): rules that rewrite to `index.php/path` get their own location with `PATH_INFO`; without it they are listed in notes |
 | `--front /index.php` | the site's front controller: a matching `FallbackResource` is not converted |
 | `--panel-auth` | password protection is configured elsewhere (a hosting panel): `AuthType` / `AuthUserFile` go to notes only |
+| `--own-root DIR` | the directory of a site that works on this server (`/srv/www/site`): an `AuthUserFile` inside it is used as is, without a note |
 | `--header-inherit-merge` | nginx → apache: the source nginx has `add_header_inherit merge` |
 | `--builtin-location REGEX` | nginx → apache: a regex location of the source server outside the converted text, e.g. `'\.php$'` (repeatable) |
 | `--layout single\|dirs` | nginx → apache: one root `.htaccess` (default) or one per directory |
@@ -143,7 +144,7 @@ The output of `--to nginx` is a set of directives for the `server { }` block of 
 `name`, the command line messages (`cli`) and the notes (`notes`, keyed by the catalog `webrules/i18n/messages.json`).
 To add a language, copy `en.json` to `<lang>.json`, translate the values (keep `%s`, `%d`, `%q` and `{0}`, `{1}` …)
 and run `go test ./webrules/i18n`: it checks that every message is translated and the placeholders match. A message
-without a translation stays in the source language, Russian; in `--json` the note keeps its original in `src`.
+without a translation stays in the source language, English; in `--json` the note keeps its original in `src`.
 
 ## Requirements
 
@@ -161,6 +162,12 @@ htconv is young. Everything below is reported in a note when it occurs, but it i
 - **Context.** The input is `.htaccess` or nginx `server`-level directives. `httpd.conf`, `<VirtualHost>`,
   `<Directory>` and the nginx `http` level are not read. nginx directives that `.htaccess` cannot hold (`proxy_pass`,
   `fastcgi_*`, `limit_req`, timeouts, buffers, `gzip_comp_level` and other compression settings) go to notes.
+- **Symbolic links.** A directory is read without following links. A link with an `.htaccess` behind it gets a note:
+  Apache applies those rules, nginx will not until they are converted separately.
+- **Access rules in `.htaccess`.** From nginx, denials become rewrite rules of the root `.htaccess`. A folder whose own
+  `.htaccess` has `RewriteEngine On` does not get them: repeat them there. If the nginx rules ran only some scripts
+  (`location ~ ^/index\.php`), Apache still runs every `.php` file. Notes say both.
+- **Size.** Rules that grow past 8 MB or take too many steps are not converted: the result closes the site (403).
 - **mod_headers.** `Header echo` and `edit`, `edit*`, `merge`, `setifempty` that depend on request headers;
   `RequestHeader`; formats other than `%{NAME}i`, `%{NAME}e` and `%%` (`%t`, `%D`). For PHP the note on
   `RequestHeader set|unset` gives the `fastcgi_param HTTP_…` line to paste; the note on
@@ -175,14 +182,14 @@ htconv is young. Everything below is reported in a note when it occurs, but it i
   the `[P]` (proxy) and `[H]` (handler) flags; `[N]` loops; `TIME_*` conditions; `REDIRECT_*` variables that only
   exist after an internal redirect.
 - **Conditions that cannot be converted.** A `RewriteRule` whose `RewriteCond` cannot be converted is not converted
-  at all, with a note: dropping the condition would make the rule fire wider than the original (a redirect or `[F]`
-  for every request). Integer comparisons `-eq`, `-ne`, `-lt`, `-le`, `-gt`, `-ge` are converted into regular
-  expressions over the value, with Apache's reading of the number (leading spaces and sign, digits up to the first
-  other character, `0` for a value without digits); the number is written right after the operator, `-gt10`, as
-  Apache requires (`-gt 10` makes Apache answer 500 for the whole directory, so htconv refuses it too). Limits are
-  up to 9 digits; a value with more significant digits matches neither the comparison nor its negation, where Apache
-  would wrap the number around. Comparisons with a variable on the right side (`-gt%{ENV:LIMIT}`) are not
-  converted.
+  at all, with a note: dropping the condition would make the rule fire wider than the original. A denial (`[F]`,
+  `[G]`) is the exception: it works without the condition, unless it would close the whole site. Integer comparisons
+  `-eq`, `-ne`, `-lt`, `-le`, `-gt`, `-ge` are converted into regular expressions over the value, with Apache's
+  reading of the number (leading spaces and sign, digits up to the first other character, `0` for a value without
+  digits); the number is written right after the operator, `-gt10`, as Apache requires (`-gt 10` makes Apache answer
+  500 for the whole directory, so htconv refuses it too). Limits are up to 9 digits; a value with more significant
+  digits matches neither the comparison nor its negation, where Apache would wrap the number around. Comparisons
+  with a variable on the right side (`-gt%{ENV:LIMIT}`) are not converted.
 - **nginx → `.htaccess`.** `map` blocks with `hostnames`, `include` or captures in values (plain `map` blocks are
   converted into `RewriteRule … [E=…]`, including the ones written from `RewriteMap`; a table of more than 200 keys
   gets a note, since Apache checks every rule on each request); `$request_time` and similar variables that Apache has no equivalent for;

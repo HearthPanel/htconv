@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Interface dictionaries: src/i18n/locales/<lang>.json, flat keys "section.name". English is the main and fallback language:
-// a key missing from a language's dictionary is taken from English. New language: a dictionary file + a line in LANGS.
+// a key missing from a language's dictionary is taken from English. New language: a dictionary file (with "lang.name",
+// the language's own name for the switch) + a line in LANGS.
 
 import en from './locales/en.json'
 import ru from './locales/ru.json'
@@ -8,8 +9,8 @@ import ru from './locales/ru.json'
 export type Dict = Record<string, string>
 
 export const LANGS: { code: string; name: string; dict: Dict }[] = [
-  { code: 'en', name: 'English', dict: en },
-  { code: 'ru', name: 'Русский', dict: ru },
+  { code: 'en', name: en['lang.name'], dict: en },
+  { code: 'ru', name: ru['lang.name'], dict: ru },
 ]
 
 export const DEFAULT_LANG = 'en'

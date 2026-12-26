@@ -114,7 +114,7 @@ type ctBranch struct {
 // value is one branch, the keys before it its exclusions. An exact key before it is left out when none of the run's
 // keys could match its text. canon gives a value's canonical form (expires: the lifetime in seconds), which is also
 // the branch's val.
-func ctBranches(m *vmap, canon func(string) string) ([]ctBranch, bool) {
+func (c *acv) ctBranches(m *vmap, canon func(string) string) ([]ctBranch, bool) {
 	ks := ctOrder(m, canon)
 	var bs []ctBranch
 	for i := 0; i < len(ks); {
@@ -124,6 +124,7 @@ func ctBranches(m *vmap, canon func(string) string) ([]ctBranch, bool) {
 		}
 		var neg []vkey
 		for _, e := range ks[:i] {
+			c.spend(100)
 			if !e.re && !slices.ContainsFunc(ks[i:j], func(p vkey) bool {
 				f, ok := ctMatch(p)
 				return !ok || p.re && !p.nc || f(e.key)
@@ -149,6 +150,7 @@ func ctBranches(m *vmap, canon func(string) string) ([]ctBranch, bool) {
 			if !ok {
 				return nil, false
 			}
+			c.grow(len(s))
 			parts = append(parts, s)
 		}
 		bs[i].cond = strings.Join(parts, " && ")
@@ -163,7 +165,7 @@ func (c *acv) ctHeader(x NDirective, pre, act, e string) bool {
 	if m == nil || strings.Contains(m.def, "$") || slices.ContainsFunc(m.keys, func(k vkey) bool { return strings.Contains(k.val, "$") }) {
 		return false
 	}
-	bs, ok := ctBranches(m, func(v string) string { return v })
+	bs, ok := c.ctBranches(m, func(v string) string { return v })
 	if !ok {
 		return false
 	}
@@ -180,6 +182,7 @@ func (c *acv) ctHeader(x NDirective, pre, act, e string) bool {
 		if ex != "" {
 			s += " " + aq(ex)
 		}
+		c.grow(len(s))
 		c.other = append(c.other, s)
 	}
 	return true
@@ -266,7 +269,7 @@ func (c *acv) ctExpires(x NDirective, a string, mod bool) bool {
 		}
 		return canon(m.def)
 	}
-	bs, ok := ctBranches(m, canon)
+	bs, ok := c.ctBranches(m, canon)
 	if !ok {
 		return false
 	}
@@ -348,12 +351,12 @@ func (c *acv) ctExpires(x NDirective, a string, mod bool) bool {
 		tmpl = tmpl || v != def && v != "off" && v != "epoch" && k.re && !ctTypeRe.MatchString(ctLiteral(k))
 	}
 	if off {
-		c.note(x.Line, "expires $%s: значение off для отдельных типов не переводится — у mod_expires нет «off» по типу, "+
-			"такие ответы получат срок по умолчанию", strings.Trim(a[1:], "{}"))
+		c.note(x.Line, "expires $%s: off for individual types is not converted — mod_expires has no per-type "+
+			"“off”, so such responses get the default lifetime", strings.Trim(a[1:], "{}"))
 	}
 	if tmpl {
-		c.note(x.Line, "expires $%s: ключи-шаблоны map переведены в ExpiresByType по таблице типов nginx — у ответа с другим "+
-			"подходящим типом (например, от приложения) срока из этого ключа не будет", strings.Trim(a[1:], "{}"))
+		c.note(x.Line, "expires $%s: the map's pattern keys became ExpiresByType by nginx's type table — a response "+
+			"with another matching type (from the application, say) does not get this key's lifetime", strings.Trim(a[1:], "{}"))
 	}
 	return true
 }

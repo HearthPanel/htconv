@@ -5,21 +5,27 @@ package i18n
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"reflect"
-	"regexp"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/HearthPanel/htconv/webrules/i18n/catalog"
 )
 
 // The catalog must match the core sources: run "go generate" in this package after changing a message.
 func TestCatalogUpToDate(t *testing.T) {
-	msgs, err := catalog.Extract("..")
+	have, err := os.ReadFile("messages.json")
 	if err != nil {
 		t.Fatal(err)
 	}
-	have, err := os.ReadFile("messages.json")
+	var prev []catalog.Message
+	if err := json.Unmarshal(have, &prev); err != nil {
+		t.Fatal(err)
+	}
+	msgs, err := catalog.Extract(prev, "..")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -37,43 +43,44 @@ func TestDictionaries(t *testing.T) {
 
 func TestText(t *testing.T) {
 	for _, c := range []struct{ in, want string }{
-		{"AddType text/html .html .htm — типы и обработчики задаёт сервер назначения: проверьте вручную",
-			"AddType text/html .html .htm — types and handlers are set by the destination server: check manually"},
-		{"map $hp_map0 на 250 ключей: в .htaccess это 250 правил, и Apache проверяет их все на каждом запросе; для большой таблицы быстрее RewriteMap в настройках виртуального хоста (в .htaccess его объявлять нельзя)",
-			"map $hp_map0 with 250 keys: in .htaccess this is 250 rules, and Apache checks all of them on every request; for a large table RewriteMap in the virtual host configuration is faster (it cannot be declared in .htaccess)"},
-		{"map $hp_x на 201 ключ: в .htaccess это 202 правила, и Apache проверяет их все на каждом запросе; для большой таблицы быстрее RewriteMap в настройках виртуального хоста (в .htaccess его объявлять нельзя)",
-			"map $hp_x with 201 keys: in .htaccess this is 202 rules, and Apache checks all of them on every request; for a large table RewriteMap in the virtual host configuration is faster (it cannot be declared in .htaccess)"},
-		{"map $hp_x на 1 ключ: в .htaccess это 2 правила, и Apache проверяет их все на каждом запросе; для большой таблицы быстрее RewriteMap в настройках виртуального хоста (в .htaccess его объявлять нельзя)",
-			"map $hp_x with 1 key: in .htaccess this is 2 rules, and Apache checks all of them on every request; for a large table RewriteMap in the virtual host configuration is faster (it cannot be declared in .htaccess)"},
-		{"no cyrillic", "no cyrillic"},
+		{"AddType text/html .html: already in nginx mime.types — the line is not needed",
+			"AddType text/html .html: уже есть в mime.types nginx — строка не нужна"},
+		{"map $hp_map0 with 250 keys: in .htaccess this is 251 rules, and Apache checks all of them on every request; for a large table RewriteMap in the virtual host configuration is faster (it cannot be declared in .htaccess)",
+			"map $hp_map0 на 250 ключей: в .htaccess это 251 правило, и Apache проверяет их все на каждом запросе; для большой таблицы быстрее RewriteMap в настройках виртуального хоста (в .htaccess его объявлять нельзя)"},
+		{"map $hp_x with 201 keys: in .htaccess this is 202 rules, and Apache checks all of them on every request; for a large table RewriteMap in the virtual host configuration is faster (it cannot be declared in .htaccess)",
+			"map $hp_x на 201 ключ: в .htaccess это 202 правила, и Apache проверяет их все на каждом запросе; для большой таблицы быстрее RewriteMap в настройках виртуального хоста (в .htaccess его объявлять нельзя)"},
+		{"map $hp_x with 1 key: in .htaccess this is 2 rules, and Apache checks all of them on every request; for a large table RewriteMap in the virtual host configuration is faster (it cannot be declared in .htaccess)",
+			"map $hp_x на 1 ключ: в .htaccess это 2 правила, и Apache проверяет их все на каждом запросе; для большой таблицы быстрее RewriteMap в настройках виртуального хоста (в .htaccess его объявлять нельзя)"},
+		{"RewriteRule: -F (subrequest) converted as -f", "RewriteRule: -F (подзапрос) переведён как -f"},
 	} {
-		got, ok := Text(c.in, "en")
+		got, ok := Text(c.in, "ru")
 		if got != c.want || !ok {
 			t.Errorf("Text(%q)\n got %q %v\nwant %q", c.in, got, ok, c.want)
 		}
+		if got, ok := Text(c.in, Source); got != c.in || !ok {
+			t.Errorf("source language changed the text: %q", got)
+		}
 	}
-	if got, ok := Text("RewriteCond %{REQUEST_FILENAME} -l не переводится", "en"); !ok || regexp.MustCompile(`[а-я]`).MatchString(got) {
-		t.Errorf("templated note: %q %v", got, ok)
-	}
-	if got, ok := Text("что-то совсем новое", "en"); ok || got != "что-то совсем новое" {
+	if got, ok := Text("something entirely new", "ru"); ok || got != "something entirely new" {
 		t.Errorf("unknown text: %q %v", got, ok)
 	}
-	if got, _ := Text("ключей", "ru"); got != "ключей" {
-		t.Errorf("source language changed the text: %q", got)
+	// a language without a dictionary keeps the source text
+	if got, ok := Text("-F (subrequest) converted as -f", "xx"); got != "-F (subrequest) converted as -f" || !ok {
+		t.Errorf("no dictionary: %q %v", got, ok)
 	}
-	// a language without a dictionary falls back to English
-	if got, _ := Text("ключей", "xx"); got != "keys" {
-		t.Errorf("fallback: %q", got)
+	// punctuation alone is no message: "a: b" stays and is not reported as translated
+	if got, ok := Text("foo: bar", "ru"); got != "foo: bar" || ok {
+		t.Errorf("no message: %q %v", got, ok)
 	}
 }
 
 func TestOutput(t *testing.T) {
-	in := "location / {\n    # ключей\n    return 403;\n}\n"
-	if got := Output(in, "en"); got != "location / {\n    # keys\n    return 403;\n}\n" {
+	in := "location / {\n    # -F (subrequest) converted as -f\n    # ($1)\n    return 403;\n}\n"
+	if got := Output(in, "ru"); got != "location / {\n    # -F (подзапрос) переведён как -f\n    # ($1)\n    return 403;\n}\n" {
 		t.Errorf("Output: %q", got)
 	}
-	if got := Output(in, "ru"); got != in {
-		t.Errorf("Output ru: %q", got)
+	if got := Output(in, "en"); got != in {
+		t.Errorf("Output en: %q", got)
 	}
 }
 
@@ -153,5 +160,40 @@ func TestPluralForm(t *testing.T) {
 		if got := pluralForm(c.forms, c.n); got != c.want {
 			t.Errorf("%v %s: %s, want %s", c.forms, c.n, got, c.want)
 		}
+	}
+}
+
+// A line of a quoted nginx value that looks like a comment stays as it is: the translation could close the quote.
+func TestOutputInsideQuotes(t *testing.T) {
+	const msg = "# a b: Apache matches file extensions one at a time, so the double \" \"; location /z/ { } #\" \" matches no file — the line does nothing"
+	for _, in := range []string{
+		"add_header X-A \"v\n" + msg + "\n#\";\n",
+		"add_header X-A 'v\\'\n" + msg + "\n#';\n",
+		"if ($a = \"b\") { return 403; }\nadd_header X ${a}\"b 'c\n" + msg + "\n';\n}\n",
+	} {
+		if got := Output(in, "ru"); got != in {
+			t.Errorf("%q\n→ %q", in, got)
+		}
+	}
+	// a comment after such a value, a quote inside a word or a comment, and .htaccess
+	const plain = "# -F (subrequest) converted as -f\n"
+	for _, in := range []string{"add_header X \"a\nb\";\n# it's\nset $a it's;\n", "# it's\nHeader set X \"it's\"\nHeader set Y a'b\nRewriteRule 'a\n"} {
+		if got := Output(in+plain, "ru"); !strings.HasPrefix(got, in) || strings.HasSuffix(got, plain) {
+			t.Errorf("the comment is not translated:\n%s", got)
+		}
+	}
+}
+
+// Many ": " in a name take bounded time.
+func TestTextManySeparators(t *testing.T) {
+	var b strings.Builder
+	for i := range 1500 {
+		fmt.Fprintf(&b, "p%d: ", i)
+	}
+	b.WriteString("the PHP handler is set by the target server")
+	start := time.Now()
+	Text(b.String(), "ru")
+	if d := time.Since(start); d > 10*time.Second {
+		t.Errorf("%v", d)
 	}
 }

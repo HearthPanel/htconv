@@ -27,10 +27,10 @@ func TestToApacheWordPress(t *testing.T) {
 func TestToApacheNoIfModule(t *testing.T) {
 	r := toA(t, `if ($http_user_agent ~ bad) { return 403; }`, ApacheOptions{})
 	if !strings.HasPrefix(r.Text, noIfModule+"RewriteEngine On\n") || strings.Contains(r.Text, "\n<IfModule") {
-		t.Fatalf("нет пояснения перед RewriteEngine или есть обёртка:\n%s", r.Text)
+		t.Fatalf("no explanation before RewriteEngine, or a wrapper is present:\n%s", r.Text)
 	}
 	if r := toA(t, `error_page 404 /404.html;`, ApacheOptions{}); strings.Contains(r.Text, "mod_rewrite") {
-		t.Fatalf("пояснение без правил rewrite:\n%s", r.Text)
+		t.Fatalf("explanation without rewrite rules:\n%s", r.Text)
 	}
 }
 
@@ -40,7 +40,7 @@ if ($https = "") { return 301 https://$host$request_uri; }
 rewrite ^/old/(.*)$ /new/$1 permanent;
 rewrite ^/p/([0-9]+)$ /index.php?p=$1 last;
 return 302 /x;`, ApacheOptions{})
-	has(t, r, "RewriteCond %{HTTP_HOST} =www.example.com", "RewriteRule ^ https://example.com%{ENV:hp_request_path} [R=301,L,NE]",
+	has(t, r, `RewriteCond %{HTTP_HOST} ^www\.example\.com\.?(?::\d+)?$ [NC]`, "RewriteRule ^ https://example.com%{ENV:hp_request_path} [R=301,L,NE]",
 		`RewriteCond %{THE_REQUEST} ^\S+\s+(?:https?://[^/]+)?([^?\s]*) [NC]`, "RewriteRule ^ - [E=hp_request_path:%1]",
 		"RewriteCond %{HTTPS} !=on", "RewriteRule ^old/(.*)$ /new/$1 [R=301,L,NE]", "[L,E=HP_SRV:1,QSA]",
 		"RewriteCond %{ENV:REDIRECT_HP_SRV} !=1", "RewriteRule ^ /x [R=302,L,NE,QSD]")
@@ -100,17 +100,17 @@ location /c/ { charset koi8-r; }`, ApacheOptions{})
 	has(t, r, "<IfModule mod_deflate.c>\n    AddOutputFilterByType DEFLATE text/html text/css\n</IfModule>")
 	hasNot(t, r, "gzip", "access_log")
 	hasNote(t, r, "AuthUserFile")
-	hasNote(t, r, "charset в location /c/ → AddDefaultCharset в корневом .htaccess внутри <If>")
+	hasNote(t, r, "charset in location /c/ → AddDefaultCharset in the root .htaccess inside <If>")
 	for _, x := range r.Notes {
-		if strings.Contains(x.Text, "сжатие") {
-			t.Errorf("заметка о сжатии при переведённом gzip: %v", x)
+		if strings.Contains(x.Text, "compression") {
+			t.Errorf("compression note although gzip is converted: %v", x)
 		}
 	}
 	// gzip in a location is still a note; gzip_types * compresses every type
 	r = toA(t, "gzip on;\ngzip_types *;\ngzip_comp_level 6;\nlocation /a/ { gzip off; }", ApacheOptions{})
 	has(t, r, "    SetOutputFilter DEFLATE")
-	hasNote(t, r, "сжатие")
-	hasNote(t, r, "gzip_comp_level: у mod_deflate настраивается сервером")
+	hasNote(t, r, "response compression is set by the target server")
+	hasNote(t, r, "gzip_comp_level: in mod_deflate this is set by the server")
 }
 
 func TestToApacheVariables(t *testing.T) {
@@ -124,7 +124,7 @@ rewrite ^/s$ /search.php$is_args$args break;`, ApacheOptions{})
 		`RewriteRule ^ - [E=hp_v_host:%{HTTP_HOST}]`, `Header always add X-Host %{hp_v_host}e "expr=(%{REQUEST_STATUS} =~ /^(20[0146]|30[1-478])$/) && -n %{ENV:hp_v_host}"`, `"%{User-Agent}i 50%%"`)
 	// Captures come before the rules.
 	if strings.Index(r.Text, "hp_arg_lang:%1") > strings.Index(r.Text, "=en") {
-		t.Errorf("захват после использования:\n%s", r.Text)
+		t.Errorf("capture after use:\n%s", r.Text)
 	}
 }
 
@@ -134,7 +134,7 @@ valid_referers none blocked server_names *.example.com example.org/pics/ ~\.goog
 if ($invalid_referer) { return 403; }
 }`, ApacheOptions{})
 	has(t, r, "E=invalid_referer:1", "RewriteCond %{HTTP_REFERER} ^$", "RewriteCond %{HTTP_REFERER} !^https?:// [NC,NV]",
-		`RewriteCond %{HTTP_REFERER}#%{HTTP_HOST} ^https?://([^/:#]+)[^#]*#\1(?::[0-9]+)?$ [NC,NV]`,
+		`RewriteCond %{HTTP_REFERER}#%{HTTP_HOST} ^https?://([^/:#]+)(?:[/:][^#]*)?#\1(?::[0-9]+)?$ [NC,NV]`,
 		`^https?://[^/:]*\.example\.com(?:[:/]|$)`, `^https?://example\.org/pics/`, `^https?://.*(?:\.google\.)`,
 		"RewriteCond %{ENV:invalid_referer} !=0")
 	hasNote(t, r, "server_names")
@@ -146,7 +146,7 @@ proxy_pass http://127.0.0.1:3000;
 limit_req zone=one;
 location /a/ { location /a/b/ { return 403; } }
 return 200 "ok";`, ApacheOptions{})
-	for _, s := range []string{"корень сайта", "проксирование", "частоты", "вложенный location", "с текстом"} {
+	for _, s := range []string{"the document root", "proxying", "request rate limiting", "a nested location", "with a response text"} {
 		hasNote(t, r, s)
 	}
 }
@@ -159,7 +159,7 @@ func TestNginxTimeSize(t *testing.T) {
 	}
 	for _, s := range []string{"", "1x", "d"} {
 		if _, err := nginxTime(s); err == nil {
-			t.Errorf("%q: ждём ошибку", s)
+			t.Errorf("%q: want an error", s)
 		}
 	}
 	if n, _ := nginxSize("1g"); n != 1<<30 {
@@ -175,11 +175,11 @@ func TestRoundTripWordPress(t *testing.T) {
 	n := conv(t, Options{}, "/", wordpress)
 	r := toA(t, n.Text, ApacheOptions{})
 	if len(r.Text) == 0 {
-		t.Fatalf("пусто; nginx:\n%s\nзаметки: %v", n.Text, r.Notes)
+		t.Fatalf("empty; nginx:\n%s\nnotes: %v", n.Text, r.Notes)
 	}
 	has(t, r, "/index.php")
 	for _, x := range r.Notes {
-		t.Logf("заметка: %v", x)
+		t.Logf("note: %v", x)
 	}
 }
 
@@ -195,14 +195,14 @@ location ~ \.txt$ { charset utf-8; }
 location /dl/ { client_max_body_size 1g; }`, ApacheOptions{BuiltinRegex: []string{`\.php$`}})
 	has(t, r,
 		`<If "%{REQUEST_URI} =~ m#^/admin/ping$#">`+"\n    # nginx:3\n    Require all granted",
-		`<If "!(%{REQUEST_URI} =~ m#^/admin/ping$#) && %{REQUEST_URI} =~ m#^/admin/# && !(%{REQUEST_URI} =~ m#^/admin/open/#) && !(%{REQUEST_URI} =~ m#\.txt$# || %{REQUEST_URI} =~ m#\.php$#)">`,
+		`<If "!(%{REQUEST_URI} =~ m#^/admin/ping$#) && %{REQUEST_URI} =~ m#^/admin/# && !(%{REQUEST_URI} =~ m#^/admin/open/# && %{REQUEST_URI} !~ m#\.(?:php\d?|phtml|phar)/#i) && !(%{REQUEST_URI} =~ m#\.txt$# && %{REQUEST_URI} !~ m#\.(?:php\d?|phtml|phar)/#i || %{REQUEST_URI} =~ m#\.php$#)">`,
 		"    AuthName Admin\n    AuthUserFile /etc/admin.pw\n    Require valid-user",
-		`<If "!(%{REQUEST_URI} =~ m#^/admin/ping$#) && !(%{REQUEST_URI} =~ m#^/files/#) && %{REQUEST_URI} =~ m#\.txt$#">`,
+		`<If "!(%{REQUEST_URI} =~ m#^/admin/ping$#) && !(%{REQUEST_URI} =~ m#^/files/#) && %{REQUEST_URI} =~ m#\.txt$# && %{REQUEST_URI} !~ m#\.(?:php\d?|phtml|phar)/#i">`,
 		`<If "!(%{REQUEST_URI} =~ m#^/admin/ping$#) && %{REQUEST_URI} =~ m#^/files/#">`+"\n    # nginx:6\n    Options +Indexes",
 		"LimitRequestBody 1073741824")
-	hasNote(t, r, "auth_basic в location /admin/open/ → Require all granted")
+	hasNote(t, r, "auth_basic in location /admin/open/ → Require all granted")
 	if r.Files != nil {
-		t.Errorf("без Split файлов подкаталогов быть не должно: %v", r.Files)
+		t.Errorf("without Split there must be no subdirectory files: %v", r.Files)
 	}
 }
 
@@ -218,25 +218,25 @@ rewrite ^/old$ /new last;`
 	got := r.Files["private/.htaccess"]
 	for _, want := range []string{"AuthType Basic", "AuthName P", "AuthUserFile /etc/pw", "Require valid-user", "Options +Indexes"} {
 		if !strings.Contains(got, want) {
-			t.Errorf("private/.htaccess без %q:\n%s", want, got)
+			t.Errorf("private/.htaccess without %q:\n%s", want, got)
 		}
 	}
 	if strings.Contains(got, "Rewrite") {
-		t.Errorf("rewrite в подкаталоге: %s", got)
+		t.Errorf("rewrite in a subdirectory: %s", got)
 	}
 	if _, ok := r.Files["a/b/.htaccess"]; !ok {
-		t.Errorf("нет a/b/.htaccess: %v", r.Files)
+		t.Errorf("no a/b/.htaccess: %v", r.Files)
 	}
 	for _, f := range []string{"a/.htaccess", "up/.htaccess", "x/.htaccess"} {
 		if _, ok := r.Files[f]; ok {
-			t.Errorf("%s не должен появиться: внутри есть location, перехват регулярным или не каталог", f)
+			t.Errorf("%s must not appear: it has a nested location, a regex capture or is not a directory", f)
 		}
 	}
 	has(t, r, `<If "%{REQUEST_URI} =~ m#^/a/# && !(%{REQUEST_URI} =~ m#^/a/b/#)">`, "RewriteRule ^old$ /new")
-	hasNote(t, r, "внутри есть location /a/b/")
-	hasNote(t, r, "регулярный location \\.php$ может перехватить")
-	hasNote(t, r, "путь location не каталог")
-	hasNote(t, r, "→ Options +Indexes в private/.htaccess")
+	hasNote(t, r, "it contains a location /a/b/")
+	hasNote(t, r, "regex location \\.php$ may capture")
+	hasNote(t, r, "the location path is not a directory")
+	hasNote(t, r, "→ Options +Indexes in private/.htaccess")
 }
 
 // try_files … @name runs the named location's rules when no file exists; error_page 404 = @name in a location
@@ -245,12 +245,12 @@ func TestToApacheNamedFallback(t *testing.T) {
 	r := toA(t, `location / { try_files $uri @rewrite; }
 location @rewrite { rewrite ^/(.*)$ /index.php?q=$1; }`, ApacheOptions{})
 	has(t, r, "RewriteCond %{REQUEST_FILENAME} -f", "RewriteRule ^(.*)$ /index.php?q=$1")
-	hasNot(t, r, "не переводится")
+	hasNot(t, r, "not converted")
 	r = toA(t, `location / { index index.php; error_page 404 = @ee; }
 location @ee { rewrite ^(.*) /index.php?$1 last; }`, ApacheOptions{})
 	has(t, r, "RewriteCond %{REQUEST_FILENAME} -d", "RewriteRule ^ /index.php?%1 [L,E=HP_SRV:1,QSA]")
-	if !strings.Contains(notesText(r), "переведён как try_files $uri $uri/ @ee") {
-		t.Fatalf("нет заметки о замене error_page:\n%s", notesText(r))
+	if !strings.Contains(notesText(r), "converted as try_files $uri $uri/ @ee") {
+		t.Fatalf("no note about the error_page replacement:\n%s", notesText(r))
 	}
 }
 
@@ -260,7 +260,7 @@ func TestToApacheDirectorySlash(t *testing.T) {
 location /docs/ { try_files $uri $uri/ =404; }`, ApacheOptions{})
 	has(t, r, "DirectorySlash Off", "RewriteRule [^/]$ %{REQUEST_URI}/ [R=301,L]")
 	if strings.Count(r.Text, "[R=301,L]") != 2 {
-		t.Fatalf("ждали два правила 301 для каталога (try_files $uri/ и общее):\n%s", r.Text)
+		t.Fatalf("want two 301 rules for a directory (try_files $uri/ and the common one):\n%s", r.Text)
 	}
 	r = toA(t, `location / { try_files $uri $uri/ /index.php?$args; }`, ApacheOptions{})
 	hasNot(t, r, "DirectorySlash", "R=301")
@@ -305,12 +305,12 @@ func TestToApacheIndex(t *testing.T) {
 	r = toA(t, "location / { index doku.php; try_files $uri $uri/ /doku.php; }", ApacheOptions{})
 	has(t, r, "DirectoryIndex doku.php")
 	for _, n := range r.Notes {
-		if strings.Contains(n.Text, "index не переводится") {
-			t.Errorf("заметка: %v", n)
+		if strings.HasPrefix(n.Text, "index") && strings.Contains(n.Text, "not converted") {
+			t.Errorf("note: %v", n)
 		}
 	}
 	r = toA(t, "index $x.html;", ApacheOptions{})
-	hasNote(t, r, "имена с переменными")
+	hasNote(t, r, "names with variables")
 }
 
 func TestToApacheBuiltinMissingScript(t *testing.T) {
@@ -322,7 +322,7 @@ func TestToApacheBuiltinMissingScript(t *testing.T) {
 func TestToApacheTryFilesRelative(t *testing.T) {
 	r := toA(t, "location / { try_files $uri $uri/ index.php; }", ApacheOptions{})
 	has(t, r, "RewriteRule ^ - [R=404]")
-	hasNote(t, r, "без «/» в начале")
+	hasNote(t, r, "without a leading “/”")
 }
 
 func TestToApacheUnknownStatus(t *testing.T) {
@@ -334,7 +334,7 @@ func TestToApacheUnknownStatus(t *testing.T) {
 	has(t, r, "[R=500]")
 	hasNot(t, r, "R=444")
 	hasNot(t, r, "R=499")
-	hasNote(t, r, "код 499 Apache не знает")
+	hasNote(t, r, "Apache does not know code 499")
 }
 
 func TestToApacheCharsetTypes(t *testing.T) {
@@ -349,7 +349,7 @@ func TestToApacheCharsetTypes(t *testing.T) {
 		}
 	}
 	r = toA(t, "charset utf-8; charset_types text/css;", ApacheOptions{})
-	hasNote(t, r, "без text/plain")
+	hasNote(t, r, "without text/plain")
 }
 
 func TestParseNginxBackslashes(t *testing.T) {
@@ -368,8 +368,8 @@ func TestToApacheErrorPageEquals(t *testing.T) {
 	r := toA(t, "error_page 404 403 = /errors/404.php;\nerror_page 500 =200 /e.html;", ApacheOptions{})
 	has(t, r, "ErrorDocument 404 /errors/404.php", "ErrorDocument 403 /errors/404.php")
 	hasNot(t, r, "ErrorDocument =", "ErrorDocument 500")
-	hasNote(t, r, "код ответа даёт сам скрипт")
-	hasNote(t, r, "error_page с заменой кода")
+	hasNote(t, r, "the script itself sets the response code")
+	hasNote(t, r, "error_page with a status override")
 }
 
 // A plain Header with a local ErrorDocument: ToNginx repeats it on the error page, the way back keeps it on that code,
@@ -379,7 +379,7 @@ func TestHeaderOnErrorPageRoundTrip(t *testing.T) {
 	n := conv(t, Options{}, "/", src)
 	a := toA(t, n.Text, ApacheOptions{})
 	if !strings.Contains(a.Text, "Header set X-Frame-Options SAMEORIGIN\n") || strings.Contains(a.Text, "REQUEST_STATUS") {
-		t.Fatalf("Header set не вернулся как был:\n%s", a.Text)
+		t.Fatalf("Header set did not come back as it was:\n%s", a.Text)
 	}
 	// the condition is dropped on the way back: a plain "add_header … always" again
 	for _, src := range []string{
@@ -403,7 +403,7 @@ func TestSetValueWithSpaceQuoted(t *testing.T) {
 if ($arg_x = 1) { set $hp_c "a=1; path=/"; }
 add_header Set-Cookie $hp_c always;`, ApacheOptions{})
 	if !strings.Contains(r.Text, `"[E=hp_c:a=1; path=/]"`) {
-		t.Fatalf("флаг со значением с пробелом без кавычек:\n%s", r.Text)
+		t.Fatalf("flag with a value with a space, unquoted:\n%s", r.Text)
 	}
 	// the parser reads the quoted argument back as one flag
 	ds, err := ParseApache(r.Text)
@@ -417,7 +417,7 @@ add_header Set-Cookie $hp_c always;`, ApacheOptions{})
 		}
 	}
 	if !found {
-		t.Fatalf("разбор не вернул флаг целиком:\n%s", r.Text)
+		t.Fatalf("parsing did not return the whole flag:\n%s", r.Text)
 	}
 }
 
@@ -427,11 +427,11 @@ func TestHeaderEmptyVarRoundTrip(t *testing.T) {
 	src := "RewriteEngine On\nRewriteRule ^go$ - [CO=frontdoor:yes:.example.com:1440:/]\n"
 	n := conv(t, Options{}, "/", src)
 	if !strings.Contains(n.Text, "add_header Set-Cookie $") {
-		t.Fatalf("нет заголовка cookie:\n%s", n.Text)
+		t.Fatalf("no cookie header:\n%s", n.Text)
 	}
 	a := toA(t, n.Text, ApacheOptions{})
 	if !regexp.MustCompile(`Header always add Set-Cookie %\{(\w+)\}e "expr=-n %\{ENV:(\w+)\}"`).MatchString(a.Text) {
-		t.Fatalf("пустой cookie уйдёт в Apache:\n%s", a.Text)
+		t.Fatalf("an empty cookie would go to Apache:\n%s", a.Text)
 	}
 	// the condition is dropped on the way back: a plain "add_header … always" again
 	for _, src := range []string{
@@ -461,7 +461,7 @@ func TestFlagValueCommaFromVariable(t *testing.T) {
 			t.Errorf("no %q in\n%s", want, out)
 		}
 	}
-	if strings.Contains(string(out), "не записать") {
+	if strings.Contains(string(out), "cannot be written") {
 		t.Errorf("note left:\n%s", out)
 	}
 }
@@ -495,7 +495,7 @@ func TestExpiresPlus(t *testing.T) {
 	if !strings.Contains(r.Text, `ExpiresDefault "modification plus 3600 seconds"`) || !strings.Contains(r.Text, "max-age=2592000") {
 		t.Errorf("expires +:\n%s", r.Text)
 	}
-	if strings.Contains(fmt.Sprint(r.Notes), "не разобрано") {
+	if strings.Contains(fmt.Sprint(r.Notes), "cannot parse") {
 		t.Errorf("notes: %v", r.Notes)
 	}
 }
@@ -518,7 +518,7 @@ add_header Cache-Control $hp_h7;
 add_header Access-Control-Allow-Origin $hp_h8;
 `
 	a := toA(t, src, ApacheOptions{File: "t.conf"})
-	if strings.Contains(fmt.Sprint(a.Notes), "по условию") {
+	if strings.Contains(fmt.Sprint(a.Notes), "a conditional value is not converted") {
 		t.Fatalf("notes: %v\n%s", a.Notes, a.Text)
 	}
 	for _, want := range []string{
@@ -706,14 +706,14 @@ if ($uri = /m) { return 302 /out?v=$hp_v; }`, ApacheOptions{})
 	d, a, ab, ex := strings.Index(r.Text, "E=hp_v:none"), strings.Index(r.Text, "E=hp_v:first"),
 		strings.Index(r.Text, "E=hp_v:second"), strings.Index(r.Text, "E=hp_v:exact")
 	if strings.Contains(r.Text, "hp_comma") || strings.Contains(r.Text, "hp_rbracket") {
-		t.Fatalf("лишние правила для «,» и «]»:\n%s", r.Text)
+		t.Fatalf("extra rules for “,” and “]”:\n%s", r.Text)
 	}
 	if !(d < ab && ab < a && a < ex) || strings.Count(r.Text, "E=hp_v:none") != 1 {
-		t.Fatalf("порядок правил map:\n%s", r.Text)
+		t.Fatalf("map rule order:\n%s", r.Text)
 	}
 	for _, n := range r.Notes {
 		if strings.Contains(n.Text, "map") || strings.Contains(n.Text, "hp_v") {
-			t.Fatalf("заметка: %s", n.Text)
+			t.Fatalf("note: %s", n.Text)
 		}
 	}
 }
@@ -728,7 +728,7 @@ func TestExpiresByTypeAddType(t *testing.T) {
 		t.Fatalf("no AddType:\n%s", a.Text)
 	}
 	n2 := conv(t, Options{}, "/", a.Text)
-	if strings.Contains(fmt.Sprint(n2.Notes), "уже есть в mime.types") {
+	if strings.Contains(fmt.Sprint(n2.Notes), "already in nginx mime.types") {
 		t.Fatalf("note on the generated AddType: %v", n2.Notes)
 	}
 	// an extension of the server's own types {} keeps its type from there
@@ -749,7 +749,7 @@ func TestToApacheBigMap(t *testing.T) {
 	r := toA(t, b.String(), ApacheOptions{})
 	n := 0
 	for _, x := range r.Notes {
-		if strings.Contains(x.Text, "250 ключей") {
+		if strings.Contains(x.Text, "250 keys") {
 			n++
 		}
 	}
@@ -816,7 +816,7 @@ expires $hp_exp;
 	has(t, r, `<If "%{REQUEST_URI} =~ m#^/public_html(?:/|$)#">`, "    ExpiresActive On",
 		`    ExpiresDefault "access plus 2592000 seconds"`)
 	for _, n := range r.Notes {
-		if strings.Contains(n.Text, "срок кэша подкаталогов") {
+		if strings.Contains(n.Text, "cache expiry for subdirectories") {
 			t.Fatalf("note: %v", n)
 		}
 	}
@@ -828,7 +828,7 @@ expires $hp_exp;
 `, ApacheOptions{})
 	found := false
 	for _, n := range r.Notes {
-		found = found || strings.Contains(n.Text, "срок кэша подкаталогов")
+		found = found || strings.Contains(n.Text, "cache expiry for subdirectories")
 	}
 	if !found {
 		t.Fatalf("no note: %v", r.Notes)
@@ -849,10 +849,10 @@ if ($uri ~ "^/public/(?i:\\.env)") { return 403; }
 		"RewriteCond %{ENV:hp_uri} ^/public/(?i:\\.env)\nRewriteRule ^ - [F]")
 }
 
-func TestRuPlural(t *testing.T) {
-	for n, want := range map[int]string{1: "правило", 21: "правило", 251: "правило", 2: "правила", 202: "правила", 5: "правил", 11: "правил", 12: "правил", 112: "правил", 201: "правило", 250: "правил"} {
-		if got := ruPlural(n, "правило", "правила", "правил"); got != want {
-			t.Errorf("%d: %s, ждали %s", n, got, want)
+func TestPlural(t *testing.T) {
+	for n, want := range map[int]string{1: "rule", 0: "rules", 2: "rules", 21: "rules", 201: "rules", 251: "rules"} {
+		if got := plural(n, "rule", "rules"); got != want {
+			t.Errorf("%d: %s, want %s", n, got, want)
 		}
 	}
 }
@@ -863,11 +863,11 @@ func TestRedirectVarPrefixGroupRoundTrip(t *testing.T) {
 	r := conv(t, Options{}, "/", "RewriteEngine On\nRewriteRule .* - [E=BASE:/x]\nRewriteCond %{ENV:REDIRECT_STATUS} =\"\"\nRewriteRule ^index\\.php(?:/(.*)|$) %{ENV:BASE}/$1 [R=301,L]")
 	a := toA(t, r.Text, ApacheOptions{})
 	if !strings.Contains(a.Text, `RewriteRule ^index\.php(?:/(.*)|$) %{ENV:BASE}/$1 [R=301,L,NE,NS]`) {
-		t.Errorf("нет правила:\n%s", a.Text)
+		t.Errorf("no rule:\n%s", a.Text)
 	}
 	for _, n := range a.Notes {
 		if strings.Contains(n.Text, "hp_") {
-			t.Errorf("заметка: %s", n.Text)
+			t.Errorf("note: %s", n.Text)
 		}
 	}
 }
@@ -877,17 +877,17 @@ func TestRedirectVarPrefixSubdirRoundTrip(t *testing.T) {
 	r := conv(t, Options{}, "/sub/", "RewriteEngine On\nRewriteRule .* - [E=BASE:/x]\nRewriteCond %{ENV:REDIRECT_STATUS} =\"\"\nRewriteRule ^index\\.php(?:/(.*)|$) %{ENV:BASE}/$1 [R=301,L]")
 	a := toA(t, r.Text, ApacheOptions{})
 	if !strings.Contains(a.Text, `RewriteRule ^sub/index\.php(?:/(.*)|$) %{ENV:BASE}/$1 [R=301,L,NE,NS]`) {
-		t.Errorf("нет правила:\n%s", a.Text)
+		t.Errorf("no rule:\n%s", a.Text)
 	}
 	rel := false
 	for _, n := range a.Notes {
 		if strings.Contains(n.Text, "hp_") {
-			t.Errorf("заметка: %s", n.Text)
+			t.Errorf("note: %s", n.Text)
 		}
-		rel = rel || strings.Contains(n.Text, "а не /sub/")
+		rel = rel || strings.Contains(n.Text, "not /sub/")
 	}
 	if !rel {
-		t.Errorf("нет заметки об относительной цели: %v", a.Notes)
+		t.Errorf("no note about a relative target: %v", a.Notes)
 	}
 }
 
@@ -896,27 +896,27 @@ func TestRedirectVarPrefixSubdirRoundTrip(t *testing.T) {
 func TestDirectoryIndexRoundTrip(t *testing.T) {
 	r := conv(t, Options{}, "/sub/", "DirectoryIndex index.php main.php\nExpiresActive On\nExpiresDefault A300")
 	a := toA(t, r.Text, ApacheOptions{})
-	want := "<If \"%{REQUEST_URI} =~ m#^/sub/(?:.*/)?$#\">\n    DirectoryIndex index.php main.php\n</If>"
+	want := "<If \"%{REQUEST_URI} =~ m#^/sub/(?:.*/)?$#\">\n    DirectoryIndex index.php main.php\n    Options -Indexes\n</If>"
 	if !strings.Contains(a.Text, want) || strings.Contains(a.Text, "hp_ix") {
-		t.Errorf("нет DirectoryIndex в <If>:\n%s", a.Text)
+		t.Errorf("no DirectoryIndex in <If>:\n%s", a.Text)
 	}
 	for _, n := range a.Notes {
-		t.Errorf("заметка: %s", n.Text)
+		t.Errorf("note: %s", n.Text)
 	}
 	n3 := conv(t, Options{}, "/", a.Text)
 	for _, s := range []string{`if (-f "$document_root${hp_ix`, "set $hp_exp $hp_xfp_i", "rewrite ^ $hp_ixf"} {
 		if !strings.Contains(n3.Text, s) {
-			t.Errorf("нет %q:\n%s", s, n3.Text)
+			t.Errorf("no %q:\n%s", s, n3.Text)
 		}
 	}
 	if strings.Contains(n3.Text, "hp_e_hp_ix") {
-		t.Errorf("буквальный перевод эмуляции:\n%s", n3.Text)
+		t.Errorf("literal conversion of the emulation:\n%s", n3.Text)
 	}
 	for _, n := range n3.Notes {
-		t.Errorf("заметка n3: %s", n.Text)
+		t.Errorf("note n3: %s", n.Text)
 	}
 	if a4 := toA(t, n3.Text, ApacheOptions{}); !strings.Contains(a4.Text, want) {
-		t.Errorf("второй круг:\n%s", a4.Text)
+		t.Errorf("second round:\n%s", a4.Text)
 	}
 }
 
@@ -938,12 +938,12 @@ func TestOwnExpiryGuardsRoundTrip(t *testing.T) {
 	_, n3, n5, late := roundTrip(t, "/", "ExpiresActive On\nExpiresDefault A3600",
 		"/admin/", "ExpiresDefault A300\n<FilesMatch \"\\.(js|css|foo)$\">\nExpiresDefault A600\n</FilesMatch>")
 	for _, n := range late {
-		if strings.Contains(n.Text, "hp_") || strings.Contains(n.Text, "переменная") {
-			t.Errorf("заметка второго круга о своей переменной: %s", n.Text)
+		if strings.Contains(n.Text, "hp_") || strings.Contains(n.Text, "variable") {
+			t.Errorf("second-round note about an own variable: %s", n.Text)
 		}
 	}
 	if n3.Text != n5.Text {
-		t.Errorf("второй круг меняет nginx:\n%s\n---\n%s", n3.Text, n5.Text)
+		t.Errorf("the second round changes nginx:\n%s\n---\n%s", n3.Text, n5.Text)
 	}
 }
 
@@ -956,8 +956,8 @@ func TestAccessHeadersRoundTrip(t *testing.T) {
 		"/docs/", "<FilesMatch \".*\\..*\">\nRequire all denied\n</FilesMatch>\n<FilesMatch \"\\.(html|pdf)$\">\nRequire all granted\n</FilesMatch>",
 		"/logs/", "<Limit GET POST>\nRequire all denied\n</Limit>")
 	for _, n := range late {
-		if strings.Contains(n.Text, "hp_") || strings.Contains(n.Text, "переменная") {
-			t.Errorf("заметка второго круга о своей переменной: %s", n.Text)
+		if strings.Contains(n.Text, "hp_") || strings.Contains(n.Text, "variable") {
+			t.Errorf("second-round note about an own variable: %s", n.Text)
 		}
 	}
 	a2 := toA(t, n1.Text, ApacheOptions{})
@@ -966,11 +966,11 @@ func TestAccessHeadersRoundTrip(t *testing.T) {
 	}
 	for _, bad := range []string{"hp_e_", "hp_r1", "hp_hg", "hp_h2"} {
 		if strings.Contains(n3.Text, bad) {
-			t.Errorf("лишнее %q в n3:\n%s", bad, n3.Text)
+			t.Errorf("unexpected %q in n3:\n%s", bad, n3.Text)
 		}
 	}
 	if n3.Text != n5.Text {
-		t.Errorf("второй круг меняет nginx:\n%s\n---\n%s", n3.Text, n5.Text)
+		t.Errorf("the second round changes nginx:\n%s\n---\n%s", n3.Text, n5.Text)
 	}
 }
 
@@ -1005,7 +1005,7 @@ func TestKeepTypeRoundTrip(t *testing.T) {
 	has(t, a2, "AddType application/x-foo .foo")
 	hasNot(t, a2, ".css")
 	if len(a2.Notes) > 0 {
-		t.Errorf("заметки a2: %v", a2.Notes)
+		t.Errorf("notes a2: %v", a2.Notes)
 	}
 	n3 := conv(t, Options{}, "/", a2.Text)
 	has(t, n3, "# htconv: AddType application/rss+xml .rss")
@@ -1014,7 +1014,7 @@ func TestKeepTypeRoundTrip(t *testing.T) {
 	hasNot(t, a, ".png")
 	has(t, a, "AddType application/x-foo .foo")
 	if len(a.Notes) > 0 {
-		t.Errorf("заметки: %v", a.Notes)
+		t.Errorf("notes: %v", a.Notes)
 	}
 }
 
@@ -1024,45 +1024,45 @@ func TestFrontControllerAliasRoundTrip(t *testing.T) {
 	n1, n3, n5, late := roundTrip(t, "/", "RewriteEngine On\nRedirect 301 /old /new\n"+
 		"RewriteCond %{REQUEST_FILENAME} !-f\nRewriteCond %{REQUEST_FILENAME} !-d\nRewriteRule . /index.php [L]")
 	if !strings.Contains(n1.Text, "set $hp_fc1 $hp_alias;") {
-		t.Fatalf("нет короткой формы:\n%s", n1.Text)
+		t.Fatalf("no short form:\n%s", n1.Text)
 	}
 	a2 := toA(t, n1.Text, ApacheOptions{})
 	for _, want := range []string{"Redirect 301 /old /new", "RewriteCond %{REQUEST_FILENAME} !-f", "RewriteRule"} {
 		if !strings.Contains(a2.Text, want) {
-			t.Errorf("нет %q:\n%s", want, a2.Text)
+			t.Errorf("no %q:\n%s", want, a2.Text)
 		}
 	}
 	for _, bad := range []string{"hp_fc", "hp_alias", "ENV:hp_"} {
 		if strings.Contains(a2.Text, bad) {
-			t.Errorf("лишнее %q:\n%s", bad, a2.Text)
+			t.Errorf("unexpected %q:\n%s", bad, a2.Text)
 		}
 	}
 	for _, n := range append(a2.Notes, late...) {
-		if strings.Contains(n.Text, "hp_") || strings.Contains(n.Text, "переменная") {
-			t.Errorf("заметка о своей переменной: %s", n.Text)
+		if strings.Contains(n.Text, "hp_") || strings.Contains(n.Text, "variable") {
+			t.Errorf("note about an own variable: %s", n.Text)
 		}
 	}
 	if n3.Text != n5.Text {
-		t.Errorf("второй круг меняет nginx:\n%s\n---\n%s", n3.Text, n5.Text)
+		t.Errorf("the second round changes nginx:\n%s\n---\n%s", n3.Text, n5.Text)
 	}
 }
 
 // %{REQUEST_URI} in a redirect without [NE] ($hp_ru) goes back without [NE]: Apache escapes the decoded path itself
-// (/пр → %D0%BF%D1%80), as in the source; with [NE] ($hp_rune) the flag stays
+// (a Cyrillic letter → %D0%BF), as in the source; with [NE] ($hp_rune) the flag stays
 func TestRequestURIRedirectEscapeRoundTrip(t *testing.T) {
 	n1, n3, _, _ := roundTrip(t, "/", "RewriteEngine On\nRewriteCond %{HTTP_HOST} !^www\\. [NC]\n"+
 		"RewriteRule ^ https://www.example.com%{REQUEST_URI} [R=301,L]")
 	a2 := toA(t, n1.Text, ApacheOptions{})
 	if !strings.Contains(a2.Text, "https://www.example.com%{REQUEST_URI} [R=301,L]\n") {
-		t.Errorf("ожидалось без NE:\n%s", a2.Text)
+		t.Errorf("want no NE:\n%s", a2.Text)
 	}
 	if !strings.Contains(n3.Text, `return 301 "https://www.example.com${hp_ru}"`) || strings.Contains(n3.Text, "hp_rune") {
-		t.Errorf("второй перевод должен взять $hp_ru:\n%s", n3.Text)
+		t.Errorf("the second conversion must take $hp_ru:\n%s", n3.Text)
 	}
 	n1 = conv(t, Options{}, "/", "RewriteEngine On\nRewriteCond %{HTTP_HOST} !^www\\. [NC]\n"+
 		"RewriteRule ^ https://www.example.com%{REQUEST_URI} [R=301,L,NE]")
 	if a2 := toA(t, n1.Text, ApacheOptions{}); !strings.Contains(a2.Text, "[R=301,L,NE]") {
-		t.Errorf("с NE флаг теряется:\n%s", a2.Text)
+		t.Errorf("with NE the flag is lost:\n%s", a2.Text)
 	}
 }
 
@@ -1077,17 +1077,17 @@ func TestOrPercentRedirectRoundTrip(t *testing.T) {
 		"RewriteRule ^(.*)$ https://new.example.com/%1/$1 [R=301,L]").Text, ApacheOptions{})
 	i, j := strings.Index(a2.Text, "old\\.example"), strings.Index(a2.Text, "(m)\\.example")
 	if i < 0 || j < 0 || i > j || !strings.Contains(a2.Text, "[NC,OR") || strings.Contains(a2.Text, "ENV:") {
-		t.Errorf("группа [OR] с %%1 не свернулась:\n%s", a2.Text)
+		t.Errorf("the [OR] group with %%1 did not fold:\n%s", a2.Text)
 	}
 	if strings.Contains(n3.Text, "hp_e_") || strings.Contains(n3.Text, "hp_r2") {
-		t.Errorf("второй перевод через переменные окружения:\n%s", n3.Text)
+		t.Errorf("second conversion through environment variables:\n%s", n3.Text)
 	}
 	for _, n := range late {
-		if strings.Contains(n.Text, "переменная") {
-			t.Errorf("заметка о своей переменной: %s", n.Text)
+		if strings.Contains(n.Text, "variable") {
+			t.Errorf("note about an own variable: %s", n.Text)
 		}
 	}
 	if n3.Text != n5.Text {
-		t.Errorf("второй круг меняет nginx:\n%s\n---\n%s", n3.Text, n5.Text)
+		t.Errorf("the second round changes nginx:\n%s\n---\n%s", n3.Text, n5.Text)
 	}
 }

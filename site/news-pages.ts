@@ -8,6 +8,7 @@
 
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { attr, esc } from './html-escape.ts'
 
 const root = import.meta.dirname
 const dir = resolve(root, 'news')
@@ -31,8 +32,6 @@ export interface NewsPost {
   text: Record<string, NewsText>
 }
 
-const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-const attr = (s: string) => esc(s).replace(/"/g, '&quot;')
 
 /** Front matter (key: value lines between --- and ---) and the body after it. */
 export function parseFrontMatter(src: string, name = 'news'): { meta: Record<string, string>; body: string } {
@@ -174,7 +173,7 @@ export function newsText(p: NewsPost, lang: string): NewsText {
   return t
 }
 
-/** The date as people read it in the language: 19 December 2026 / 19 декабря 2026 г. */
+/** The date as people read it in the language: "19 December 2026" in en; in ru the month is in the genitive plus the short word for "year" */
 export function newsDate(date: string, lang: string): string {
   return new Intl.DateTimeFormat(lang, { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' }).format(new Date(`${date}T00:00:00Z`))
 }

@@ -9,6 +9,67 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-26
+
+This release is about access: a rule that closes something must not get lost in the conversion. Results can be stricter
+than before, so read the notes and convert again the rules you converted with an earlier version.
+
+### Added
+
+- Passwords for part of a site are converted: `AuthType Basic` inside `<Files>`, and a directory that takes its password
+  settings from the `.htaccess` above it.
+- More access rules are converted: `<RequireAll>`, `<RequireAny>` and `<RequireNone>`, `Require not ip`, `Require local`,
+  `Require user`, IPv4 networks with any mask, `<If>` with `||`. From nginx: IPv6 networks in `allow` and `deny`.
+- A note about a symbolic link with an `.htaccess` behind it: its rules are not read and have to be converted separately.
+- Command line: `--own-root DIR` for a site that already works on this server (a password file inside `DIR` gets no note
+  about the old server); with `--json`, the list `protected` names the places that have a password.
+
+### Changed
+
+- A restriction that cannot be converted exactly now closes its place, and a note says so. Before, such a line only got a
+  note and the place stayed open: `Require group`, `AuthType Digest`, a password only for some methods
+  in `<Limit>`, unknown addresses in `allow`.
+- A denial whose condition cannot be converted now works without the condition, for all requests to its addresses. If it
+  covers the whole site, the rule is left out as before, with a note.
+- Where Apache had PHP turned off (`php_flag engine off`), or an nginx location served files without running PHP, scripts
+  are now closed (403).
+- Size limits: a line up to 8 KB, up to 64 nested blocks, up to 8 MB of result. A longer line or deeper nesting is an
+  error; rules that grow too large give a result that closes the site (403), with a note, until they are shortened.
+- Some requests with a line break in the address, or with `..` in a path taken from the address, now get 400.
+- The original text of messages, the field `src` in `--json`, is now English instead of Russian. The text you see depends
+  on `--lang`, as before.
+
+### Fixed
+
+- A directive inside `<Files>` or `<FilesMatch>` no longer acts on the whole directory. `RewriteEngine Off` for images
+  used to turn off all pretty URLs, and inner pages answered 404. What cannot be limited to files gets a note.
+- Headers and cache lifetimes after an internal rewrite follow the new address, as in Apache.
+- `RewriteMap` tables with similar names no longer share one variable.
+- Large `.htaccess` files are converted in reasonable time and memory.
+- nginx → `.htaccess`: the host name is compared without its port, a trailing dot and letter case, and a comparison with
+  a variable works.
+- nginx → `.htaccess`: notes say that rules of the root file do not reach a folder that has its own `RewriteEngine On`,
+  and that Apache runs every `.php` file even if nginx ran only some of them.
+- Files not in UTF-8: the website names them and does not load them; `--json` stays valid, with a note about the line.
+- Website: after a failure the converter restarts, and the previous result, which belonged to another text, is removed.
+- CMS pages: the short configs of Drupal, OpenCart, phpBB, PrestaShop, Shopware and TYPO3 close the same files as the
+  original rules, and the text says where to put them and what to change for a subdirectory.
+- The website loads its scripts at low priority, so they do not compete with the page itself.
+
+### Security
+
+- `.htaccess` → nginx: denials and passwords also apply to the address after an internal rewrite, and an `.htaccess` in a
+  subdirectory no longer lifts the denial of its parent by mistake.
+- nginx → `.htaccess`: denials are no longer lost next to `break`, in `return 403` with a text, or for an address that
+  continues after a script name; `.htaccess` and `.htpasswd` stay closed.
+- A value from the source rules (a header, a name, a path) stays a value and cannot add a directive to the result.
+- A `$` in `AuthName`, `RewriteBase`, `AddDefaultCharset`, `AddCharset` and `AddType` no longer becomes an nginx variable:
+  in the password dialog it is dropped, the other lines are left out, each with a note.
+- Named groups, `(?<name>…)`, become plain ones in the nginx output: for nginx a group name is a variable shared by all
+  sites of the server. An expression that refers to its own group by name, `\k<name>`, keeps the names.
+- Command line: `--out` writes only inside the given directory, also when there are symbolic links in it, and control
+  characters from the source files do not reach the terminal.
+
 ## [0.3.2] - 2026-12-20
 
 ### Fixed
@@ -230,7 +291,8 @@ First public release.
 - `htconv convert` command line for Linux, macOS and Windows (amd64, arm64).
 - Website <https://htconv.dev> with the converter in WebAssembly, and its offline version.
 
-[Unreleased]: https://github.com/HearthPanel/htconv/compare/v0.3.2...HEAD
+[Unreleased]: https://github.com/HearthPanel/htconv/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/HearthPanel/htconv/compare/v0.3.2...v0.4.0
 [0.3.2]: https://github.com/HearthPanel/htconv/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/HearthPanel/htconv/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/HearthPanel/htconv/compare/v0.2.0...v0.3.0

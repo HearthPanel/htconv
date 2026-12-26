@@ -24,11 +24,11 @@ func TestExprCond(t *testing.T) {
 		"RewriteCond expr \"!false\"\nRewriteRule ^e /d [R=303]\n"+
 		"RewriteCond expr \"%{HTTP_HOST} == 'x.test'\"\nRewriteRule ^f /g [L]\n")
 	if strings.Contains(r.Text, "410") {
-		t.Errorf("false и !true не срабатывают:\n%s", r.Text)
+		t.Errorf("false and !true do not fire:\n%s", r.Text)
 	}
 	has(t, r, `if ($uri ~ "^/c") { return 303`, `if ($uri ~ "^/e") { return 303`, `$http_host ~ "^x\\.test$"`)
 	if n := notesText(r); strings.Contains(n, "expr") {
-		t.Errorf("заметки: %s", n)
+		t.Errorf("notes: %s", n)
 	}
 }
 
@@ -45,7 +45,7 @@ func TestCookieFlag(t *testing.T) {
 		}
 	}
 	if _, ok := cookieFlag("N:V"); ok {
-		t.Error("без домена cookie не ставится")
+		t.Error("cookie is not set without a domain")
 	}
 	r := conv(t, Options{}, "/", "RewriteEngine On\nRewriteRule ^c/(.*) /x [CO=N:$1:example.com]\n")
 	has(t, r, "add_header Set-Cookie $hp_mh", `set $hp_mh`, `"N=${hp_r1_1}; path=/; domain=example.com"`)
@@ -60,14 +60,14 @@ func TestVaryAndQSL(t *testing.T) {
 		"RewriteRule ^q/(.*)$ /i.php$1?x=1 [QSA,QSL]\n")
 	has(t, r, `"User-Agent, Accept"`, `"~^:(?:2..|304)$" $hp_mh`, "add_header Vary $hp_ho")
 	if strings.Count(r.Text, "add_header Vary") != 1 {
-		t.Errorf("Vary только у первого правила:\n%s", r.Text)
+		t.Errorf("Vary only on the first rule:\n%s", r.Text)
 	}
 	if n := notesText(r); strings.Contains(n, "QSL") {
-		t.Errorf("заметки: %s", n)
+		t.Errorf("notes: %s", n)
 	}
 	r = conv(t, Options{}, "/", "RewriteEngine On\nRewriteRule ^q/(.*)$ /i.php?a=$1 [QSL]\n")
 	if !strings.Contains(notesText(r), "[QSL]") {
-		t.Errorf("нужна заметка о QSL: %s", notesText(r))
+		t.Errorf("want a note about QSL: %s", notesText(r))
 	}
 }
 
@@ -82,16 +82,16 @@ func TestNote403(t *testing.T) {
 		"RewriteCond %{REQUEST_URI} (.+)/$\nRewriteRule ^ %1 [L,R=301]\n": 0,
 	} {
 		r := conv(t, Options{}, "/", "RewriteEngine On\n"+ht)
-		if n := noteWith(r, "Apache 2.4.60+ ответит 403"); n != want {
-			t.Errorf("%q: заметок %d, ждали %d: %s", ht, n, want, notesText(r))
+		if n := noteWith(r, "Apache 2.4.60+ answers 403"); n != want {
+			t.Errorf("%q: %d notes, want %d: %s", ht, n, want, notesText(r))
 		}
-		if strings.Contains(notesText(r), "[UnsafeAllow3F] не переводится") {
-			t.Errorf("%q: флаг UnsafeAllow3F отмечен как непереведённый", ht)
+		if strings.Contains(notesText(r), "[UnsafeAllow3F] is not converted") {
+			t.Errorf("%q: flag UnsafeAllow3F reported as not converted", ht)
 		}
 	}
 	// Reverse translation: nginx rewrite with $1 in the path.
 	res := toA(t, "rewrite ^/old/(.*)$ /new/$1 permanent;\n", ApacheOptions{})
-	if noteWith(res, "Apache 2.4.60+ ответит 403") != 1 {
-		t.Errorf("нет заметки в обратном переводе: %+v", res.Notes)
+	if noteWith(res, "Apache 2.4.60+ answers 403") != 1 {
+		t.Errorf("no note in the reverse conversion: %+v", res.Notes)
 	}
 }

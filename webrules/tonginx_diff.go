@@ -9,15 +9,16 @@ import (
 
 // diffNotes adds notes about Apache vs nginx differences that the translation doesn't remove but can detect from the
 // directory rules. This way everything that behaves differently ends up in the report, not only in the documentation.
-func (g *gen) diffNotes(d *Dir, rules []Rule) {
+func (g *gen) diffNotes(d *Dir, rules []Rule, plans []*passPlan) {
 	for i, r := range rules {
 		if r.F.Chain && r.Subst != "-" && r.F.R == 0 && i+1 < len(rules) && !r.F.DPI {
 			file := r.File
 			if file == "" {
 				file = d.File
 			}
-			g.note(file, r.Line, "цепочка [C] с подстановкой: если адрес идёт дальше файла или несуществующего каталога "+
-				"(PATH_INFO), Apache допишет этот остаток к результату перед следующим правилом, nginx — нет; добавьте [DPI]")
+			g.note(file, r.Line, "a [C] chain with a substitution: if the address goes on past a file or a non-existent "+
+				"directory (PATH_INFO), Apache appends this rest to the result before the next rule, nginx does "+
+				"not; add [DPI]")
 		}
 	}
 	for i, r := range rules {
@@ -33,17 +34,21 @@ func (g *gen) diffNotes(d *Dir, rules []Rule) {
 		abs := absPath(r.Subst, path, d)
 		repeated := len(g.passDenies(d, rules, i)) > 0 // the output repeats the denial for the target: no difference
 		if literal && !r.F.End && !g.chainsInto(d, abs) && !repeated && !g.cont[contKey{r.File, r.Line}] {
-			if j := g.secondPass(d, rules, i, abs); j == i {
-				g.note(r.File, r.Line, "после внутренней перезаписи на %s Apache снова применяет это же правило и "+
-					"зацикливается (ошибка 500 после 10 проходов), nginx отдаёт цель — замените [L] на [END] или "+
-					"исключите %s в условиях", abs, abs)
+			j := g.secondPass(d, rules, i, abs)
+			if j >= 0 && plans[i] != nil && isDeny(rules[j]) {
+				j = -1 // the output has this denial after the rewrite
+			}
+			if j == i {
+				g.note(r.File, r.Line, "after the internal rewrite to %s Apache applies this same rule again and loops (error "+
+					"500 after 10 rounds), nginx serves the target — replace [L] with [END] or exclude %s in the "+
+					"conditions", abs, abs)
 			} else if j >= 0 {
-				g.note(r.File, r.Line, "после внутренней перезаписи на %s Apache проходит правила каталога заново и "+
-					"применяет строку %d (%s), nginx второй раз правила не выполняет — замените [L] на [END] или "+
-					"исключите %s в условиях", abs, rules[j].Line, rules[j].Subst, abs)
+				g.note(r.File, r.Line, "after an internal rewrite to %s Apache runs the directory rules again and applies "+
+					"line %d (%s); nginx does not run the rules a second time — replace [L] with [END] or "+
+					"exclude %s in the conditions", abs, rules[j].Line, rules[j].Subst, abs)
 			}
 		}
-		if !literal && !r.F.End && !repeated {
+		if !literal && !r.F.End && !repeated && plans[i] == nil {
 			// target with references: a trial substitution finds an [F]/[G] denial Apache would apply on the second pass
 			probe := absPath(r.Subst, refProbe.ReplaceAllString(path, "x"), d)
 			if j := denyOnPass(d, rules, i, probe); j >= 0 {
@@ -51,9 +56,9 @@ func (g *gen) diffNotes(d *Dir, rules []Rule) {
 				if file == "" {
 					file = d.File
 				}
-				g.note(file, r.Line, "после внутренней перезаписи (например, на %s) Apache проходит правила каталога заново, "+
-					"и запрет строки %d срабатывает, nginx второй раз правила не выполняет и отдаёт цель — замените [L] на "+
-					"[END] и повторите запрет в условиях этого правила", probe, rules[j].Line)
+				g.note(file, r.Line, "after an internal rewrite (for example, to %s) Apache runs the directory rules again, "+
+					"and the denial on line %d fires; nginx does not run the rules a second time and serves the "+
+					"target — replace [L] with [END] and repeat the denial in this rule's conditions", probe, rules[j].Line)
 			}
 		}
 		if ext := staticExt(path); ext != "" && g.expiresAny() {
@@ -62,8 +67,8 @@ func (g *gen) diffNotes(d *Dir, rules []Rule) {
 				g.expNote = map[int]string{}
 			}
 			g.expNote[len(g.notes)] = abs
-			g.note(r.File, r.Line, "срок кэша файла после внутренней перезаписи (*.%s): Apache ставит его по типу "+
-				"отданного файла, nginx — нет", ext)
+			g.note(r.File, r.Line, "cache expiry of a file after an internal rewrite (*.%s): Apache sets it by the type of "+
+				"the served file, nginx does not", ext)
 		}
 		if query != "" && strings.ContainsAny(query, "$%") && d.DirSlash != 1 && !g.chainsInto(d, abs) && !notDir(r) &&
 			!g.dsqNoted[r.File] {
@@ -71,8 +76,9 @@ func (g *gen) diffNotes(d *Dir, rules []Rule) {
 				g.dsqNoted = map[string]bool{}
 			}
 			g.dsqNoted[r.File] = true
-			g.note(r.File, r.Line, "если адрес — каталог без «/» в конце, Apache отдаёт 301 со строкой запроса "+
-				"из цели правила, nginx — с исходной (здесь и в остальных правилах файла)")
+			g.note(r.File, r.Line, "if the URL is a directory without a trailing “/”, Apache returns a 301 with the "+
+				"query string from the rule's target, nginx with the original one (here and in the other rules of "+
+				"the file)")
 		}
 	}
 }
@@ -84,7 +90,7 @@ func (g *gen) diffNotes(d *Dir, rules []Rule) {
 // does in nginx, so there is no difference.
 func (g *gen) secondPass(d *Dir, rules []Rule, self int, abs string) int {
 	for j, r := range rules {
-		re, err := regexp.Compile(absPattern(r.Pattern, d.Path, r.F.NC, false))
+		re, err := rxCompile(absPattern(r.Pattern, d.Path, r.F.NC, false))
 		if err != nil || re.MatchString(abs) == r.Negate || envDep(r) || uriCondFalse(r, abs) || passedOnFirst(rules, j, self) {
 			continue
 		}
@@ -217,7 +223,7 @@ func passDeny(rules []Rule, j int) bool {
 	if envDep(r) || chained(rules, j) || !onlyURIConds(r) {
 		return false
 	}
-	_, err := regexp.Compile(absPattern(r.Pattern, "/", r.F.NC, false))
+	_, err := rxCompile(absPattern(r.Pattern, "/", r.F.NC, false))
 	return err == nil
 }
 
@@ -230,7 +236,7 @@ func denyOnPass(d *Dir, rules []Rule, self int, abs string) int {
 		if j == self || !(r.F.F || r.F.G) || envDep(r) || chained(rules, j) {
 			continue
 		}
-		re, err := regexp.Compile(absPattern(r.Pattern, d.Path, r.F.NC, false))
+		re, err := rxCompile(absPattern(r.Pattern, d.Path, r.F.NC, false))
 		if err != nil || re.MatchString(abs) == r.Negate || uriCondFalse(r, abs) || !onlyURIConds(r) {
 			continue
 		}
@@ -292,7 +298,7 @@ func uriCond(c Cond, abs string) (v, known bool) {
 		if c.NoCase {
 			p = "(?i)" + p
 		}
-		re, err := regexp.Compile(p)
+		re, err := rxCompile(p)
 		if err != nil {
 			return false, false
 		}
@@ -406,7 +412,7 @@ func (g *gen) passOn(d *Dir, rules []Rule, i int) bool {
 		return false
 	}
 	for j, x := range rules {
-		re, err := regexp.Compile(absPattern(x.Pattern, d.Path, x.F.NC, false))
+		re, err := rxCompile(absPattern(x.Pattern, d.Path, x.F.NC, false))
 		if err != nil {
 			return false
 		}

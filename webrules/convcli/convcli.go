@@ -41,7 +41,7 @@ func messages(lang Lang) msgs { return func(k string) string { return i18n.CLI(l
 // flagDefaultRe is the flag package's "(default …)" note at the end of a flag description.
 var flagDefaultRe = regexp.MustCompile(`(?m) \(default (.+)\)$`)
 
-// printDefaults is fl.PrintDefaults with the "(default …)" note in the help language (format: "(по умолчанию %s)").
+// printDefaults is fl.PrintDefaults with the "(default …)" note in the help language (format: "(default %s)" translated).
 func printDefaults(fl *flag.FlagSet, format string) {
 	out := fl.Output()
 	var b strings.Builder
@@ -117,6 +117,7 @@ func Run(lang Lang, name string, args []string, stdin io.Reader, stdout, stderr 
 	headersMore := fl.Bool("headers-more", false, m("headersMore"))
 	target := fl.String("nginx", "", m("nginx"))
 	panelAuth := fl.Bool("panel-auth", false, m("panelAuth"))
+	ownRoot := fl.String("own-root", "", m("ownRoot"))
 	phpPass := fl.String("php-pass", "", m("phpPass"))
 	front := fl.String("front", "", m("front"))
 	merge := fl.Bool("header-inherit-merge", false, m("merge"))
@@ -138,19 +139,31 @@ func Run(lang Lang, name string, args []string, stdin io.Reader, stdout, stderr 
 		return 2
 	}
 	path := fl.Arg(0)
+	// names and texts of the site go to a terminal: without control characters
+	fail := func(s string) { fmt.Fprintln(stderr, webrules.Printable(s)) }
 	var res webrules.Result
+	var places []webrules.ProtectedPlace
 	switch {
 	case *from == "apache" && *to == "nginx":
-		dirs, err := loadHtaccess(m, path, stdin)
+		dirs, links, err := loadHtaccess(m, path, stdin)
 		if err != nil {
-			fmt.Fprintln(stderr, tr(err.Error()))
+			fail(tr(err.Error()))
 			return 1
 		}
 		maps, code := loadMaps(m, tr, mapFiles, stderr)
 		if code != 0 {
 			return code
 		}
-		res = webrules.ToNginx(dirs, webrules.Options{FrontController: *front, HeadersMore: *headersMore, NginxTarget: *target, PanelAuth: *panelAuth, PHPPass: *phpPass, Maps: maps})
+		places = webrules.ProtectedPlaces(dirs)
+		res = webrules.ToNginx(dirs, webrules.Options{FrontController: *front, HeadersMore: *headersMore, NginxTarget: *target, PanelAuth: *panelAuth, OwnRoot: *ownRoot, PHPPass: *phpPass, Maps: maps})
+		for _, l := range links {
+			res.Notes = append(res.Notes, webrules.LinkNote(l))
+		}
+		if *asJSON {
+			var ns []webrules.Note
+			res.Text, ns = webrules.JSONText(res.Text)
+			res.Notes = append(res.Notes, ns...)
+		}
 	case *from == "nginx" && *to == "apache":
 		if len(mapFiles) > 0 {
 			fmt.Fprintln(stderr, m("mapOnly"))
@@ -158,12 +171,12 @@ func Run(lang Lang, name string, args []string, stdin io.Reader, stdout, stderr 
 		}
 		text, name, err := readRules(m, path, stdin)
 		if err != nil {
-			fmt.Fprintln(stderr, err)
+			fail(err.Error())
 			return 1
 		}
 		ds, err := webrules.ParseNginx(text)
 		if err != nil {
-			fmt.Fprintf(stderr, "%s: %s\n", name, tr(err.Error()))
+			fail(name + ": " + tr(err.Error()))
 			return 1
 		}
 		if *layout != "single" && *layout != "dirs" {
@@ -182,11 +195,11 @@ func Run(lang Lang, name string, args []string, stdin io.Reader, stdout, stderr 
 			return 2
 		}
 		if err := writeHtaccess(m, *outDir, res); err != nil {
-			fmt.Fprintln(stderr, err)
+			fail(err.Error())
 			return 1
 		}
 		for _, n := range res.Notes {
-			fmt.Fprintln(stderr, m("note"), n)
+			fmt.Fprintln(stderr, m("note"), webrules.Printable(fmt.Sprint(n)))
 		}
 		return 0
 	}
@@ -198,11 +211,26 @@ func Run(lang Lang, name string, args []string, stdin io.Reader, stdout, stderr 
 			// Src is the source (Russian) note when text is a translation.
 			Src string `json:"src,omitempty"`
 		}
+		// The places with a password in .htaccess, also those that --panel-auth leaves out of the text.
+		type place struct {
+			Path    string `json:"path"`
+			Files   string `json:"files,omitempty"`
+			Pattern bool   `json:"pattern,omitempty"`
+		}
 		out := struct {
 			Text  string            `json:"text"`
 			Files map[string]string `json:"files,omitempty"`
 			Notes []note            `json:"notes"`
+			// Protected is absent when translating to .htaccess.
+			Protected *[]place `json:"protected,omitempty"`
 		}{Text: res.Text, Files: res.Files, Notes: []note{}}
+		if *to == "nginx" {
+			ps := []place{}
+			for _, p := range places {
+				ps = append(ps, place{p.Path, p.Files, p.Pattern})
+			}
+			out.Protected = &ps
+		}
 		for _, n := range res.Notes {
 			out.Notes = append(out.Notes, note{n.File, n.Line, n.Text, n.Src})
 		}
@@ -220,7 +248,7 @@ func Run(lang Lang, name string, args []string, stdin io.Reader, stdout, stderr 
 		fmt.Fprintf(stdout, "\n# ---- %s ----\n%s", f, res.Files[f])
 	}
 	for _, n := range res.Notes {
-		fmt.Fprintln(stderr, m("note"), n)
+		fmt.Fprintln(stderr, m("note"), webrules.Printable(fmt.Sprint(n)))
 	}
 	return 0
 }
@@ -245,12 +273,12 @@ func loadMaps(m msgs, tr func(string) string, specs []string, stderr io.Writer) 
 		}
 		data, base, err := readRules(m, file, nil)
 		if err != nil {
-			fmt.Fprintln(stderr, err)
+			fmt.Fprintln(stderr, webrules.Printable(err.Error()))
 			return nil, 1
 		}
 		mp, err := webrules.ParseMap(base, kind, data)
 		if err != nil {
-			fmt.Fprintln(stderr, tr(err.Error()))
+			fmt.Fprintln(stderr, webrules.Printable(tr(err.Error())))
 			return nil, 1
 		}
 		maps[name] = mp
@@ -293,13 +321,38 @@ func readRules(m msgs, path string, stdin io.Reader) (string, string, error) {
 	return string(b), name, nil
 }
 
-// loadHtaccess loads a file (or "-") as the root .htaccess, a directory as all .htaccess inside (symlinks not followed).
-func loadHtaccess(m msgs, path string, stdin io.Reader) ([]*webrules.Dir, error) {
+// linkedRules reports that a symbolic link leads to rules Apache reads: it is an .htaccess or a directory with one.
+// budget is how many files may still be looked at: links may lead anywhere.
+func linkedRules(p string, budget *int) bool {
+	fi, err := os.Stat(p)
+	if err != nil {
+		return false
+	}
+	if !fi.IsDir() {
+		return filepath.Base(p) == ".htaccess"
+	}
+	found := false
+	filepath.WalkDir(p+string(filepath.Separator), func(_ string, e fs.DirEntry, err error) error {
+		if *budget--; *budget < 0 {
+			return fs.SkipAll
+		}
+		if err == nil && e.Name() == ".htaccess" && !e.IsDir() {
+			found = true
+			return fs.SkipAll
+		}
+		return nil
+	})
+	return found
+}
+
+// loadHtaccess loads a file (or "-") as the root .htaccess, a directory as all .htaccess inside. Symbolic links are not
+// followed: links are those with rules behind them.
+func loadHtaccess(m msgs, path string, stdin io.Reader) (dirs []*webrules.Dir, links []string, err error) {
 	st := fs.FileInfo(nil)
 	if path != "-" {
 		var err error
 		if st, err = os.Stat(path); err != nil {
-			return nil, fileErr(m, path, err)
+			return nil, nil, fileErr(m, path, err)
 		}
 	}
 	load := func(file, dir, name string) (*webrules.Dir, error) {
@@ -316,25 +369,28 @@ func loadHtaccess(m msgs, path string, stdin io.Reader) ([]*webrules.Dir, error)
 	if st == nil || !st.IsDir() {
 		d, err := load(path, "/", ".htaccess")
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		return []*webrules.Dir{d}, nil
+		return []*webrules.Dir{d}, nil, nil
 	}
 	var files []string
-	err := filepath.WalkDir(path, func(p string, e fs.DirEntry, err error) error {
+	budget := 50000
+	err = filepath.WalkDir(path, func(p string, e fs.DirEntry, err error) error {
 		if err != nil {
 			return fileErr(m, p, err)
 		}
 		if e.Type().IsRegular() && e.Name() == ".htaccess" {
 			files = append(files, p)
+		} else if e.Type()&fs.ModeSymlink != 0 && linkedRules(p, &budget) {
+			rel, _ := filepath.Rel(path, p)
+			links = append(links, filepath.ToSlash(rel))
 		}
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	sort.Strings(files)
-	var dirs []*webrules.Dir
 	for _, f := range files {
 		rel, _ := filepath.Rel(path, filepath.Dir(f))
 		dir := "/"
@@ -345,14 +401,14 @@ func loadHtaccess(m msgs, path string, stdin io.Reader) ([]*webrules.Dir, error)
 		}
 		d, err := load(f, dir, name)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		dirs = append(dirs, d)
 	}
 	if len(dirs) == 0 {
-		return nil, fmt.Errorf(m("noFiles"), path)
+		return nil, nil, fmt.Errorf(m("noFiles"), path)
 	}
-	return dirs, nil
+	return dirs, links, nil
 }
 
 // localize puts the result into the output language: the "# …" comments of the text and files, and the notes.
@@ -372,24 +428,35 @@ func writeHtaccess(m msgs, root string, res webrules.Result) error {
 	for f, t := range res.Files {
 		files[f] = t
 	}
+	// inside the directory only: a link of the site's owner must not lead the file into another place
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		return err
+	}
+	dir, err := os.OpenRoot(root)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
 	var busy []string
 	for _, f := range sortedKeys(files) {
 		if strings.Contains(f, "..") || filepath.IsAbs(f) {
 			return fmt.Errorf(m("outside"), f)
 		}
-		if _, err := os.Lstat(filepath.Join(root, f)); err == nil {
+		if _, err := dir.Lstat(filepath.FromSlash(f)); err == nil {
 			busy = append(busy, f)
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return err
 		}
 	}
 	if len(busy) > 0 {
 		return fmt.Errorf(m("busy"), strings.Join(busy, ", "))
 	}
 	for _, f := range sortedKeys(files) {
-		p := filepath.Join(root, f)
-		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		p := filepath.FromSlash(f)
+		if err := dir.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 			return err
 		}
-		fh, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+		fh, err := dir.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 		if err != nil {
 			return err
 		}

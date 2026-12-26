@@ -49,41 +49,44 @@ describe('convert', () => {
     const r = engine.convert('apache2nginx', 'RewriteEngine On\nphp_value upload_max_filesize 64M\n')
     const n = r.notes.find((x) => x.line === 2)
     expect(n).toBeDefined()
-    expect(engine.translate(n!.text, 'en').complete).toBe(true)
-    const en = engine.convert('apache2nginx', 'RewriteEngine On\nphp_value upload_max_filesize 64M\n', { lang: 'en' }).notes.find((x) => x.line === 2)!
-    expect(en.text).not.toMatch(/[Ѐ-ӿ]/)
-    expect(en.src).toBe(n!.text)
-    expect(en.untranslated).toBeUndefined()
+    expect(n!.text).not.toMatch(/[Ѐ-ӿ]/)
+    expect(engine.translate(n!.text, 'ru').complete).toBe(true)
+    const ru = engine.convert('apache2nginx', 'RewriteEngine On\nphp_value upload_max_filesize 64M\n', { lang: 'ru' }).notes.find((x) => x.line === 2)!
+    expect(ru.text).toMatch(/[Ѐ-ӿ]/)
+    expect(ru.src).toBe(n!.text)
+    expect(ru.untranslated).toBeUndefined()
   })
 
   it('parse errors come with a line number', () => {
     const r = engine.convert('nginx2apache', 'location / {\n  return 301 /x\n}\n')
     expect(r.error).toBeDefined()
     expect(r.error!.line).toBeGreaterThan(0)
-    expect(engine.translate(r.error!.message, 'en').complete).toBe(true)
-    const en = engine.convert('nginx2apache', 'location / {\n  return 301 /x\n}\n', { lang: 'en' }).error!
-    expect(en.line).toBe(r.error!.line)
-    expect(en.message).not.toMatch(/[Ѐ-ӿ]/)
-    expect(en.src).toBe(r.error!.message)
+    expect(r.error!.message).toMatch(/^line \d+: /)
+    expect(engine.translate(r.error!.message, 'ru').complete).toBe(true)
+    const ru = engine.convert('nginx2apache', 'location / {\n  return 301 /x\n}\n', { lang: 'ru' }).error!
+    expect(ru.line).toBe(r.error!.line)
+    expect(ru.message).toMatch(/^строка \d+: /)
+    expect(ru.src).toBe(r.error!.message)
   })
 
-  it('the core translates notes, comments and errors: ru and no lang as is, unknown language — English', () => {
+  it('the core translates notes, comments and errors: en and no lang as is, unknown language — English, ru explicit', () => {
     const text = 'php_value upload_max_filesize 64M\n'
-    const ru = engine.convert('apache2nginx', text)
-    expect(engine.convert('apache2nginx', text, { lang: 'ru' })).toEqual(ru)
-    const de = engine.convert('apache2nginx', text, { lang: 'de' })
-    expect(de).toEqual(engine.convert('apache2nginx', text, { lang: 'en' }))
-    expect(engine.translateOutput(ru.output, 'en')).toBe(de.output)
-    expect(engine.translate(ru.notes[0].text, 'ru')).toEqual({ text: ru.notes[0].text, complete: true })
+    const en = engine.convert('apache2nginx', text)
+    expect(engine.convert('apache2nginx', text, { lang: 'en' })).toEqual(en)
+    expect(engine.convert('apache2nginx', text, { lang: 'de' })).toEqual(en)
+    const ru = engine.convert('apache2nginx', text, { lang: 'ru' })
+    expect(ru.notes[0].text).toMatch(/[Ѐ-ӿ]/)
+    expect(engine.translateOutput(en.output, 'ru')).toBe(ru.output)
+    expect(engine.translate(en.notes[0].text, 'en')).toEqual({ text: en.notes[0].text, complete: true })
   })
 
-  it('every example converts without a parse error and every note has an English translation', () => {
+  it('every example converts without a parse error and every note has a Russian translation', () => {
     for (const ex of EXAMPLES) {
       const r = engine.convert(ex.direction, ex.text)
       expect(r.error, `${ex.direction}/${ex.id}`).toBeUndefined()
-      const en = engine.convert(ex.direction, ex.text, { lang: 'en' })
-      for (const n of en.notes) expect(n.untranslated, `${ex.direction}/${ex.id}: ${n.src} → ${n.text}`).toBeUndefined()
-      expect(en.output, `${ex.direction}/${ex.id} output`).not.toMatch(/[Ѐ-ӿ]/)
+      expect(r.output, `${ex.direction}/${ex.id} output`).not.toMatch(/[Ѐ-ӿ]/)
+      const ru = engine.convert(ex.direction, ex.text, { lang: 'ru' })
+      for (const n of ru.notes) expect(n.untranslated, `${ex.direction}/${ex.id}: ${n.src} → ${n.text}`).toBeUndefined()
     }
   })
 
@@ -96,7 +99,7 @@ describe('convert', () => {
     expect(engine.convert('apache2nginx', text, { nginxTarget: 'headers-more' }).output).toMatch(/more_set_headers/)
     const merge = engine.convert('apache2nginx', text, { nginxTarget: 'merge' })
     expect(merge.notes.some((n) => /headers-more/.test(n.text))).toBe(false)
-    const old = engine.convert('apache2nginx', text, { nginxTarget: 'plain' })
+    const old = engine.convert('apache2nginx', text, { nginxTarget: 'plain', lang: 'ru' })
     expect(old.output).toMatch(/add_header/)
     expect(old.notes.some((n) => /nginx до 1\.29\.3 без headers-more/.test(n.text))).toBe(true)
   })
@@ -114,7 +117,7 @@ describe('convert', () => {
     expect(php.output).toMatch(/location = \/index\.php \{/)
     expect(php.output).not.toMatch(/location ~ "\^\/index/)
     expect(php.notes.some((n) => /PATH_INFO/.test(n.text))).toBe(false)
-    expect(engine.translateOutput(php.output, 'en')).not.toMatch(/[Ѐ-ӿ]/)
+    expect(php.output).not.toMatch(/[Ѐ-ӿ]/)
     // not an address — as empty: nothing goes into the config
     expect(engine.convert('apache2nginx', text, { phpPass: 'x; evil' }).output).not.toMatch(/fastcgi_pass|evil/)
   })
@@ -154,8 +157,8 @@ describe('convertFiles', () => {
   })
 
   it('bad and repeated directories are refused by the core too', () => {
-    expect(engine.convertFiles([{ dir: '/../etc/', text: root }]).error?.message).toMatch(/неверный каталог/)
-    expect(engine.convertFiles([{ dir: '/a/', text: root }, { dir: 'a', text: root }]).error?.message).toMatch(/дважды/)
+    expect(engine.convertFiles([{ dir: '/../etc/', text: root }]).error?.message).toMatch(/^invalid directory/)
+    expect(engine.convertFiles([{ dir: '/a/', text: root }, { dir: 'a', text: root }]).error?.message).toMatch(/given twice/)
     const many = Array.from({ length: 201 }, (_, i) => ({ dir: `/d${i}/`, text: root }))
     expect(engine.convertFiles(many).error?.message).toMatch(/htconv convert/)
     expect(engine.convertFiles([{ dir: '/../etc/', text: root }], { lang: 'en' }).error?.message).toMatch(/^invalid directory/)
@@ -181,7 +184,7 @@ describe('RewriteMap tables', () => {
   const rules = 'RewriteEngine On\nRewriteRule ^old/(.*)$ ${redirs:$1|/} [R=301,L]\n'
   it('without a table the reference goes to a note', () => {
     const r = engine.convert('apache2nginx', rules)
-    expect(r.notes.some((n) => /RewriteMap «redirs» не переводится: таблицы нет/.test(n.text))).toBe(true)
+    expect(r.notes.some((n) => /RewriteMap «redirs» is not converted: there is no table/.test(n.text))).toBe(true)
     expect(r.output).not.toMatch(/^map /m)
   })
   it('a txt table becomes a map block (first repeated key wins)', () => {
@@ -190,7 +193,7 @@ describe('RewriteMap tables', () => {
     expect(r.output).toMatch(/# RewriteMap redirs \(txt, redirs\.txt\)/)
     expect(r.output).toMatch(/"~\^old1\\\\z" "\/new1";/)
     expect(r.output).not.toMatch(/"\/x"/)
-    expect(r.notes.some((n) => /таблицы нет/.test(n.text))).toBe(false)
+    expect(r.notes.some((n) => /there is no table/.test(n.text))).toBe(false)
   })
   it('dbm source: the last repeated key wins; several files too', () => {
     const r = engine.convertFiles([{ dir: '/', text: rules }], { maps: [{ name: 'redirs', kind: 'dbm', file: 'r.txt', text: 'old1 /a\nold1 /b\n' }] })
@@ -202,24 +205,26 @@ describe('RewriteMap tables', () => {
     expect(engine.convert('apache2nginx', rules, { maps: [{ name: 'redirs', kind: 'txt', file: 'x', text: 'old1\0 /a' }] }).output).not.toMatch(/^map /m)
   })
   it('a message with a known tail appended by the core is translated whole', () => {
-    expect(engine.translate('.htaccess:3: Header Vary как у Apache: ответы PHP с любым кодом, свои ответы сервера — только 2xx и 304', 'en')).toEqual({
-      text: ".htaccess:3: Header Vary as in Apache: PHP responses with any code, the server's own responses only 2xx and 304",
+    expect(engine.translate(".htaccess:3: Header Vary as in Apache: PHP responses with any code, the server's own responses only 2xx and 304", 'ru')).toEqual({
+      text: '.htaccess:3: Header Vary как у Apache: ответы PHP с любым кодом, свои ответы сервера — только 2xx и 304',
       complete: true,
     })
   })
   it('translates a templated note and one whose last argument is empty', () => {
-    const r = engine.translate('RewriteCond %{REQUEST_FILENAME} -l не переводится', 'en')
+    const r = engine.translate('RewriteCond %{REQUEST_FILENAME} -l is not converted', 'ru')
     expect(r.complete).toBe(true)
-    expect(r.text).not.toMatch(/[а-я]/i)
-    expect(engine.translate('AddType text/html .html .htm — типы и обработчики задаёт сервер назначения: проверьте вручную', 'en').text).toBe(
-      'AddType text/html .html .htm — types and handlers are set by the destination server: check manually',
+    expect(r.text).toBe('RewriteCond %{REQUEST_FILENAME} -l не переводится')
+    expect(engine.translate('AddType text/html .html .htm — types and handlers are set by the destination server: check manually', 'ru').text).toBe(
+      'AddType text/html .html .htm — типы и обработчики задаёт сервер назначения: проверьте вручную',
     )
   })
   it('parseMap counts keys and reports a binary file', () => {
     expect(engine.parseMap('txt', 'r.txt', 'a 1\nb 2\n  c 3\n# d 4\ne\n')).toEqual({ entries: 2, error: '' })
     const bin = engine.parseMap('dbm', 'r.dbm', 'a\0b')
     expect(bin.entries).toBe(0)
-    expect(engine.translate(bin.error, 'en')).toEqual({ text: 'table r.dbm: a binary file — give the text source httxt2dbm built it from', complete: true })
+    expect(bin.error).toBe('table r.dbm: a binary file — give the text source httxt2dbm built it from')
+    expect(engine.translate(bin.error, 'ru').complete).toBe(true)
+    expect(engine.parseMap('dbm', 'r.dbm', 'a\0b', 'ru').error).toMatch(/^таблица r\.dbm: /)
     expect(engine.parseMap('dbm', 'r.dbm', 'a\0b', 'en').error).toBe('table r.dbm: a binary file — give the text source httxt2dbm built it from')
     expect(engine.parseMap('txt', 'r.txt', 'x'.repeat(2 * 1024 * 1024 + 1), 'en').error).toMatch(/^table r\.txt: larger than 2 MB/)
   })

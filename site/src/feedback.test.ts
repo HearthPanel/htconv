@@ -43,7 +43,38 @@ describe('scan', () => {
   })
 })
 
+describe('scan: addresses', () => {
+  it('finds IPv6 in every written form', () => {
+    const found = ['2a01:4f8:c0c:1234::1', '2a01:4f8:5::/48', '2a01:4f8:0:0:0:0:0:1', 'fe80::1', '::ffff:85.143.22.7', '2A01::B:C']
+    for (const ip of found) expect(kinds(`Require ip ${ip}`), ip).toEqual([`ip:${ip}`])
+    expect(kinds('listen [2a01:4f8::7]:443;')).toEqual(['ip:2a01:4f8::7'])
+    expect(kinds('allow 2a01:4f8::7;')).toEqual(['ip:2a01:4f8::7'])
+  })
+
+  it('is not misled by what only looks like IPv6', () => {
+    for (const s of ['12:30:45', '::1', '::', 'listen [::]:80', '2001:db8::5', '1:2:3', 'a:b:c:d:e:f:1:2:3', 'std::map', '%{TIME_HOUR}:00:00', '1::2::3', '::/200'])
+      expect(kinds(s), s).toEqual([])
+  })
+
+  it('finds IPv4 with escaped dots and replaces it the same way', () => {
+    expect(kinds('RewriteCond %{REMOTE_ADDR} ^85\\.143\\.22\\.7$')).toEqual(['ip:85\\.143\\.22\\.7'])
+    expect(kinds('^127\\.0\\.0\\.1$')).toEqual([])
+    expect(maskSensitive('^85\\.143\\.22\\.7$ 85.143.22.7')).toBe('^192\\.0\\.2\\.1$ 192.0.2.1')
+  })
+
+  it('finds a site in a socket name, but not the version of PHP', () => {
+    expect(kinds('unix:/run/php/php8.4-fpm.sock')).toEqual([])
+    expect(maskSensitive('unix:/run/php/shop.ru.sock')).toBe('unix:/run/php/example.com.sock')
+  })
+})
+
 describe('maskSensitive', () => {
+  it('nothing is found in the text after masking', () => {
+    const masked = maskSensitive('Require ip 2a01:4f8::7/64 85.1.2.3\nRedirect / https://shop.ru/')
+    expect(masked).toBe('Require ip 2001:db8::1/64 192.0.2.2\nRedirect / https://example.com/')
+    expect(kinds(masked)).toEqual([])
+  })
+
   it('replaces consistently and keeps regex escaping', () => {
     const text = 'RewriteCond %{HTTP_HOST} ^shop\\.ru$\nRewriteRule ^ https://shop.ru/ [R=301]\nRequire ip 85.1.2.3/24\n'
     expect(maskSensitive(text)).toBe(
@@ -74,6 +105,7 @@ const ctx: FeedbackContext = {
 }
 const form: FeedbackForm = {
   input: ctx.input,
+  phpPass: ctx.phpPass,
   comment: '  нужен 301 ',
   expected: '',
   siteUrl: '',
@@ -100,6 +132,14 @@ describe('buildSubmission', () => {
   it('drops the result when the input was edited', () => {
     const s = buildSubmission(ctx, { ...form, input: 'RewriteRule ^c$ /d [R]\n', siteUrl: 'https://x.ru' })
     expect(s).toMatchObject({ output: '', notes: [], error: '', allowSiteCheck: true })
+  })
+
+  it('a masked PHP address goes instead of the real one, and the result with the real one does not go', () => {
+    const real = { ...ctx, phpPass: '10.1.2.3:9000' }
+    expect(buildSubmission(real, { ...form, phpPass: real.phpPass }).output).toBe(ctx.output)
+    const s = buildSubmission(real, { ...form, phpPass: maskSensitive(real.phpPass) })
+    expect(s).toMatchObject({ phpPass: '192.0.2.1:9000', output: '', notes: [], error: '' })
+    expect(JSON.stringify(s)).not.toContain('10.1.2.3')
   })
 
   it('sends only the options of the chosen direction', () => {
@@ -159,6 +199,24 @@ describe('attached files', () => {
     const files = [{ name: 'redirs.txt', text: '/a /b\n' }]
     expect(buildSubmission(ctx, form).attachments).toEqual([])
     expect(buildSubmission(ctx, { ...form, files }).attachments).toEqual(files)
+  })
+
+  it('without a table of the converter the result does not go either', () => {
+    const maps = [{ name: 'users.txt', text: '/a /private\n' }]
+    const withMap = { ...ctx, maps }
+    expect(buildSubmission(withMap, { ...form, files: maps }).output).toBe(ctx.output)
+    for (const files of [[], [{ name: 'users.txt', text: '/a /b\n' }]]) {
+      const sent = buildSubmission(withMap, { ...form, files })
+      expect(sent.output).toBe('')
+      expect(sent.notes).toEqual([])
+    }
+  })
+
+  it('a masked table keeps its original lines out of the result', () => {
+    const maps = [{ name: 'users.txt', text: 'a https://shop.ru/\n' }]
+    const output = 'map $x $y { a https://shop.ru/; }'
+    const files = [{ name: 'users.txt', text: maskSensitive(maps[0].text) }]
+    expect(JSON.stringify(buildSubmission({ ...ctx, maps, output }, { ...form, files }))).not.toContain('shop.ru')
   })
 
   it('names lose directories and control characters and do not repeat', () => {

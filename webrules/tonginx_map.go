@@ -33,12 +33,12 @@ type Map struct {
 // ignored; a line without a value is skipped. A binary DBM file is not read: its text source is needed.
 func ParseMap(file, kind, data string) (*Map, error) {
 	if kind != MapTxt && kind != MapDbm {
-		return nil, fmt.Errorf("таблица %s: вид %q не переводится, ожидается %s или %s", file, kind, MapTxt, MapDbm)
+		return nil, fmt.Errorf("table %s: kind %q is not converted, expected %s or %s", file, kind, MapTxt, MapDbm)
 	}
 	if strings.IndexByte(data, 0) >= 0 {
-		return nil, fmt.Errorf("таблица %s: двоичный файл — дайте текстовый исходник, из которого его собрал httxt2dbm", file)
+		return nil, fmt.Errorf("table %s: a binary file — give the text source httxt2dbm built it from", file)
 	}
-	m := &Map{File: file, Kind: kind}
+	m := &Map{File: printable(file), Kind: kind}
 	at := map[string]int{}
 	for i, l := range strings.Split(data, "\n") {
 		l = strings.TrimSuffix(l, "\r")
@@ -99,7 +99,7 @@ func mapRef(s string) (n int, name, key, def string, hasDef bool, err string) {
 			depth--
 		case s[i] == '}':
 			if colon < 0 {
-				return 0, "", "", "", false, "в «${…}» нет «:» — ссылка на RewriteMap пишется как ${имя:ключ}"
+				return 0, "", "", "", false, "“${…}” has no “:” — a RewriteMap reference is written as ${name:key}"
 			}
 			name, key = s[2:colon], s[colon+1:i]
 			if bar >= 0 {
@@ -112,7 +112,7 @@ func mapRef(s string) (n int, name, key, def string, hasDef bool, err string) {
 			bar = i
 		}
 	}
-	return 0, "", "", "", false, "не закрыта ${"
+	return 0, "", "", "", false, "unclosed ${"
 }
 
 // mapValue translates "${name:key|default}" to nginx: with a constant key, straight from the table, otherwise a variable
@@ -120,7 +120,7 @@ func mapRef(s string) (n int, name, key, def string, hasDef bool, err string) {
 func (g *gen) mapValue(name, key, def string, hasDef bool, res resolver, hashEsc bool) (string, bool, string) {
 	m := g.o.Maps[name]
 	if m == nil {
-		return "", false, "RewriteMap «" + name + "» не переводится: таблицы нет — дайте конвертеру её файл (txt: или текстовый исходник dbm:); виды int:, rnd:, prg:, dbd: не переводятся"
+		return "", false, fmt.Sprintf("RewriteMap «%s» is not converted: there is no table — give the converter its file (txt: or the text source of dbm:); the int:, rnd:, prg:, dbd: kinds are not converted", name)
 	}
 	k, kdyn, err := g.value(key, res, false)
 	if err != "" {
@@ -136,7 +136,7 @@ func (g *gen) mapValue(name, key, def string, hasDef bool, res resolver, hashEsc
 	if !kdyn {
 		if v, ok := m.lookup(k); ok && k != "" {
 			if strings.Contains(v, "$") {
-				return "", false, "знак «$» в значении таблицы " + m.File + " в строке nginx не записать"
+				return "", false, "a “$” sign in a value of table " + m.File + " cannot be written in an nginx string"
 			}
 			return escHash(v, hashEsc), false, ""
 		}
@@ -148,13 +148,14 @@ func (g *gen) mapValue(name, key, def string, hasDef bool, res resolver, hashEsc
 	}
 	if g.mapVars == nil {
 		g.mapVars = map[string]string{}
-		g.mapNamed = map[string]int{}
+		g.mapNamed = map[string]bool{}
 	}
-	g.mapNamed[name]++
-	v := "hp_map_" + regexp.MustCompile(`[^A-Za-z0-9_]`).ReplaceAllString(name, "_")
-	if n := g.mapNamed[name]; n > 1 {
-		v += fmt.Sprintf("_%d", n)
+	base := "hp_map_" + regexp.MustCompile(`[^A-Za-z0-9_]`).ReplaceAllString(name, "_")
+	v := base
+	for n := 2; g.mapNamed[strings.ToLower(v)]; n++ { // nginx does not tell the case of variable names apart
+		v = fmt.Sprintf("%s_%d", base, n)
 	}
+	g.mapNamed[strings.ToLower(v)] = true
 	g.mapVars[id] = v
 	g.mapBlocks = append(g.mapBlocks, g.mapBlock(m, name, k, v, d, hashEsc))
 	return "${" + v + "}", true, ""
@@ -173,13 +174,13 @@ func escHash(s string, on bool) string {
 // no larger than mapRegexMax.
 func (g *gen) mapBlock(m *Map, name, key, v, def string, hashEsc bool) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "# RewriteMap %s (%s, %s)\nmap %s $%s {\n    volatile;\n    default %s;\n", name, m.Kind, m.File, q(key), v, q(def))
+	fmt.Fprintf(&b, "# RewriteMap %s (%s, %s)\nmap %s $%s {\n    volatile;\n    default %s;\n", printable(name), m.Kind, m.File, q(key), v, q(def))
 	regex := len(m.Entries) <= mapRegexMax
 	caseNote, longNote := false, false
 	seen := map[string]bool{}
 	for _, e := range m.Entries {
 		if strings.Contains(e.Value, "$") {
-			g.note(m.File, e.Line, "ключ %q пропущен: знак «$» в значении nginx не записать", e.Key)
+			g.note(m.File, e.Line, "key %q skipped: a “$” sign in an nginx value cannot be written", e.Key)
 			continue
 		}
 		val := q(escHash(e.Value, hashEsc))
@@ -190,7 +191,7 @@ func (g *gen) mapBlock(m *Map, name, key, v, def string, hashEsc bool) string {
 		}
 		lk := strings.ToLower(e.Key)
 		if seen[lk] {
-			g.note(m.File, e.Line, "ключ %q пропущен: в nginx он совпадает с ключом выше, который отличается только регистром", e.Key)
+			g.note(m.File, e.Line, "key %q skipped: in nginx it equals a key above that differs only in case", e.Key)
 			continue
 		}
 		seen[lk] = true
@@ -204,21 +205,21 @@ func (g *gen) mapBlock(m *Map, name, key, v, def string, hashEsc bool) string {
 	}
 	b.WriteString("}\n")
 	if caseNote {
-		g.note(m.File, 0, "в таблице больше %d ключей, они строковые: nginx сравнивает их без учёта регистра, Apache — с учётом", mapRegexMax)
+		g.note(m.File, 0, "the table has more than %d keys, so they are plain strings: nginx compares them case-insensitively, Apache case-sensitively", mapRegexMax)
 	}
 	if longNote {
-		g.note(m.File, 0, "есть ключи длиннее %d символов: если nginx -t пишет «could not build map_hash», увеличьте map_hash_bucket_size на уровне http", mapHashKeyMax)
+		g.note(m.File, 0, "some keys are longer than %d characters: if nginx -t reports “could not build map_hash”, raise map_hash_bucket_size at the http level", mapHashKeyMax)
 	}
 	return b.String()
 }
 
 // mapsHeaderGen replaces mapsHeader when there are no RewriteMap tables, only other map blocks.
-const mapsHeaderGen = "# Блоки map уровня http (вне server). В HearthPanel вставьте вывод в «Свои директивы»\n" +
-	"# как есть: панель сама вынесет их на уровень http. В своём nginx перенесите их в http { … }.\n"
+const mapsHeaderGen = "# map blocks of the http level (outside server). In HearthPanel paste the output into “Custom directives”\n" +
+	"# as is: the panel moves them to the http level itself. In your own nginx move them into http { … }.\n"
 
 // mapsHeader is the explanation before the map blocks at the start of the output.
-const mapsHeader = "# Таблицы RewriteMap — блоки map уровня http (вне server). В HearthPanel вставьте вывод в «Свои директивы»\n" +
-	"# как есть: панель сама вынесет их на уровень http. В своём nginx перенесите их в http { … }.\n"
+const mapsHeader = "# RewriteMap tables are map blocks of the http level (outside server). In HearthPanel paste the output into “Custom directives”\n" +
+	"# as is: the panel moves them to the http level itself. In your own nginx move them into http { … }.\n"
 
 // MapsHeaders are the explanations ToNginx puts before the map blocks: a panel that moves the maps to the http level
 // itself (hp-migrate import) removes them from the text.

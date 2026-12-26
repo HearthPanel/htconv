@@ -8,6 +8,7 @@ package webrules
 import (
 	"fmt"
 	"strings"
+	"unicode"
 )
 
 // Directive is one Apache directive or a block (<IfModule>, <Files>, <FilesMatch>, <If>…) with its own directives.
@@ -44,16 +45,22 @@ func ParseApache(text string) ([]Directive, error) {
 		raw, start := lines[i], i+1
 		for strings.HasSuffix(raw, "\\") && !strings.HasSuffix(raw, "\\\\") && i+1 < len(lines) {
 			i++
-			raw = raw[:len(raw)-1] + lines[i]
+			if raw = raw[:len(raw)-1] + lines[i]; len(raw) > maxLine {
+				break
+			}
+		}
+		if len(raw) > maxLine {
+			return nil, fmt.Errorf("line %d: longer than %d bytes, Apache does not read it either", start, maxLine)
 		}
 		line := strings.TrimSpace(raw)
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
 		if strings.HasPrefix(line, "</") {
-			name := strings.TrimSuffix(strings.TrimPrefix(line, "</"), ">")
+			// the name is the first word up to ">": Apache does not read the rest of a closing line
+			name, _, _ := strings.Cut(strings.TrimPrefix(line, "</"), ">")
 			if len(stack) == 0 || !strings.EqualFold(stack[len(stack)-1].name, strings.TrimSpace(name)) {
-				return nil, fmt.Errorf("строка %d: лишний %s", start, line)
+				return nil, fmt.Errorf("line %d: unexpected %s", start, shown(line))
 			}
 			f := stack[len(stack)-1]
 			stack = stack[:len(stack)-1]
@@ -61,24 +68,49 @@ func ParseApache(text string) ([]Directive, error) {
 			continue
 		}
 		if strings.HasPrefix(line, "<") {
-			inner := strings.TrimSuffix(strings.TrimPrefix(line, "<"), ">")
+			inner := strings.TrimPrefix(line, "<")
+			if i := strings.LastIndexByte(inner, '>'); i >= 0 { // Apache reads the arguments up to the last ">"
+				inner = inner[:i]
+			}
 			args, err := splitArgs(inner, false)
 			if err != nil || len(args) == 0 {
-				return nil, fmt.Errorf("строка %d: не разобран блок %s", start, line)
+				return nil, fmt.Errorf("line %d: cannot parse block %s", start, shown(line))
+			}
+			if len(stack) >= maxDepth {
+				return nil, fmt.Errorf("line %d: more than %d nested blocks", start, maxDepth)
 			}
 			stack = append(stack, frame{d: Directive{Name: "<" + args[0], Args: args[1:], Line: start}, name: args[0]})
 			continue
 		}
 		args, err := splitArgs(line, len(line) > 7 && strings.EqualFold(line[:7], "rewrite"))
 		if err != nil {
-			return nil, fmt.Errorf("строка %d: %v", start, err)
+			return nil, fmt.Errorf("line %d: %v", start, err)
 		}
 		add(Directive{Name: args[0], Args: args[1:], Line: start})
 	}
 	if len(stack) > 0 {
-		return nil, fmt.Errorf("строка %d: блок %s не закрыт", stack[len(stack)-1].d.Line, stack[len(stack)-1].name)
+		return nil, fmt.Errorf("line %d: block %s is not closed", stack[len(stack)-1].d.Line, shown(stack[len(stack)-1].name))
 	}
 	return top, nil
+}
+
+// Printable replaces control characters, which a terminal would obey: notes and errors quote the text of the file.
+func Printable(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			return '\uFFFD'
+		}
+		return r
+	}, s)
+}
+
+// shown is a piece of the file for an error text: short and printable.
+func shown(s string) string {
+	s = Printable(s)
+	if r := []rune(s); len(r) > 200 {
+		s = string(r[:200]) + "…"
+	}
+	return s
 }
 
 // splitArgs splits a line into words like ap_getword_conf: quotes " and ' group, `\` before a quote escapes it;

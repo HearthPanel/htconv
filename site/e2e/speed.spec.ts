@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-// First paint: no style sheet request, the header does not shift on start, the converter's start forces no layout.
+// First paint: no style sheet request, the header does not shift on start, the converter's start forces no layout,
+// scripts are not requests the first paint waits for.
 import { expect, test } from '@playwright/test'
 
 const pages = ['', 'how-it-works.html', 'ru/', 'ru/privacy.html', 'news/', 'cms/wordpress.html', 'changelog.html']
@@ -37,3 +38,12 @@ test('the language list is there without JS', async ({ browser }) => {
   expect(await page.locator('.site-header').evaluate((e) => getComputedStyle(e).display)).toBe('flex')
   await ctx.close()
 })
+
+for (const path of ['', 'ru/', 'news/', 'ru/cms/wordpress.html']) {
+  test(`scripts at low priority: /${path}`, async ({ request }) => {
+    const html = await (await request.get(path)).text()
+    const modules = html.match(/<script type="module"[^>]*>|<link rel="modulepreload"[^>]*>/g) ?? []
+    expect(modules.length).toBeGreaterThan(0)
+    for (const m of modules) expect(m).toContain('fetchpriority="low"')
+  })
+}

@@ -14,6 +14,7 @@ import { CMS_ID_RE, cmsEngine, cmsFile, cmsListHtml, cmsPageHtml, cmsRules, cmsT
 import { examplesFor } from './src/core/examples.ts'
 import { changelogFile, changelogHtml, loadChangelog } from './changelog-pages.ts'
 import { loadNews, nestLinks, newsFeed, newsFile, newsListHtml, newsPageHtml, newsStamp, newsText, NEWS_SLUG_RE, type NewsPost } from './news-pages.ts'
+import { attr, esc } from './html-escape.ts'
 
 const root = import.meta.dirname
 
@@ -21,8 +22,6 @@ export const ORIGIN = 'https://htconv.dev'
 export const LANG_CODES = ['en', 'ru'] as const
 export type LangCode = (typeof LANG_CODES)[number]
 const OG_LOCALE: Record<LangCode, string> = { en: 'en_US', ru: 'ru_RU' }
-/** Names in the header's language list (as LANGS in src/i18n/i18n.ts): the list is in the HTML, so it does not shift the header. */
-const LANG_NAMES: Record<LangCode, string> = { en: 'English', ru: 'Русский' }
 
 /** Page (data-page on body) → file. */
 export const PAGES: Record<string, string> = {
@@ -112,8 +111,6 @@ export function loadDict(lang: LangCode): Record<string, string> {
   return JSON.parse(readFileSync(resolve(root, `src/i18n/locales/${lang}.json`), 'utf8'))
 }
 
-const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-const attr = (s: string) => esc(s).replace(/"/g, '&quot;')
 const plain = (s: string) => s.replace(/<[^>]+>/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
 
 export function pageUrl(page: string, lang: LangCode, base: string): string {
@@ -138,14 +135,50 @@ export function seoHead(page: string, lang: LangCode, dict: Record<string, strin
   const desc = cms ? cmsText(cms, lang).desc : post ? newsText(post, lang).description : need(`meta.desc.${page}`)
   const image = `${ORIGIN}${cfg.base}og.png`
   const feed = `${ORIGIN}${cfg.base}${lang === 'en' ? '' : `${lang}/`}news/feed.xml`
+  const c: SeoCtx = { lang, base: cfg.base, url, title, desc, image, need }
   const lines = [
     cfg.index
       ? '<meta name="robots" content="index, follow, max-snippet:-1, max-image-preview:large">'
       : '<meta name="robots" content="noindex, nofollow">',
     `<meta name="description" content="${attr(desc)}">`,
     `<link rel="canonical" href="${url}">`,
-    ...LANG_CODES.map((l) => `<link rel="alternate" hreflang="${l}" href="${pageUrl(page, l, cfg.base)}">`),
-    `<link rel="alternate" hreflang="x-default" href="${pageUrl(page, 'en', cfg.base)}">`,
+    ...hreflangLinks(page, cfg.base),
+    ...ogTags(c, post),
+    `<link rel="icon" href="${cfg.base}favicon.ico" sizes="48x48">`,
+    `<link rel="icon" href="${cfg.base}favicon.svg" type="image/svg+xml">`,
+    `<link rel="apple-touch-icon" href="${cfg.base}apple-touch-icon.png">`,
+    `<link rel="manifest" href="${cfg.base}${lang === 'en' ? '' : `${lang}/`}manifest.webmanifest">`,
+    ...(page === 'news' || post ? [`<link rel="alternate" type="application/atom+xml" title="${attr(need('news.feed.title'))}" href="${feed}">`] : []),
+  ]
+  if (page === 'converter') lines.push(ldScript(converterLd(c, dict)))
+  if (cms) lines.push(ldScript(cmsLd(c, cms)))
+  if (post) lines.push(ldScript(postLd(c, post)))
+  return `<!--seo-->\n${lines.join('\n')}\n<!--/seo-->`
+}
+
+/** What the parts of the SEO head share: language, base path, page address and texts. */
+interface SeoCtx {
+  lang: LangCode
+  base: string
+  url: string
+  title: string
+  desc: string
+  image: string
+  need: (key: string) => string
+}
+
+/** hreflang alternates: one per language plus x-default (English). */
+export function hreflangLinks(page: string, base: string): string[] {
+  return [
+    ...LANG_CODES.map((l) => `<link rel="alternate" hreflang="${l}" href="${pageUrl(page, l, base)}">`),
+    `<link rel="alternate" hreflang="x-default" href="${pageUrl(page, 'en', base)}">`,
+  ]
+}
+
+/** Open Graph and Twitter card tags; a news post is an article with its publication time. */
+function ogTags(c: SeoCtx, post: ReturnType<typeof newsOf>): string[] {
+  const { lang, url, title, desc, image, need } = c
+  return [
     `<meta property="og:type" content="${post ? 'article' : 'website'}">`,
     ...(post?.date ? [`<meta property="article:published_time" content="${newsStamp(post)}">`] : []),
     '<meta property="og:site_name" content="htconv">',
@@ -162,99 +195,103 @@ export function seoHead(page: string, lang: LangCode, dict: Record<string, strin
     `<meta name="twitter:title" content="${attr(title)}">`,
     `<meta name="twitter:description" content="${attr(desc)}">`,
     `<meta name="twitter:image" content="${image}">`,
-    `<link rel="icon" href="${cfg.base}favicon.ico" sizes="48x48">`,
-    `<link rel="icon" href="${cfg.base}favicon.svg" type="image/svg+xml">`,
-    `<link rel="apple-touch-icon" href="${cfg.base}apple-touch-icon.png">`,
-    `<link rel="manifest" href="${cfg.base}${lang === 'en' ? '' : `${lang}/`}manifest.webmanifest">`,
-    ...(page === 'news' || post ? [`<link rel="alternate" type="application/atom+xml" title="${attr(need('news.feed.title'))}" href="${feed}">`] : []),
   ]
-  if (page === 'converter') {
-    const faq = Object.keys(dict)
-      .filter((k) => /^faq\.q\d+$/.test(k))
-      .sort((a, b) => Number(a.slice(5)) - Number(b.slice(5)))
-      .map((q) => ({
-        '@type': 'Question',
-        name: plain(need(q)),
-        acceptedAnswer: { '@type': 'Answer', text: plain(need(q.replace('.q', '.a'))) },
-      }))
-    const ld = {
-      '@context': 'https://schema.org',
-      '@graph': [
-        {
-          '@type': 'WebApplication',
-          name: 'htconv',
-          alternateName: need('meta.ld.name'),
-          url,
-          description: desc,
-          inLanguage: lang,
-          applicationCategory: 'DeveloperApplication',
-          operatingSystem: 'Any (web browser)',
-          browserRequirements: 'Requires WebAssembly',
-          isAccessibleForFree: true,
-          offers: { '@type': 'Offer', price: '0', priceCurrency: 'USD' },
-          license: 'https://www.apache.org/licenses/LICENSE-2.0',
-          featureList: need('meta.ld.features').split('|'),
-          author: { '@type': 'Organization', name: 'HearthPanel' },
-          publisher: { '@type': 'Organization', name: 'HearthPanel' },
-          image,
-        },
-        { '@type': 'FAQPage', inLanguage: lang, mainEntity: faq },
-      ],
-    }
-    // no </script> inside the JSON
-    lines.push(`<script type="application/ld+json">${JSON.stringify(ld).replace(/</g, '\\u003c')}</script>`)
+}
+
+/** JSON-LD in a script tag; no </script> inside the JSON. */
+export function ldScript(ld: object): string {
+  return `<script type="application/ld+json">${JSON.stringify(ld).replace(/</g, '\\u003c')}</script>`
+}
+
+/** Converter page: the web application and the FAQ from the dictionary. */
+function converterLd(c: SeoCtx, dict: Record<string, string>): object {
+  const { lang, url, desc, image, need } = c
+  const faq = Object.keys(dict)
+    .filter((k) => /^faq\.q\d+$/.test(k))
+    .sort((a, b) => Number(a.slice(5)) - Number(b.slice(5)))
+    .map((q) => ({
+      '@type': 'Question',
+      name: plain(need(q)),
+      acceptedAnswer: { '@type': 'Answer', text: plain(need(q.replace('.q', '.a'))) },
+    }))
+  return {
+    '@context': 'https://schema.org',
+    '@graph': [
+      {
+        '@type': 'WebApplication',
+        name: 'htconv',
+        alternateName: need('meta.ld.name'),
+        url,
+        description: desc,
+        inLanguage: lang,
+        applicationCategory: 'DeveloperApplication',
+        operatingSystem: 'Any (web browser)',
+        browserRequirements: 'Requires WebAssembly',
+        isAccessibleForFree: true,
+        offers: { '@type': 'Offer', price: '0', priceCurrency: 'USD' },
+        license: 'https://www.apache.org/licenses/LICENSE-2.0',
+        featureList: need('meta.ld.features').split('|'),
+        author: { '@type': 'Organization', name: 'HearthPanel' },
+        publisher: { '@type': 'Organization', name: 'HearthPanel' },
+        image,
+      },
+      { '@type': 'FAQPage', inLanguage: lang, mainEntity: faq },
+    ],
   }
-  if (cms) {
-    const t = cmsText(cms, lang)
-    const ld = {
-      '@context': 'https://schema.org',
-      '@graph': [
-        {
-          '@type': 'BreadcrumbList',
-          itemListElement: [
-            { '@type': 'ListItem', position: 1, name: 'htconv', item: pageUrl('converter', lang, cfg.base) },
-            { '@type': 'ListItem', position: 2, name: plain(need('cms.crumb')), item: pageUrl('cms', lang, cfg.base) },
-            { '@type': 'ListItem', position: 3, name: cms.name, item: url },
-          ],
-        },
-        {
-          '@type': 'FAQPage',
-          inLanguage: lang,
-          mainEntity: t.faq.map(([q, a]) => ({ '@type': 'Question', name: q, acceptedAnswer: { '@type': 'Answer', text: plainText(a) } })),
-        },
-      ],
-    }
-    lines.push(`<script type="application/ld+json">${JSON.stringify(ld).replace(/</g, '\\u003c')}</script>`)
+}
+
+/** CMS page: breadcrumbs and its FAQ. */
+function cmsLd(c: SeoCtx, cms: NonNullable<ReturnType<typeof cmsOf>>): object {
+  const { lang, base, url, need } = c
+  const t = cmsText(cms, lang)
+  return {
+    '@context': 'https://schema.org',
+    '@graph': [
+      {
+        '@type': 'BreadcrumbList',
+        itemListElement: [
+          { '@type': 'ListItem', position: 1, name: 'htconv', item: pageUrl('converter', lang, base) },
+          { '@type': 'ListItem', position: 2, name: plain(need('cms.crumb')), item: pageUrl('cms', lang, base) },
+          { '@type': 'ListItem', position: 3, name: cms.name, item: url },
+        ],
+      },
+      {
+        '@type': 'FAQPage',
+        inLanguage: lang,
+        mainEntity: t.faq.map(([q, a]) => ({ '@type': 'Question', name: q, acceptedAnswer: { '@type': 'Answer', text: plainText(a) } })),
+      },
+    ],
   }
-  if (post) {
-    const ld = {
-      '@context': 'https://schema.org',
-      '@graph': [
-        {
-          '@type': 'BreadcrumbList',
-          itemListElement: [
-            { '@type': 'ListItem', position: 1, name: 'htconv', item: pageUrl('converter', lang, cfg.base) },
-            { '@type': 'ListItem', position: 2, name: need('news.crumb'), item: pageUrl('news', lang, cfg.base) },
-            { '@type': 'ListItem', position: 3, name: title, item: url },
-          ],
-        },
-        {
-          '@type': 'BlogPosting',
-          headline: title,
-          description: desc,
-          inLanguage: lang,
-          url,
-          mainEntityOfPage: url,
-          ...(post.date ? { datePublished: newsStamp(post) } : {}),
-          image,
-          author: { '@type': 'Organization', name: 'HearthPanel' },
-          publisher: { '@type': 'Organization', name: 'HearthPanel' },
-        },
-      ],
-    }
-    lines.push(`<script type="application/ld+json">${JSON.stringify(ld).replace(/</g, '\\u003c')}</script>`)
+}
+
+/** News post: breadcrumbs and the post itself. */
+function postLd(c: SeoCtx, post: NonNullable<ReturnType<typeof newsOf>>): object {
+  const { lang, base, url, title, desc, image, need } = c
+  return {
+    '@context': 'https://schema.org',
+    '@graph': [
+      {
+        '@type': 'BreadcrumbList',
+        itemListElement: [
+          { '@type': 'ListItem', position: 1, name: 'htconv', item: pageUrl('converter', lang, base) },
+          { '@type': 'ListItem', position: 2, name: need('news.crumb'), item: pageUrl('news', lang, base) },
+          { '@type': 'ListItem', position: 3, name: title, item: url },
+        ],
+      },
+      {
+        '@type': 'BlogPosting',
+        headline: title,
+        description: desc,
+        inLanguage: lang,
+        url,
+        mainEntityOfPage: url,
+        ...(post.date ? { datePublished: newsStamp(post) } : {}),
+        image,
+        author: { '@type': 'Organization', name: 'HearthPanel' },
+        publisher: { '@type': 'Organization', name: 'HearthPanel' },
+      },
+    ],
   }
-  return `<!--seo-->\n${lines.join('\n')}\n<!--/seo-->`
 }
 
 /** End of the element opened by tag, starting at position from (after ">"): nested tags of the same name are accounted for. */
@@ -367,12 +404,12 @@ export function localize(html: string, lang: LangCode, cfg: SeoConfig, dict = lo
   html = html.replace(/<!--seo-->[\s\S]*?<!--\/seo-->/, seoHead(pageOf(html), lang, dict, cfg))
   html = html.replace(/<!--support:(\w+)-->[\s\S]*?<!--\/support-->/g, (_, kind: string) => `<!--support:${kind}-->${supportHtml(kind, lang, dict)}<!--/support-->`)
   const page = pageOf(html)
-  html = html.replace(/<!--cms-->[\s\S]*?<!--\/cms-->/, () => `<!--cms-->\n${cmsBlock(page, lang, dict)}\n<!--/cms-->`)
-  html = html.replace(/<!--news-->[\s\S]*?<!--\/news-->/, () => `<!--news-->\n${newsBlock(page, lang, dict, cfg)}\n<!--/news-->`)
-  html = html.replace(/<!--changelog-->[\s\S]*?<!--\/changelog-->/, () => `<!--changelog-->\n${changelogHtml(loadChangelog(lang), lang)}\n<!--/changelog-->`)
+  html = fillBlock(html, 'cms', () => cmsBlock(page, lang, dict))
+  html = fillBlock(html, 'news', () => newsBlock(page, lang, dict, cfg))
+  html = fillBlock(html, 'changelog', () => changelogHtml(loadChangelog(lang), lang))
   html = fillI18n(html, dict)
   html = html.replace(/(<select id="lang" class="lang-select">)[\s\S]*?(<\/select>)/, (_, open: string, close: string) =>
-    open + LANG_CODES.map((l) => `<option value="${l}"${l === lang ? ' selected' : ''}>${LANG_NAMES[l]}</option>`).join('') + close)
+    open + LANG_CODES.map((l) => `<option value="${l}"${l === lang ? ' selected' : ''}>${loadDict(l)['lang.name']}</option>`).join('') + close)
   if (page === 'converter') html = fillConverter(html, lang)
   const cms = cmsOf(page)
   const post = newsOf(page)
@@ -380,6 +417,22 @@ export function localize(html: string, lang: LangCode, cfg: SeoConfig, dict = lo
   const own = cms ? cmsText(cms, lang).title : post ? newsText(post, lang).title : undefined
   if (own) html = html.replace(/<title[^>]*>[^<]*<\/title>/, `<title>${esc(own)}</title>`)
   return html
+}
+
+/** Replaces the content between <!--name--> and <!--/name--> with content() (called only when the markers exist). */
+function fillBlock(html: string, name: 'changelog' | 'cms' | 'news', content: () => string): string {
+  return html.replace(new RegExp(`<!--${name}-->[\\s\\S]*?<!--/${name}-->`), () => `<!--${name}-->\n${content()}\n<!--/${name}-->`)
+}
+
+/**
+ * A subpage from the built (or source) list page (news.html, cms.html): the same header, styles and scripts, another
+ * body. The body gets data-<list>="<id>", and the list's own heading and lead are removed (the subpage has its own).
+ * id must already be checked against the list's id pattern.
+ */
+function subPageSource(listHtml: string, list: 'cms' | 'news', id: string): string {
+  return listHtml
+    .replace(new RegExp(`<body([^>]*)\\sdata-page="${list}"`), (_, rest: string) => `<body${rest} data-page="${list}" data-${list}="${id}"`)
+    .replace(new RegExp(`\\s*<h1 data-i18n="${list}\\.title">[^<]*</h1>\\s*<p class="lead" data-i18n-html="${list}\\.lead">[\\s\\S]*?</p>`), '')
 }
 
 /** Content of the news block: the list on news/, the entry on its page. */
@@ -392,9 +445,7 @@ function newsBlock(page: string, lang: LangCode, dict: Record<string, string>, c
 /** An entry's page from the built (or source) news.html: the same header, styles and scripts, another body. */
 export function newsPageSource(listHtml: string, slug: string): string {
   if (!NEWS_SLUG_RE.test(slug)) throw new Error(`news: bad slug "${slug}"`)
-  return listHtml
-    .replace(/<body([^>]*)\sdata-page="news"/, `<body$1 data-page="news" data-news="${slug}"`)
-    .replace(/\s*<h1 data-i18n="news\.title">[^<]*<\/h1>\s*<p class="lead" data-i18n-html="news\.lead">[\s\S]*?<\/p>/, '')
+  return subPageSource(listHtml, 'news', slug)
 }
 
 /** Atom feed of a language for the build's entries. */
@@ -416,10 +467,7 @@ function cmsBlock(page: string, lang: LangCode, dict: Record<string, string>): s
 /** A CMS page from the built (or source) cms.html: the same header, styles and scripts, another body. */
 export function cmsPageSource(listHtml: string, id: string): string {
   if (!CMS_ID_RE.test(id)) throw new Error(`cms: bad id "${id}"`)
-  return listHtml
-    .replace(/<body([^>]*)\sdata-page="cms"/, `<body$1 data-page="cms" data-cms="${id}"`)
-    // the page has its own heading and lead
-    .replace(/\s*<h1 data-i18n="cms\.title">[^<]*<\/h1>\s*<p class="lead" data-i18n-html="cms\.lead">[\s\S]*?<\/p>/, '')
+  return subPageSource(listHtml, 'cms', id)
 }
 
 /** Built file of a page in a language: index.html, ru/index.html, ru/wordpress-htaccess-to-nginx.html. */
@@ -532,6 +580,15 @@ export function inlineCss(bundle: Record<string, { type: string; fileName: strin
   }
 }
 
+/** The page's scripts at low priority: the text, the example and its result are already in the HTML, the scripts only
+ * bring the page to life. At the default (high) priority a module script in <head> counts as a request the first paint
+ * waits for (Lighthouse: network dependency tree), and it competes with the page itself on a slow network. */
+export function lowPriorityScripts(html: string): string {
+  return html
+    .replace(/<script type="module"(?![^>]*fetchpriority)/g, '<script type="module" fetchpriority="low"')
+    .replace(/<link rel="modulepreload"(?![^>]*fetchpriority)/g, '<link rel="modulepreload" fetchpriority="low"')
+}
+
 export function htmlPages(cfg: SeoConfig): Plugin {
   const other = LANG_CODES.filter((l) => l !== 'en')
   return {
@@ -602,13 +659,14 @@ export function htmlPages(cfg: SeoConfig): Plugin {
       let newsHtml: string | undefined
       for (const [key, asset] of Object.entries(bundle)) {
         if (asset.type !== 'asset' || !asset.fileName.endsWith('.html') || asset.fileName.includes('/')) continue
-        const en = String(asset.source)
+        const en = lowPriorityScripts(String(asset.source))
         // news.html is the template of news/ and the entries' pages: it does not go out as it is
         if (asset.fileName === 'news.html') {
           newsHtml = en
           delete bundle[key]
           continue
         }
+        asset.source = en
         hashes[asset.fileName] = pageHash(en)
         for (const lang of other) emit(`${lang}/${asset.fileName}`, localize(en, lang, cfg))
         if (asset.fileName !== 'cms.html') continue

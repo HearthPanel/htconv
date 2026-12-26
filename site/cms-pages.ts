@@ -10,6 +10,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { startEngine, type ConvertResult, type Engine } from './src/core/engine.ts'
+import { attr, esc } from './html-escape.ts'
 
 const root = import.meta.dirname
 const dir = resolve(root, 'cms')
@@ -145,8 +146,6 @@ export async function convertCms(pages: CmsPage[], langs: readonly string[]): Pr
   return out
 }
 
-const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-const attr = (s: string) => esc(s).replace(/"/g, '&quot;')
 
 export function cmsText(p: CmsPage, lang: string): CmsText {
   const t = p.text[lang] ?? p.text.en

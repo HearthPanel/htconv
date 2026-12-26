@@ -82,7 +82,9 @@ func TestUntranslatedCondRefusesRule(t *testing.T) {
 	} {
 		r := conv(t, Options{}, "/", "RewriteEngine On\n"+src+"RewriteRule ^igt$ /x [R=302,L]\n")
 		hasNot(t, r, `"^/igt$"`)
-		hasNote(t, r, "правило не переведено")
+		if noteWith(r, "rule is not converted")+noteWith(r, "the whole rule is left out") == 0 {
+			t.Errorf("%q: no note that the rule is not converted: %s", src, notesText(r))
+		}
 	}
 	// !-l next to !-f and !-d (TYPO3, Magento) keeps the front controller.
 	r := conv(t, Options{}, "/", "RewriteEngine On\nRewriteCond %{REQUEST_FILENAME} !-f\nRewriteCond %{REQUEST_FILENAME} !-d\nRewriteCond %{REQUEST_FILENAME} !-l\nRewriteRule ^.*$ index.php [QSA,L]\n")

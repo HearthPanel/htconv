@@ -3,6 +3,7 @@
 package webrules
 
 import (
+	"cmp"
 	"fmt"
 	"path"
 	"regexp"
@@ -68,6 +69,7 @@ type Dir struct {
 	NoTypes    []ExtMap  // RemoveType: extensions (also inside <FilesMatch> that covers these files, h5bp: "\.gz$")
 	ETagOff    int       // line of FileETag None
 	Indexes    int       // line of Options +Indexes
+	NoIndexes  int       // line of Options -Indexes: takes the parent's listing away
 	IfIndexes  []IfOpt   // Options ±Indexes inside <If>
 	IfIdx      []IfIndex // DirectoryIndex inside <If>
 	IfTypes    []IfType  // ForceType inside <If>
@@ -82,7 +84,8 @@ type Dir struct {
 	curIf   []IfCond // during parsing: conditions of the enclosing <If> blocks
 	curBlk  int      // during parsing: number of the innermost <If> block (ifSeq counts them)
 	ifSeq   int
-	curAuth *IfAuth // during parsing: password protection of the current <If>
+	curAuth *IfAuth  // during parsing: password protection of the current <If> or <Files>
+	sec     *section // during parsing: Require / Order / Allow / Deny of the current section
 }
 
 // ExtMap is a value and its file extensions (AddType, AddCharset) or response types (AddOutputFilterByType).
@@ -103,21 +106,26 @@ type EnvIf struct {
 	FilesRe bool
 }
 
-// IfAuth is password protection inside <If>: Require valid-user (with AuthName / AuthUserFile of the block or the
+// IfAuth is password protection inside <If> or <Files>: Require valid-user (with AuthName / AuthUserFile of the block or the
 // directory) or its removal (Require all granted, AuthType None). Apache applies <If> after directories, in order.
 type IfAuth struct {
 	Line       int
 	If         []IfCond
+	Files      string // <Files> / <FilesMatch>: only for these files
+	Regex      bool
+	Type       string // AuthType of the block; empty: not set there
 	Name, File string
 	Valid, Off int
+	Users      []string // Require user: only these of the password file
 }
 
 // Auth is directory password protection: AuthType Basic, AuthName, AuthUserFile, Require valid-user (outside <Files>).
 type Auth struct {
 	Type, Name, File string
-	TypeAt, At       int // lines of AuthType and of the first of the directives
-	Valid            int // line of Require valid-user
-	None             int // line of directory-level AuthType None / Require all granted: removes the parent's protection
+	TypeAt, At       int      // lines of AuthType and of the first of the directives
+	Valid            int      // line of Require valid-user or Require user
+	Users            []string // Require user: only these of the password file
+	None             int      // line of directory-level AuthType None / Require all granted: removes the parent's protection
 }
 
 // Limit is <Limit methods> / <LimitExcept methods> denying everyone.
@@ -215,11 +223,14 @@ type ErrorDoc struct {
 // Access is an access denial: the whole directory or files by name (<Files>) / regex (<FilesMatch>).
 type Access struct {
 	Line     int
-	Files    string // empty: the whole directory
-	Regex    bool   // Files is a regex over the file name
-	Deny     bool   // denied to everyone
-	Grant    bool   // granted to everyone (an exception from the directory denial)
-	AllowIPs []string
+	Files    string   // empty: the whole directory
+	Regex    bool     // Files is a regex over the file name
+	Deny     bool     // denied to everyone
+	Grant    bool     // granted to everyone (an exception from the directory denial)
+	AllowIPs []string // denied to everyone but these
+	DenyIPs  []string // denied to these only
+	Scripts  bool     // PHP was off here: only scripts are closed
+	Old      bool     // from Order / Allow / Deny: Require does not lift it, and it does not lift Require
 	If       []IfCond // inside <If>/<ElseIf>/<Else>: all conditions hold
 }
 
@@ -237,13 +248,13 @@ var ifExprRe = regexp.MustCompile(`^\s*%\{([A-Za-z0-9_:-]+)\}\s*(=~|!~|==|!=)\s*
 func parseIfExpr(s string) (IfCond, error) {
 	m := ifExprRe.FindStringSubmatch(s)
 	if m == nil {
-		return IfCond{}, fmt.Errorf("выражение %q: переводится только сравнение %%{ПЕРЕМЕННАЯ} с =~ !~ == !=", s)
+		return IfCond{}, fmt.Errorf("expression %q: only comparing %%{VARIABLE} with =~ !~ == != is converted", s)
 	}
 	c := IfCond{Var: m[1], Neg: m[2] == "!~" || m[2] == "!="}
 	rhs := m[3]
 	if m[2] == "==" || m[2] == "!=" {
 		if len(rhs) < 2 || (rhs[0] != '\'' && rhs[0] != '"') || rhs[len(rhs)-1] != rhs[0] {
-			return IfCond{}, fmt.Errorf("выражение %q: строка не в кавычках", s)
+			return IfCond{}, fmt.Errorf("expression %q: the string is not quoted", s)
 		}
 		c.Re = "^" + regexp.QuoteMeta(rhs[1:len(rhs)-1]) + "$"
 		return c, nil
@@ -254,11 +265,11 @@ func parseIfExpr(s string) (IfCond, error) {
 	}
 	end := strings.LastIndexByte(rhs, delim)
 	if len(rhs) < 2 || rhs[0] != delim || end == 0 {
-		return IfCond{}, fmt.Errorf("выражение %q: не разобрано регулярное выражение", s)
+		return IfCond{}, fmt.Errorf("expression %q: the regular expression is not parsed", s)
 	}
 	for _, f := range rhs[end+1:] {
 		if f != 'i' {
-			return IfCond{}, fmt.Errorf("выражение %q: флаг %q не переводится", s, f)
+			return IfCond{}, fmt.Errorf("expression %q: the flag %q is not converted", s, f)
 		}
 		c.NC = true
 	}
@@ -308,7 +319,7 @@ func ifVersion(args []string) (bool, error) {
 	case 2:
 		op, v = args[0], args[1]
 	default:
-		return false, fmt.Errorf("ожидается «оператор версия»")
+		return false, fmt.Errorf("expected “operator version”")
 	}
 	neg := strings.HasPrefix(op, "!")
 	op = strings.TrimPrefix(op, "!")
@@ -327,12 +338,12 @@ func ifVersion(args []string) (bool, error) {
 		var want [3]int
 		parts := strings.Split(v, ".")
 		if len(parts) > 3 {
-			return false, fmt.Errorf("версия %q", v)
+			return false, fmt.Errorf("version %q", v)
 		}
 		for i, p := range parts {
 			n, err := strconv.Atoi(p)
 			if err != nil {
-				return false, fmt.Errorf("версия %q", v)
+				return false, fmt.Errorf("version %q", v)
 			}
 			want[i] = n
 		}
@@ -357,7 +368,7 @@ func ifVersion(args []string) (bool, error) {
 		case "<=":
 			res = c <= 0
 		default:
-			return false, fmt.Errorf("оператор %q", op)
+			return false, fmt.Errorf("operator %q", op)
 		}
 	}
 	return res != neg, nil
@@ -395,14 +406,16 @@ func LoadApache(dirPath, file string, ds []Directive) *Dir {
 	if !strings.HasSuffix(dirPath, "/") {
 		dirPath += "/"
 	}
-	d := &Dir{Path: path.Clean(dirPath) + "/", File: file}
+	d := &Dir{Path: path.Clean(dirPath) + "/", File: printable(file)}
 	if d.Path == "//" {
 		d.Path = "/"
 	}
 	var pending []Cond
+	d.sec = &section{}
 	d.load(ds, "", false, &pending)
+	d.closeSection()
 	if len(pending) > 0 {
-		d.note(pending[0].Line, "RewriteCond без RewriteRule после него — Apache его не применяет")
+		d.note(pending[0].Line, "RewriteCond without a RewriteRule after it — Apache ignores it")
 	}
 	return d
 }
@@ -449,23 +462,51 @@ func (d *Dir) note(line int, format string, a ...any) {
 	d.Notes = append(d.Notes, Note{File: d.File, Line: line, Text: fmt.Sprintf(format, a...)})
 }
 
+// exprDirs are the directives with regular expressions that are translated.
+var exprDirs = map[string]bool{
+	"rewriterule": true, "rewritecond": true, "redirectmatch": true, "<files": true, "<filesmatch": true, "<if": true,
+	"<elseif": true, "setenvif": true, "setenvifnocase": true, "browsermatch": true, "browsermatchnocase": true,
+}
+
+// noDollar are the directives whose value goes to nginx as text, in a place where nginx reads variables.
+var noDollar = map[string]bool{"authname": true, "rewritebase": true, "adddefaultcharset": true, "addcharset": true, "addtype": true}
+
+// plainArgs returns the arguments of a directive with the names of groups removed from its expressions (plainGroups).
+func plainArgs(name string, args []string) []string {
+	out := slices.Clone(args)
+	for i, a := range out {
+		if exprDirs[name] || name == "header" && strings.HasPrefix(strings.ToLower(a), "expr=") {
+			out[i] = plainGroups(a)
+		}
+	}
+	return out
+}
+
 func (d *Dir) load(ds []Directive, files string, filesRegex bool, pending *[]Cond) {
 	var chain []IfCond // negations of the conditions of previous branches of the <If>/<ElseIf> chain
 	chainOK := false
 	for _, x := range ds {
 		name := strings.ToLower(x.Name)
+		x.Args = plainArgs(name, x.Args)
+		if noDollar[name] && strings.Contains(strings.Join(x.Args, " "), "$") {
+			// nginx would take "$name" for a variable and give its value away: in the password dialog, in Content-Type, in a URL.
+			d.note(x.Line, "%s: a “$” sign cannot be written in an nginx string", x.Name)
+			if name != "authname" {
+				continue
+			}
+			for i, a := range x.Args {
+				x.Args[i] = cmp.Or(strings.TrimSpace(strings.ReplaceAll(a, "$", "")), "Restricted") // the protection stays
+			}
+		}
 		if name != "<elseif" && name != "<else" {
 			chain, chainOK = nil, false
 		}
-		if len(d.curIf) > 0 && files == "" && (name == "authtype" || name == "authname" || name == "authuserfile") && len(x.Args) == 1 {
+		if d.curAuth != nil && (name == "authtype" || name == "authname" || name == "authuserfile") && len(x.Args) == 1 {
 			switch name {
 			case "authtype":
-				switch strings.ToLower(x.Args[0]) {
-				case "none":
+				d.curAuth.Type = strings.ToLower(x.Args[0])
+				if d.curAuth.Type == "none" && files == "" {
 					d.curAuth.Off = x.Line
-				case "basic":
-				default:
-					d.note(x.Line, "AuthType %s не переводится: у nginx только Basic", x.Args[0])
 				}
 			case "authname":
 				d.curAuth.Name = x.Args[0]
@@ -530,52 +571,77 @@ func (d *Dir) load(ds []Directive, files string, filesRegex bool, pending *[]Con
 			d.IfIdx = append(d.IfIdx, IfIndex{Line: x.Line, If: slices.Clone(d.curIf), Names: x.Args})
 			continue
 		}
+		if d.scriptsOff(x, name, files, filesRegex) {
+			continue
+		}
 		if len(d.curIf) > 0 && !(name == "require" || name == "sslrequiressl" || name == "header" || name == "<ifmodule" || name == "<ifversion" ||
-			name == "<if" || name == "<elseif" || name == "<else") {
-			d.note(x.Line, "%s внутри <If> не переводится", x.Name)
+			name == "<if" || name == "<elseif" || name == "<else" || name == "<files" || name == "<filesmatch" ||
+			name == "order" || name == "allow" || name == "deny" || name == "satisfy" || strings.HasPrefix(name, "<require")) {
+			d.note(x.Line, "%s inside <If> is not converted", x.Name)
+			d.lost(x, []Directive{x}, files, filesRegex)
+			continue
+		}
+		// Inside <Files>/<FilesMatch> only what keeps the file scope (access, headers, expiry, SetEnvIf) or only gives a
+		// note is taken; anything else would apply to the whole directory: RewriteEngine Off for images turns off
+		// every rewrite rule, ErrorDocument and Options +Indexes act on all addresses.
+		if files != "" && !strings.HasPrefix(name, "<") && !inFilesOK[name] {
+			d.note(x.Line, "%s inside <Files> is not converted", x.Name)
 			continue
 		}
 		switch {
 		case name == "<if" && len(x.Args) == 1 && x.Args[0] == subreqIfExpr:
 			// written by ToApache for DirectoryIndex subrequests; nginx index does this by itself
+		case name == "<if" && len(x.Args) == 1 && x.Args[0] == htIfExpr && len(x.Block) == 1 && strings.EqualFold(strings.Join(append([]string{x.Block[0].Name}, x.Block[0].Args...), " "), "Require all denied"):
+			// written by ToApache too: ToNginx always writes the denial of .ht files
 		case name == "<if" || name == "<elseif" || name == "<else":
 			var own []IfCond
+			var alts [][]IfCond // "A || B": the block for each of them, when it only restricts access
 			ok := true
 			switch {
 			case name != "<if" && !chainOK:
-				d.note(x.Line, "блок %s не переводится: не переведено условие предыдущей ветви", x.Name+">")
+				d.note(x.Line, "the %s block is not converted: the condition of the previous branch is not converted", x.Name+">")
 				ok = false
 			case name == "<else":
 			case len(x.Args) != 1:
-				d.note(x.Line, "не разобран блок %s", x.Name+">")
+				d.note(x.Line, "the %s block is not parsed", x.Name+">")
 				ok = false
 			default:
 				cs, err := parseIfConj(x.Args[0])
+				if err != nil && accessOnly(x.Block) {
+					if alts = parseIfAlts(x.Args[0]); len(alts) > 0 {
+						cs, err = alts[0], nil
+					}
+				}
 				if err != nil {
-					d.note(x.Line, "блок %s не переводится: %v", x.Name+">", err)
+					d.note(x.Line, "the %s block is not converted: %v", x.Name+">", err)
 					ok = false
 				}
 				own = cs
 			}
 			if !ok {
+				d.lost(x, x.Block, files, filesRegex)
 				chain, chainOK = nil, false
 				continue
 			}
 			if name == "<if" {
 				chain = nil
 			}
-			saved, savedAuth, savedBlk := d.curIf, d.curAuth, d.curBlk
-			d.ifSeq++
-			d.curBlk = d.ifSeq
-			d.curIf = append(append(append([]IfCond{}, saved...), chain...), own...)
-			d.curAuth = &IfAuth{Line: x.Line, If: d.curIf}
-			d.load(x.Block, files, filesRegex, pending)
-			if a := d.curAuth; a.Valid > 0 || a.Off > 0 {
-				d.IfAuths = append(d.IfAuths, *a)
+			if len(alts) == 0 {
+				alts = [][]IfCond{own}
 			}
-			d.curIf, d.curAuth, d.curBlk = saved, savedAuth, savedBlk
+			for i, cs := range alts {
+				saved, savedBlk, notes := d.curIf, d.curBlk, len(d.Notes)
+				d.ifSeq++
+				d.curBlk = d.ifSeq
+				d.curIf = append(append(append([]IfCond{}, saved...), chain...), cs...)
+				d.scope(x, x.Block, files, filesRegex, pending)
+				d.curIf, d.curBlk = saved, savedBlk
+				if i > 0 {
+					d.Notes = d.Notes[:notes] // the same notes as for the first alternative
+				}
+			}
 			// negating one condition gives a condition; negating several (an "or") can't be written as a condition set
-			chainOK = name != "<else" && len(own) <= 1
+			chainOK = name != "<else" && len(own) <= 1 && len(alts) == 1 && len(chain) < maxBranches
 			for _, c := range own {
 				c.Neg = !c.Neg
 				chain = append(chain, c)
@@ -587,24 +653,36 @@ func (d *Dir) load(ds []Directive, files string, filesRegex bool, pending *[]Con
 			m, neg := moduleName(x.Args[0])
 			if modules[m] != neg {
 				d.load(x.Block, files, filesRegex, pending)
+			} else if access, _ := restricts(x.Block); access && !neg && !goneModules[m] {
+				d.lost(x, x.Block, files, filesRegex) // the old server may have had the module
 			} else if ps := phpSettings(x.Block); !neg && phpModule(m) && len(ps) > 0 {
-				d.note(x.Line, "<IfModule %s> пропущен: с PHP-FPM этот блок не действует. Если на старом сервере PHP работал "+
-					"модулем Apache или LiteSpeed, перенесите в настройки PHP сайта: %s", x.Args[0], strings.Join(ps, "; "))
+				ps = slices.DeleteFunc(ps, func(p string) bool { return engineOff(strings.Fields(p)) })
+				for _, y := range engineLines(x.Block) {
+					d.scriptsOff(y, "php_flag", files, filesRegex)
+				}
+				if len(ps) == 0 {
+					continue
+				}
+				d.note(x.Line, "<IfModule %s> skipped: it has no effect with PHP-FPM. If PHP ran as an Apache or LiteSpeed "+
+					"module on the old server, move these to the site's PHP settings: %s", x.Args[0], strings.Join(ps, "; "))
 			}
 		case name == "<ifversion":
 			ok, err := ifVersion(x.Args)
 			if err != nil {
-				d.note(x.Line, "блок <IfVersion> не разобран: %v", err)
+				d.note(x.Line, "the <IfVersion> block is not parsed: %v", err)
+				d.lost(x, x.Block, files, filesRegex)
 				continue
 			}
 			if ok {
 				d.load(x.Block, files, filesRegex, pending)
 			}
 		case name == "<ifdefine" || name == "<ifdirective" || name == "<iffile":
-			d.note(x.Line, "блок %s не переводится: условие о сервере источника", x.Name+">")
+			d.note(x.Line, "block %s is not converted: it tests the source server", x.Name+">")
+			d.lost(x, x.Block, files, filesRegex)
 		case name == "<files" || name == "<filesmatch":
 			if files != "" {
-				d.note(x.Line, "вложенный %s не переводится", x.Name+">")
+				d.note(x.Line, "nested %s is not converted", x.Name+">")
+				d.lost(x, x.Block, files, filesRegex)
 				continue
 			}
 			re := name == "<filesmatch"
@@ -613,14 +691,18 @@ func (d *Dir) load(ds []Directive, files string, filesRegex bool, pending *[]Con
 				re, args = true, args[1:]
 			}
 			if len(args) != 1 {
-				d.note(x.Line, "не разобран %s", x.Name+">")
+				d.note(x.Line, "cannot parse %s", x.Name+">")
+				d.lost(x, x.Block, files, filesRegex)
 				continue
 			}
-			d.load(x.Block, args[0], re, pending)
+			d.scope(x, x.Block, args[0], re, pending)
 		case name == "<limit" || name == "<limitexcept":
-			d.limit(x, name == "<limitexcept", files)
+			d.limit(x, name == "<limitexcept", files, filesRegex)
+		case strings.HasPrefix(name, "<require"):
+			d.sec.req = append(d.sec.req, parseRequire(x))
 		case strings.HasPrefix(name, "<"):
-			d.note(x.Line, "блок %s не переводится автоматически: перенесите вручную", x.Name+">")
+			d.note(x.Line, "block %s cannot be converted automatically: move it manually", x.Name+">")
+			d.lost(x, x.Block, files, filesRegex)
 		case name == "rewriteengine":
 			d.RewriteSet, d.EngineSet = true, true
 			d.RewriteOn = len(x.Args) > 0 && strings.EqualFold(x.Args[0], "on")
@@ -638,26 +720,30 @@ func (d *Dir) load(ds []Directive, files string, filesRegex bool, pending *[]Con
 				case "inheritbefore":
 					d.Inherit = 2
 				default:
-					d.note(x.Line, "RewriteOptions %s не переводится", a)
+					d.note(x.Line, "RewriteOptions %s is not converted", a)
 				}
 			}
 		case name == "rewritecond":
-			d.RewriteSet = true
+			d.RewriteSet = d.RewriteSet || files == ""
 			if files != "" {
-				d.note(x.Line, "RewriteCond внутри <Files> не переводится")
+				d.note(x.Line, "RewriteCond inside <Files> is not converted")
 				*pending = append(*pending, Cond{Line: x.Line, Bad: true})
 				continue
 			}
 			c, err := parseCond(x)
 			if err != nil {
-				d.note(x.Line, "%v — правило не переведено", err)
+				d.note(x.Line, "%v — the rule is not converted", err)
 				c = Cond{Line: x.Line, Bad: true}
 			}
 			*pending = append(*pending, c)
 		case name == "rewriterule":
-			d.RewriteSet = true
+			d.RewriteSet = d.RewriteSet || files == ""
 			if files != "" {
-				d.note(x.Line, "RewriteRule внутри <Files> не переводится")
+				if r, err := parseRule(x); err == nil && (r.F.F || r.F.G) && !r.Negate && anyPattern(r.Pattern) && len(*pending) == 0 {
+					d.Access = append(d.Access, Access{Line: x.Line, Files: files, Regex: filesRegex, Deny: true, If: slices.Clone(d.curIf)})
+					continue
+				}
+				d.note(x.Line, "RewriteRule inside <Files> is not converted")
 				*pending = nil
 				continue
 			}
@@ -677,7 +763,7 @@ func (d *Dir) load(ds []Directive, files string, filesRegex bool, pending *[]Con
 			d.Rules = append(d.Rules, r)
 		case name == "redirect" || name == "redirectmatch" || name == "redirectpermanent" || name == "redirecttemp":
 			if files != "" {
-				d.note(x.Line, "%s внутри <Files> не переводится", x.Name)
+				d.note(x.Line, "%s inside <Files> is not converted", x.Name)
 				continue
 			}
 			r, err := parseRedirect(x)
@@ -688,12 +774,12 @@ func (d *Dir) load(ds []Directive, files string, filesRegex bool, pending *[]Con
 			d.Redirects = append(d.Redirects, r)
 		case name == "errordocument":
 			if len(x.Args) != 2 {
-				d.note(x.Line, "не разобран ErrorDocument")
+				d.note(x.Line, "cannot parse ErrorDocument")
 				continue
 			}
 			code, err := strconv.Atoi(x.Args[0])
 			if err != nil {
-				d.note(x.Line, "не разобран код ErrorDocument %q", x.Args[0])
+				d.note(x.Line, "cannot parse ErrorDocument code %q", x.Args[0])
 				continue
 			}
 			d.ErrorDocs = append(d.ErrorDocs, ErrorDoc{Line: x.Line, Code: code, Target: x.Args[1]})
@@ -709,9 +795,9 @@ func (d *Dir) load(ds []Directive, files string, filesRegex bool, pending *[]Con
 				d.DirSlash = 1
 			}
 		case name == "require":
-			d.require(x, files, filesRegex)
+			d.sec.req = append(d.sec.req, parseRequire(x))
 		case name == "deny" || name == "allow" || name == "order" || name == "satisfy":
-			d.legacyAccess(x, files, filesRegex)
+			d.legacyAccess(x)
 		case name == "header":
 			h, ok := parseHeader(x)
 			if !ok {
@@ -722,28 +808,36 @@ func (d *Dir) load(ds []Directive, files string, filesRegex bool, pending *[]Con
 				}
 				if len(a) >= 2 && strings.HasPrefix(strings.ToLower(a[0]), "edit") && strings.EqualFold(a[1], "Set-Cookie") {
 					// the usual "Header always edit Set-Cookie ^(.*)$ $1;HttpOnly;Secure": PHP sets these flags itself
-					hint = ": nginx не правит Set-Cookie ответа PHP — флаги cookie сессии задают настройки PHP сайта " +
-						"session.cookie_httponly, session.cookie_secure и session.cookie_samesite"
+					hint = ": nginx does not edit the Set-Cookie of a PHP response — session cookie flags are set by the " +
+						"site's PHP settings session.cookie_httponly, session.cookie_secure and " +
+						"session.cookie_samesite"
 				}
-				d.note(x.Line, "Header %s не переводится%s", strings.Join(x.Args, " "), hint)
+				d.note(x.Line, "Header %s is not converted%s", strings.Join(x.Args, " "), hint)
 				continue
 			}
 			h.Files, h.Regex, h.If = files, filesRegex, append(append([]IfCond{}, d.curIf...), h.If...)
 			d.Headers = append(d.Headers, h)
 		case name == "options":
+			if len(x.Args) > 0 && !strings.ContainsAny(x.Args[0][:min(1, len(x.Args[0]))], "+-") {
+				d.Indexes, d.NoIndexes = 0, x.Line // a list without signs replaces the parent's
+			}
 			for _, a := range x.Args {
 				la := strings.ToLower(a)
 				switch la {
-				case "-indexes", "-multiviews", "+followsymlinks", "followsymlinks", "+symlinksifownermatch", "-execcgi", "-includes":
+				case "none":
+				case "-indexes":
+					// nginx lists nothing by itself, but a parent directory may have turned listing on
+					d.Indexes, d.NoIndexes = 0, x.Line
+				case "-multiviews", "+followsymlinks", "followsymlinks", "+symlinksifownermatch", "-execcgi", "-includes":
 					// nginx already behaves this way: no file listing, no MultiViews, symlinks are served
-				case "+indexes", "indexes":
-					d.Indexes = x.Line
+				case "+indexes", "indexes", "all":
+					d.Indexes, d.NoIndexes = x.Line, 0
 				default:
-					d.note(x.Line, "Options %s не переводится", a)
+					d.note(x.Line, "Options %s is not converted", a)
 				}
 			}
 		case name == "php_value" || name == "php_flag" || name == "php_admin_value" || name == "php_admin_flag":
-			d.note(x.Line, "%s — перенесите в настройки PHP сайта", strings.Join(append([]string{x.Name}, x.Args...), " "))
+			d.note(x.Line, "%s — move it to the site's PHP settings", strings.Join(append([]string{x.Name}, x.Args...), " "))
 		case (name == "authtype" || name == "authname" || name == "authuserfile") && len(x.Args) == 1 && files == "":
 			if d.Auth.At == 0 {
 				d.Auth.At = x.Line
@@ -760,7 +854,7 @@ func (d *Dir) load(ds []Directive, files string, filesRegex bool, pending *[]Con
 				d.Auth.File = x.Args[0]
 			}
 		case name == "authtype" || name == "authname" || name == "authuserfile" || name == "authgroupfile":
-			d.note(x.Line, "%s не переводится (только AuthType Basic с AuthUserFile на весь каталог)", strings.Join(append([]string{x.Name}, x.Args...), " "))
+			d.note(x.Line, "%s is not converted (only AuthType Basic with AuthUserFile for the whole directory)", strings.Join(append([]string{x.Name}, x.Args...), " "))
 		case name == "adddefaultcharset" && len(x.Args) == 1:
 			if !strings.EqualFold(x.Args[0], "off") && !strings.EqualFold(x.Args[0], "on") {
 				d.Charset, d.CharsetAt = x.Args[0], x.Line
@@ -774,23 +868,25 @@ func (d *Dir) load(ds []Directive, files string, filesRegex bool, pending *[]Con
 		case name == "removetype" && len(x.Args) >= 1 && len(d.curIf) == 0:
 			// Inside <FilesMatch "\.gz$"> RemoveType gz acts on the same files as at the directory level.
 			m := ExtMap{Line: x.Line}
-			for _, e := range x.Args {
+			for i, e := range x.Args {
 				e = strings.ToLower(strings.TrimPrefix(e, "."))
-				if files == "" || filesCover(files, filesRegex, "x."+e) {
+				if files == "" || i < 50 && filesCover(files, filesRegex, "x."+e) { // the expression is run for each of them
 					m.Exts = append(m.Exts, e)
 				}
 			}
 			if len(m.Exts) == 0 {
-				d.note(x.Line, "директива RemoveType не переводится: перенесите вручную, если она нужна")
+				d.note(x.Line, "RemoveType is not converted: move it manually if you need it")
 				break
 			}
 			d.NoTypes = append(d.NoTypes, m)
+		case (name == "addtype" || name == "addhandler") && len(x.Args) >= 2 && !noPHPHandler(x.Args[0]):
+			d.phpTypeExts(x)
 		case (name == "addtype" || name == "addcharset") && len(x.Args) >= 2 && files == "" && len(d.curIf) == 0:
 			m := ExtMap{Line: x.Line, Value: x.Args[0]}
 			for _, e := range x.Args[1:] {
 				if e = strings.ToLower(strings.TrimPrefix(e, ".")); strings.Contains(e, ".") {
 					// mod_mime looks up the file name's extensions one by one: a key with a dot ("css.gz") never matches
-					d.note(x.Line, "%s %s: Apache сверяет расширения файла по одному, двойное «%s» не совпадёт ни с одним файлом — строка ничего не делает", x.Name, strings.Join(x.Args, " "), e)
+					d.note(x.Line, "%s %s: Apache matches file extensions one at a time, so the double \"%s\" matches no file — the line does nothing", x.Name, strings.Join(x.Args, " "), e)
 					continue
 				}
 				m.Exts = append(m.Exts, e)
@@ -811,7 +907,7 @@ func (d *Dir) load(ds []Directive, files string, filesRegex bool, pending *[]Con
 						case strings.TrimSpace(k) == "charset" && v != "":
 							d.Charsets = append(d.Charsets, ExtMap{Line: x.Line, Value: v, Exts: m.Exts})
 						case strings.TrimSpace(p) != "":
-							d.note(x.Line, "AddType %s: параметр %q типа не переводится", x.Args[0], strings.TrimSpace(p))
+							d.note(x.Line, "AddType %s: the type parameter %q is not converted", x.Args[0], strings.TrimSpace(p))
 						}
 					}
 				}
@@ -820,7 +916,7 @@ func (d *Dir) load(ds []Directive, files string, filesRegex bool, pending *[]Con
 				d.Charsets = append(d.Charsets, m)
 			}
 		case name == "adddefaultcharset" || name == "addcharset":
-			d.note(x.Line, "%s: у сайта уже charset utf-8 — проверьте кодировку страниц", x.Name)
+			d.note(x.Line, "%s: the site already uses charset utf-8 — check the page encoding", x.Name)
 		case name == "addoutputfilterbytype" && len(x.Args) >= 2 && files == "" && len(d.curIf) == 0 &&
 			slices.ContainsFunc(strings.Split(x.Args[0], ";"), func(f string) bool { return strings.EqualFold(f, "deflate") }):
 			m := ExtMap{Line: x.Line, Value: "DEFLATE"}
@@ -838,7 +934,7 @@ func (d *Dir) load(ds []Directive, files string, filesRegex bool, pending *[]Con
 			}
 		case name == "expiresactive" && files != "":
 			if len(x.Args) > 0 && strings.EqualFold(x.Args[0], "on") {
-				d.note(x.Line, "ExpiresActive On внутри <Files> не переводится")
+				d.note(x.Line, "ExpiresActive On inside <Files> is not converted")
 				continue
 			}
 			d.ExpiresOff = append(d.ExpiresOff, FilesOff{Line: x.Line, Files: files, Regex: filesRegex})
@@ -852,7 +948,7 @@ func (d *Dir) load(ds []Directive, files string, filesRegex bool, pending *[]Con
 			e := Expire{Line: x.Line}
 			if name == "expiresbytype" {
 				if len(args) < 2 {
-					d.note(x.Line, "не разобран %s", x.Name)
+					d.note(x.Line, "cannot parse %s", x.Name)
 					continue
 				}
 				e.Type, args = strings.ToLower(args[0]), args[1:]
@@ -867,7 +963,7 @@ func (d *Dir) load(ds []Directive, files string, filesRegex bool, pending *[]Con
 				continue
 			}
 			if files != "" {
-				d.note(x.Line, "%s внутри <Files> не переводится", x.Name)
+				d.note(x.Line, "%s inside <Files> is not converted", x.Name)
 				continue
 			}
 			e.Seconds, e.Modified = sec, mod
@@ -883,36 +979,36 @@ func (d *Dir) load(ds []Directive, files string, filesRegex bool, pending *[]Con
 			// BrowserMatch is SetEnvIf User-Agent.
 			d.EnvIfs = append(d.EnvIfs, EnvIf{Line: x.Line, Attr: "User-Agent", Regex: x.Args[0], NC: name == "browsermatchnocase", Sets: x.Args[1:], Files: files, FilesRe: filesRegex})
 		case name == "addoutputfilterbytype" || name == "setoutputfilter" || strings.HasPrefix(name, "deflate"):
-			d.note(x.Line, "%s: сжатие ответов включено на сервере назначения", x.Name)
+			d.note(x.Line, "%s: response compression is enabled on the target server", x.Name)
 		case name == "addtype" || name == "addhandler" || name == "sethandler" || name == "forcetype" || name == "removehandler":
 			hint := ""
 			for _, a := range x.Args[min(1, len(x.Args)):] {
 				if a = strings.ToLower(a); strings.HasSuffix(a, ".gz") || strings.HasSuffix(a, ".br") {
 					// precompressed files (h5bp: rewrite to file.gz + AddType/AddEncoding): nginx has its own mechanism
-					hint = "; для заранее сжатых файлов в nginx есть gzip_static on (для .br — brotli_static модуля brotli)"
+					hint = "; for pre-compressed files nginx has gzip_static on (for .br — brotli_static of the brotli module)"
 				}
 			}
 			if double := doubleExt(x.Args[min(1, len(x.Args)):]); name == "addtype" && double != "" {
 				// mod_mime looks up the file name's extensions one by one: a key with a dot ("js.gz") never matches
-				d.note(x.Line, "%s %s: Apache сверяет расширения файла по одному, двойное «%s» не совпадёт ни с одним файлом — строка ничего не делает", x.Name, strings.Join(x.Args, " "), double)
+				d.note(x.Line, "%s %s: Apache matches file extensions one at a time, so the double \"%s\" matches no file — the line does nothing", x.Name, strings.Join(x.Args, " "), double)
 				break
 			}
-			d.note(x.Line, "%s %s — типы и обработчики задаёт сервер назначения: проверьте вручную%s", x.Name, strings.Join(x.Args, " "), hint)
+			d.note(x.Line, "%s %s — types and handlers are set by the destination server: check manually%s", x.Name, strings.Join(x.Args, " "), hint)
 		case name == "rewritemap":
 			// The table itself comes from --map; a rule using a map without one gets its own note.
 		case name == "serversignature" || name == "fileetag" || name == "limitrequestbody":
-			d.note(x.Line, "%s: настраивается сервером, не переводится", x.Name)
+			d.note(x.Line, "%s: configured at server level, not converted", x.Name)
 		case name == "setenv" && (len(x.Args) == 1 || len(x.Args) == 2):
-			d.note(x.Line, "SetEnv %s не переводится: для PHP в nginx это %s в location, который передаёт запрос "+
-				"PHP-FPM (после include fastcgi_params)", strings.Join(x.Args, " "), fcgiParam(x.Args[0], x.Args[1:]))
+			d.note(x.Line, "SetEnv %s is not converted: for PHP in nginx it is %s in the location that passes the request "+
+				"to PHP-FPM (after include fastcgi_params)", strings.Join(x.Args, " "), fcgiParam(x.Args[0], x.Args[1:]))
 		case name == "requestheader" && len(x.Args) >= 2 && len(x.Args) <= 3 && !strings.Contains(x.Name+strings.Join(x.Args, ""), "%{") &&
 			(strings.EqualFold(x.Args[0], "set") && len(x.Args) == 3 || strings.EqualFold(x.Args[0], "unset") && len(x.Args) == 2):
 			// RequestHeader unset Proxy is the httpoxy mitigation: fastcgi_param HTTP_PROXY "" does the same for PHP
 			hn := "HTTP_" + strings.ToUpper(strings.ReplaceAll(x.Args[1], "-", "_"))
-			d.note(x.Line, "RequestHeader %s не переводится: для PHP в nginx это %s в location, который передаёт запрос "+
-				"PHP-FPM (после include fastcgi_params)", strings.Join(x.Args, " "), fcgiParam(hn, x.Args[2:]))
+			d.note(x.Line, "RequestHeader %s is not converted: for PHP in nginx it is %s in the location that passes the "+
+				"request to PHP-FPM (after include fastcgi_params)", strings.Join(x.Args, " "), fcgiParam(hn, x.Args[2:]))
 		case name == "cgipassauth":
-			d.note(x.Line, "CGIPassAuth не нужен: заголовок Authorization nginx передаёт в PHP сам")
+			d.note(x.Line, "CGIPassAuth is not needed: nginx passes the Authorization header to PHP itself")
 		case name == "sslrequiressl" && len(x.Args) == 0:
 			// mod_ssl answers 403 to plain HTTP in the access phase, before the rules, as Require does; nothing lifts it:
 			// not Require all granted of <Files> or of a subdirectory. «<If "%{HTTPS} != 'on'"> Require all denied» is the
@@ -920,9 +1016,23 @@ func (d *Dir) load(ds []Directive, files string, filesRegex bool, pending *[]Con
 			d.Access = append(d.Access, Access{Line: x.Line, Files: files, Regex: filesRegex, Deny: true,
 				If: append(slices.Clone(d.curIf), IfCond{Var: "HTTPS", Re: "^on$", Neg: true})})
 		default:
-			d.note(x.Line, "директива %s не переводится: перенесите вручную, если она нужна", x.Name)
+			d.note(x.Line, "directive %s is not converted: move it manually if you need it", x.Name)
 		}
 	}
+}
+
+// inFilesOK are the directives Dir.load takes inside <Files>/<FilesMatch>: they keep the section's file scope, or
+// they give their own note (rewrite rules, redirects, PHP settings, types and handlers, server-level settings).
+var inFilesOK = map[string]bool{
+	"rewritecond": true, "rewriterule": true, "redirect": true, "redirectmatch": true, "redirectpermanent": true, "redirecttemp": true,
+	"require": true, "deny": true, "allow": true, "order": true, "satisfy": true, "sslrequiressl": true,
+	"header": true, "removetype": true, "expiresactive": true, "expiresdefault": true, "expiresbytype": true,
+	"setenvif": true, "setenvifnocase": true, "browsermatch": true, "browsermatchnocase": true,
+	"php_value": true, "php_flag": true, "php_admin_value": true, "php_admin_flag": true,
+	"authtype": true, "authname": true, "authuserfile": true, "authgroupfile": true,
+	"addtype": true, "addhandler": true, "sethandler": true, "forcetype": true, "removehandler": true,
+	"addoutputfilterbytype": true, "setoutputfilter": true, "setenv": true, "requestheader": true, "cgipassauth": true,
+	"serversignature": true, "limitrequestbody": true, "rewritemap": true,
 }
 
 // fcgiParam — the nginx line passing variable name with the value (empty if none) to PHP-FPM, for notes.
@@ -936,7 +1046,7 @@ func fcgiParam(name string, v []string) string {
 
 func parseCond(x Directive) (Cond, error) {
 	if len(x.Args) < 2 || len(x.Args) > 3 {
-		return Cond{}, fmt.Errorf("не разобран RewriteCond")
+		return Cond{}, fmt.Errorf("cannot parse RewriteCond")
 	}
 	c := Cond{Line: x.Line, Test: x.Args[0], Pattern: x.Args[1]}
 	if strings.HasPrefix(c.Pattern, "!") {
@@ -953,9 +1063,9 @@ func parseCond(x Directive) (Cond, error) {
 		if a := strings.TrimSpace(x.Args[2]); !strings.HasPrefix(a, "[") || !strings.HasSuffix(a, "]") {
 			hint := ""
 			if intOps[strings.ToLower(c.Pattern)] {
-				hint = fmt.Sprintf(": число пишется слитно, %s%s", c.Pattern, a)
+				hint = fmt.Sprintf(": write the number without spaces, %s%s", c.Pattern, a)
 			}
-			return Cond{}, fmt.Errorf("RewriteCond: третье слово %q не в квадратных скобках — Apache не принимает такой .htaccess (500 на весь каталог)%s", a, hint)
+			return Cond{}, fmt.Errorf("RewriteCond: the third word %q is not in square brackets — Apache rejects such an .htaccess (500 for the whole directory)%s", a, hint)
 		}
 		for _, f := range splitFlags(x.Args[2]) {
 			switch strings.ToLower(f) {
@@ -966,7 +1076,7 @@ func parseCond(x Directive) (Cond, error) {
 			case "nv", "novary":
 				c.NoVary = true
 			default:
-				return Cond{}, fmt.Errorf("флаг RewriteCond [%s] не переводится (Apache такой флаг не знает: 500 на весь каталог)", f)
+				return Cond{}, fmt.Errorf("RewriteCond flag [%s] is not converted (Apache does not know this flag: 500 for the whole directory)", f)
 			}
 		}
 	}
@@ -986,7 +1096,7 @@ func splitFlags(s string) []string {
 
 func parseRule(x Directive) (Rule, error) {
 	if len(x.Args) < 2 || len(x.Args) > 3 {
-		return Rule{}, fmt.Errorf("не разобран RewriteRule")
+		return Rule{}, fmt.Errorf("cannot parse RewriteRule")
 	}
 	r := Rule{Line: x.Line, Pattern: x.Args[0], Subst: x.Args[1]}
 	if strings.HasPrefix(r.Pattern, "!") {
@@ -1027,7 +1137,7 @@ func parseRule(x Directive) (Rule, error) {
 					default:
 						n, err := strconv.Atoi(v)
 						if err != nil {
-							return Rule{}, fmt.Errorf("не разобран флаг [R=%s]", v)
+							return Rule{}, fmt.Errorf("cannot parse flag [R=%s]", v)
 						}
 						r.F.R = n
 					}
@@ -1035,7 +1145,7 @@ func parseRule(x Directive) (Rule, error) {
 			case "s", "skip":
 				n, err := strconv.Atoi(v)
 				if err != nil {
-					return Rule{}, fmt.Errorf("не разобран флаг [S=%s]", v)
+					return Rule{}, fmt.Errorf("cannot parse flag [S=%s]", v)
 				}
 				r.F.Skip = n
 			case "e", "env":
@@ -1086,7 +1196,7 @@ func parseRedirect(x Directive) (Redirect, error) {
 	case len(args) == 2:
 		r.From, r.To = args[0], args[1]
 	default:
-		return r, fmt.Errorf("не разобран %s", x.Name)
+		return r, fmt.Errorf("cannot parse %s", x.Name)
 	}
 	return r, nil
 }
@@ -1184,22 +1294,34 @@ func splitExpr(s, op string) []string {
 
 // unparen drops parentheses around the whole expression ("(a) && (b)" keeps them).
 func unparen(e string) string {
-	for strings.HasPrefix(e, "(") && strings.HasSuffix(e, ")") {
-		depth := 0
-		for i, r := range e {
-			switch r {
-			case '(':
-				depth++
-			case ')':
-				depth--
-			}
-			if depth == 0 && i < len(e)-1 {
+	var open []int
+	pair := map[int]int{} // where the parenthesis at a position closes
+	for i := 0; i < len(e); i++ {
+		switch e[i] {
+		case '(':
+			open = append(open, i)
+		case ')':
+			if len(open) == 0 {
 				return e
 			}
+			pair[open[len(open)-1]] = i
+			open = open[:len(open)-1]
 		}
-		e = strings.TrimSpace(e[1 : len(e)-1])
 	}
-	return e
+	from, to := 0, len(e)
+	for from < to {
+		if end, ok := pair[from]; !ok || end != to-1 {
+			break
+		}
+		from, to = from+1, to-1
+		for from < to && strings.IndexByte(" \t\r\n", e[from]) >= 0 {
+			from++
+		}
+		for from < to && strings.IndexByte(" \t\r\n", e[to-1]) >= 0 {
+			to--
+		}
+	}
+	return e[from:to]
 }
 
 // locExprRe — ToApache's check "the response comes from nginx location X" (the subrequest's own label, the main
@@ -1265,6 +1387,9 @@ func parseHeader(x Directive) (Header, bool) {
 		return h, false
 	}
 	h.Action, h.Name = strings.ToLower(args[0]), strings.TrimSuffix(args[1], ":") // "Header set Name: …": Apache drops the colon
+	if !headerNameRe.MatchString(h.Name) {
+		return h, false
+	}
 	if n := len(args); n > 2 && strings.HasPrefix(strings.ToLower(args[n-1]), "expr=") {
 		e := strings.TrimSpace(args[n-1][5:])
 		if ne := nonEmptyExpr(args[2]); ne != "" && n == 4 {
@@ -1320,112 +1445,6 @@ func parseHeader(x Directive) (Header, bool) {
 	return h, true
 }
 
-func (d *Dir) require(x Directive, files string, re bool) {
-	if len(x.Args) == 0 {
-		return
-	}
-	a := strings.ToLower(strings.Join(x.Args, " "))
-	if len(d.curIf) > 0 {
-		switch {
-		case a == "valid-user" && files == "" && d.curAuth != nil:
-			d.curAuth.Valid = x.Line
-		case a == "all granted" && files == "" && d.curAuth != nil:
-			d.curAuth.Off = x.Line
-		case a == "all denied":
-			d.Access = append(d.Access, Access{Line: x.Line, Files: files, Regex: re, Deny: true, If: d.curIf})
-		case strings.EqualFold(x.Args[0], "ip") && len(x.Args) > 1:
-			d.Access = append(d.Access, Access{Line: x.Line, Files: files, Regex: re, AllowIPs: x.Args[1:], If: d.curIf})
-		default:
-			d.note(x.Line, "Require %s внутри <If> не переводится", strings.Join(x.Args, " "))
-		}
-		return
-	}
-	switch a {
-	case "all denied":
-		d.Access = append(d.Access, Access{Line: x.Line, Files: files, Regex: re, Deny: true})
-		return
-	case "all granted":
-		d.Access = append(d.Access, Access{Line: x.Line, Files: files, Regex: re, Grant: true})
-		if files == "" && d.Auth.None == 0 {
-			d.Auth.None = x.Line
-		}
-		return
-	case "valid-user":
-		if files == "" {
-			d.Auth.Valid = x.Line
-			return
-		}
-	}
-	if strings.EqualFold(x.Args[0], "ip") && len(x.Args) > 1 {
-		d.Access = append(d.Access, Access{Line: x.Line, Files: files, Regex: re, AllowIPs: x.Args[1:]})
-		return
-	}
-	d.note(x.Line, "Require %s не переводится", strings.Join(x.Args, " "))
-}
-
-func (d *Dir) legacyAccess(x Directive, files string, re bool) {
-	a := strings.ToLower(strings.Join(x.Args, " "))
-	switch {
-	case x.is("Order") || x.is("Satisfy"):
-		// the order is defined by what follows: Deny from all [+ Allow from addresses]
-	case x.is("Deny") && a == "from all":
-		for i := range d.Access {
-			if d.Access[i].Files == files && len(d.Access[i].AllowIPs) > 0 {
-				return
-			}
-		}
-		d.Access = append(d.Access, Access{Line: x.Line, Files: files, Regex: re, Deny: true})
-	case x.is("Allow") && a == "from all":
-		d.Access = append(d.Access, Access{Line: x.Line, Files: files, Regex: re, Grant: true})
-	case x.is("Allow") && strings.HasPrefix(a, "from "):
-		ips := x.Args[1:]
-		for i := range d.Access {
-			if d.Access[i].Files == files && d.Access[i].Deny {
-				d.Access[i].Deny, d.Access[i].AllowIPs = false, ips
-				return
-			}
-		}
-		d.Access = append(d.Access, Access{Line: x.Line, Files: files, Regex: re, AllowIPs: ips})
-	default:
-		d.note(x.Line, "%s %s не переводится", x.Name, strings.Join(x.Args, " "))
-	}
-}
-
-// limit handles <Limit> / <LimitExcept>: a denial to everyone is translated (Require all denied, Deny from all).
-func (d *Dir) limit(x Directive, except bool, files string) {
-	if files != "" {
-		d.note(x.Line, "%s> внутри <Files> не переводится", x.Name)
-		return
-	}
-	deny := false
-	for _, y := range x.Block {
-		a := strings.ToLower(strings.Join(y.Args, " "))
-		switch {
-		case y.is("Require") && a == "all denied", y.is("Deny") && a == "from all":
-			deny = true
-		case y.is("Order") || y.is("Satisfy"):
-		default:
-			d.note(y.Line, "%s %s внутри %s> не переводится", y.Name, strings.Join(y.Args, " "), x.Name)
-		}
-	}
-	if !deny || len(x.Args) == 0 {
-		return
-	}
-	l := Limit{Line: x.Line, Except: except}
-	seen := map[string]bool{}
-	for _, m := range x.Args {
-		m = strings.ToUpper(m)
-		if !seen[m] {
-			seen[m] = true
-			l.Methods = append(l.Methods, m)
-		}
-	}
-	if seen["GET"] && !seen["HEAD"] {
-		l.Methods = append(l.Methods, "HEAD") // in Apache, GET in <Limit> includes HEAD
-	}
-	d.Limits = append(d.Limits, l)
-}
-
 // parseExpires — «access plus 1 month 2 days», «modification plus …», «A2592000», «M3600».
 func parseExpires(s string) (int64, bool, error) {
 	s = strings.TrimSpace(strings.Trim(s, `"`))
@@ -1439,7 +1458,7 @@ func parseExpires(s string) (int64, bool, error) {
 		return 0, f[0] == "modification", nil // "access" without "plus …" means lifetime 0 (h5bp: text/html, json)
 	}
 	if len(f) < 2 {
-		return 0, false, fmt.Errorf("не разобран срок %q", s)
+		return 0, false, fmt.Errorf("cannot parse expiry %q", s)
 	}
 	mod := false
 	switch f[0] {
@@ -1447,14 +1466,14 @@ func parseExpires(s string) (int64, bool, error) {
 	case "modification":
 		mod = true
 	default:
-		return 0, false, fmt.Errorf("не разобран срок %q", s)
+		return 0, false, fmt.Errorf("cannot parse expiry %q", s)
 	}
 	f = f[1:]
 	if f[0] == "plus" {
 		f = f[1:]
 	}
 	if len(f) == 0 {
-		return 0, false, fmt.Errorf("не разобран срок %q", s)
+		return 0, false, fmt.Errorf("cannot parse expiry %q", s)
 	}
 	units := map[string]int64{"year": 31536000, "month": 2592000, "week": 604800, "day": 86400, "hour": 3600, "minute": 60, "second": 1}
 	var total int64
@@ -1462,12 +1481,12 @@ func parseExpires(s string) (int64, bool, error) {
 		n, err := strconv.ParseInt(f[i], 10, 64)
 		u, ok := units[strings.TrimSuffix(f[i+1], "s")]
 		if err != nil || !ok {
-			return 0, false, fmt.Errorf("не разобран срок %q", s)
+			return 0, false, fmt.Errorf("cannot parse expiry %q", s)
 		}
 		total += n * u
 	}
 	if len(f)%2 != 0 {
-		return 0, false, fmt.Errorf("не разобран срок %q", s)
+		return 0, false, fmt.Errorf("cannot parse expiry %q", s)
 	}
 	return total, mod, nil
 }
@@ -1497,8 +1516,8 @@ func doubleExt(exts []string) string {
 // filesCover reports whether a <Files>/<FilesMatch> section with pattern files applies to the file name name.
 func filesCover(files string, re bool, name string) bool {
 	if re {
-		m, err := regexp.MatchString(files, name)
-		return err == nil && m
+		m, err := rxCompile(files)
+		return err == nil && m.MatchString(name)
 	}
 	m, err := path.Match(files, name)
 	return err == nil && m

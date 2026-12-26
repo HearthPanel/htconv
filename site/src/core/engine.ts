@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Wrapper of the WebAssembly core (cmd/htconv-wasm). The core sets the global function htconvConvert; here are
-// loading, types and convert(). Notes, errors and output comments come translated by the core (options.lang,
+// loading, types and convert(). Notes, errors and output comments come translated by the core (options.lang; empty means English, the source language;
 // dictionaries webrules/i18n/<lang>.json). The rules text stays in the page's memory: the network is needed only to load the .wasm itself.
 
 export type Direction = 'apache2nginx' | 'nginx2apache'
@@ -52,9 +52,9 @@ export interface Note {
   line: number
   /** Text in the requested language. */
   text: string
-  /** The core's original (Russian) text: for reports and lookups that do not depend on the language. */
+  /** The core's original (English) text: for reports and lookups that do not depend on the language. */
   src?: string
-  /** Part of the text had no translation and stays in Russian. */
+  /** Part of the text had no translation and stays in English. */
   untranslated?: boolean
 }
 
@@ -122,7 +122,7 @@ export interface Engine {
   convertFiles(files: SiteFile[], options?: ConvertOptions): ConvertResult
   /** Checks a RewriteMap table: how many keys it gives, or the error (a binary DBM file) in lang. */
   parseMap(kind: MapKind, file: string, text: string, lang?: string): { entries: number; error: string }
-  /** Translates one core message (note or error); complete is false when part of it stays in Russian. */
+  /** Translates one core message (note or error); complete is false when part of it stays in English. */
   translate(text: string, lang: string): { text: string; complete: boolean }
   /** Translates the comments of converted output; directives stay as they are. */
   translateOutput(output: string, lang: string): string

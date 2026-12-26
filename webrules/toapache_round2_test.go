@@ -31,8 +31,8 @@ func TestRound2LocationExpires(t *testing.T) {
 	has(t, a2, `Header always set Cache-Control max-age=86400 "expr=((%{ENV:HP_LOC} == 'loc1' || -z %{ENV:HP_LOC} && %{ENV:REDIRECT_HP_LOC} == 'loc1')) && %{REQUEST_STATUS} =~ /^(20[0146]|30[1-478])$/"`,
 		`Header unset Expires "expr=(%{ENV:HP_LOC} == 'loc1' || -z %{ENV:HP_LOC} && %{ENV:REDIRECT_HP_LOC} == 'loc1')"`)
 	for _, n := range a2.Notes {
-		if strings.Contains(n.Text, "срок кэша") {
-			t.Errorf("заметка: %s", n.Text)
+		if strings.Contains(n.Text, "cache expiry") {
+			t.Errorf("note: %s", n.Text)
 		}
 	}
 }
@@ -44,6 +44,6 @@ func TestRound2LabelAfterErrorPage(t *testing.T) {
 		"location = /404.html { add_header X-Err nf always; }\n")
 	has(t, a2, `Header always add Cache-Control no-store "expr=(%{ENV:HP_LOC} == 'loc1' || -z %{ENV:HP_LOC} && %{ENV:REDIRECT_HP_LOC} == 'loc1')"`)
 	if strings.Contains(a2.Text, "|| %{ENV:REDIRECT_HP_LOC}") {
-		t.Errorf("метка до перенаправления без проверки своей:\n%s", a2.Text)
+		t.Errorf("tag before the redirect without its own check:\n%s", a2.Text)
 	}
 }

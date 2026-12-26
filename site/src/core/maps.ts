@@ -87,9 +87,9 @@ export function missingMaps(use: MapUse, loaded: ReadonlySet<string>): string[] 
   })
 }
 
-/** Table name from the core's note "… RewriteMap «name» не переводится: таблицы нет …"; null — another note. */
+/** Table name from the core's note "… RewriteMap «name» is not converted: there is no table …" (its English source); null — another note. */
 export function missingMapNote(text: string): string | null {
-  return /RewriteMap «([^»]+)» не переводится: таблицы нет/.exec(text)?.[1] ?? null
+  return /RewriteMap «([^»]+)» is not converted: there is no table/.exec(text)?.[1] ?? null
 }
 
 /** A binary file (a built DBM, an archive): the core needs the text source. */

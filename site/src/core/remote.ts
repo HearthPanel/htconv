@@ -15,6 +15,15 @@ export interface AsyncEngine {
   translateOutput(output: string, lang: string): Promise<string>
 }
 
+/** A running core: its functions and a way to end it. stop() rejects the calls still waiting with StoppedError. */
+export interface Running {
+  engine: AsyncEngine
+  stop(): void
+}
+
+/** The call was not answered because its core was stopped, not because of the call itself. */
+export class StoppedError extends Error {}
+
 export type Method = keyof Engine
 
 /** Page → worker. */
@@ -44,14 +53,50 @@ export function local(e: Engine): AsyncEngine {
   return out as unknown as AsyncEngine
 }
 
+/**
+ * A core that is replaced after a failed call. A parser that ran out of stack leaves the Go runtime broken: it may refuse
+ * every later call or answer wrongly, so the next call goes to a new core. Calls that only waited behind the failed one
+ * are asked again.
+ */
+export function restarting(first: Running, launch: () => Promise<Running>): AsyncEngine {
+  let current = Promise.resolve(first)
+  const replace = (failed: Promise<Running>) => {
+    if (failed !== current) return
+    current = launch()
+    current.catch(() => {}) // the next call reports it
+  }
+  const out = {} as Record<Method, (...a: unknown[]) => Promise<unknown>>
+  for (const m of METHODS)
+    out[m] = async (...args) => {
+      for (;;) {
+        const from = current
+        let core: Running
+        try {
+          core = await from
+        } catch (err) {
+          replace(from)
+          throw err
+        }
+        try {
+          return await (core.engine[m] as (...a: unknown[]) => Promise<unknown>)(...args)
+        } catch (err) {
+          replace(from)
+          core.stop()
+          if (!(err instanceof StoppedError)) throw err
+        }
+      }
+    }
+  return out as unknown as AsyncEngine
+}
+
 /** Starts the core in the worker behind port: resolves when it is ready, rejects with the load error. */
-export function connect(port: Port, wasmUrl: string): Promise<AsyncEngine> {
+export function connect(port: Port, wasmUrl: string): Promise<Running> {
   let next = 0
   const pending = new Map<number, { ok: (v: unknown) => void; fail: (e: Error) => void }>()
   return new Promise((resolve, reject) => {
     let started = false
-    const fail = (msg: string) => {
-      const err = new Error(msg)
+    let stopped = false
+    const fail = (err: Error) => {
       if (!started) reject(err)
       for (const p of pending.values()) p.fail(err)
       pending.clear()
@@ -64,13 +109,19 @@ export function connect(port: Port, wasmUrl: string): Promise<AsyncEngine> {
         for (const method of METHODS)
           out[method] = (...args) =>
             new Promise((ok, fail) => {
+              if (stopped) return fail(new StoppedError('core is stopped'))
               const id = ++next
               pending.set(id, { ok, fail })
               port.postMessage({ type: 'call', id, method, args })
             })
-        resolve(out as unknown as AsyncEngine)
+        const stop = () => {
+          stopped = true
+          port.terminate?.()
+          fail(new StoppedError('core is stopped'))
+        }
+        resolve({ engine: out as unknown as AsyncEngine, stop })
       } else if (m.type === 'failed') {
-        fail(m.error)
+        fail(new Error(m.error))
       } else {
         const p = pending.get(m.id)
         if (!p) return
@@ -79,7 +130,7 @@ export function connect(port: Port, wasmUrl: string): Promise<AsyncEngine> {
         else p.fail(new Error(m.error))
       }
     })
-    port.addEventListener('error', (e: ErrorEvent) => fail(e.message || 'worker failed'))
+    port.addEventListener('error', (e: ErrorEvent) => fail(new Error(e.message || 'worker failed')))
     port.postMessage({ type: 'start', url: wasmUrl })
   })
 }

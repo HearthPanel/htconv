@@ -23,20 +23,20 @@ func TestDiffNotes(t *testing.T) {
 	// so the redirect fires in nginx too, and there is no difference to note.
 	r := conv(t, Options{}, "/", "RewriteEngine On\nRewriteRule ^old$ new.php [L]\n"+
 		"RewriteCond %{THE_REQUEST} \\s/old\\s\nRewriteRule ^new\\.php$ /moved [R=301,L]\n")
-	if noteWith(r, "проходит правила каталога заново") != 0 || !strings.Contains(r.Text, `rewrite "^/old$" "/new.php";`) {
-		t.Errorf("второй проход не переведён: %+v\n%s", r.Notes, r.Text)
+	if noteWith(r, "runs the directory rules again") != 0 || !strings.Contains(r.Text, `rewrite "^/old$" "/new.php";`) {
+		t.Errorf("the second pass is not converted: %+v\n%s", r.Notes, r.Text)
 	}
 	// A rule before the rewrite takes its target: Apache goes back to it, nginx can't — the note stays.
 	r = conv(t, Options{}, "/", "RewriteEngine On\nRewriteCond %{THE_REQUEST} \\s/old\\s\n"+
 		"RewriteRule ^new\\.php$ /moved [R=301,L]\nRewriteRule ^old$ new.php [L]\n")
-	if noteWith(r, "проходит правила каталога заново") != 1 {
-		t.Errorf("нет заметки о втором проходе: %+v", r.Notes)
+	if noteWith(r, "runs the directory rules again") != 1 {
+		t.Errorf("no note about the second pass: %+v", r.Notes)
 	}
 	// With [END] there is no second pass.
 	r = conv(t, Options{}, "/", "RewriteEngine On\nRewriteRule ^old$ new.php [END]\n"+
 		"RewriteCond %{THE_REQUEST} \\s/old\\s\nRewriteRule ^new\\.php$ /moved [R=301,L]\n")
-	if noteWith(r, "проходит правила каталога заново") != 0 {
-		t.Errorf("лишняя заметка при [END]: %+v", r.Notes)
+	if noteWith(r, "runs the directory rules again") != 0 {
+		t.Errorf("unexpected note with [END]: %+v", r.Notes)
 	}
 	// WordPress and Laravel: the second pass changes nothing.
 	for _, ht := range []string{
@@ -47,33 +47,33 @@ func TestDiffNotes(t *testing.T) {
 			"RewriteRule ^ index.php [L]\n",
 	} {
 		if r := conv(t, Options{}, "/", ht); len(otherNotes(r)) != 0 {
-			t.Errorf("лишние заметки: %+v", r.Notes)
+			t.Errorf("unexpected notes: %+v", r.Notes)
 		}
 	}
 	// Cache expiry of the file an internal rewrite points to: a target built from condition backreferences can't be
 	// computed in advance, so there is a note; a target from rule backreferences is recomputed with the same regex, no note.
 	r = conv(t, Options{}, "/", "RewriteEngine On\nExpiresActive On\nExpiresByType image/jpeg \"access plus 1 month\"\n"+
 		"RewriteCond %{HTTP_HOST} ^(\\w+)\nRewriteRule ^p\\.jpg$ img/%1.jpg [L]\n")
-	if noteWith(r, "срок кэша файла после внутренней перезаписи (*.jpg)") != 1 {
-		t.Errorf("нет заметки о сроке кэша: %+v", r.Notes)
+	if noteWith(r, "cache expiry of a file after an internal rewrite (*.jpg)") != 1 {
+		t.Errorf("no note about the cache expiry: %+v", r.Notes)
 	}
 	r = conv(t, Options{}, "/", "RewriteEngine On\nExpiresActive On\nExpiresByType image/jpeg \"access plus 1 month\"\n"+
 		"RewriteRule ^([0-9])-([a-z]+)\\.jpg$ img/p/$1/$1-$2.jpg [L]\n")
-	if noteWith(r, "срок кэша") != 0 || !strings.Contains(r.Text, "set $hp_exp $hp_xfp_t1;") {
-		t.Errorf("срок по цели не пересчитан: %+v\n%s", r.Notes, r.Text)
+	if noteWith(r, "cache expiry") != 0 || !strings.Contains(r.Text, "set $hp_exp $hp_xfp_t1;") {
+		t.Errorf("the expiry is not recomputed for the target: %+v\n%s", r.Notes, r.Text)
 	}
 	r = conv(t, Options{}, "/", "RewriteEngine On\nRewriteRule ^([0-9])\\.jpg$ img/$1.jpg [L]\n")
-	if noteWith(r, "срок кэша") != 0 {
-		t.Errorf("заметка о сроке без mod_expires: %+v", r.Notes)
+	if noteWith(r, "cache expiry") != 0 {
+		t.Errorf("expiry note without mod_expires: %+v", r.Notes)
 	}
 	// Query string with backreferences, and the 301 for a directory without a trailing "/".
 	r = conv(t, Options{}, "/", "RewriteEngine On\nRewriteRule ^static/(.*)$ static.php?resource=$1 [L]\n")
-	if noteWith(r, "каталог без «/»") != 1 {
-		t.Errorf("нет заметки о строке запроса: %+v", r.Notes)
+	if noteWith(r, "is a directory without a trailing “/”") != 1 {
+		t.Errorf("no note about the query string: %+v", r.Notes)
 	}
 	r = conv(t, Options{}, "/", "DirectorySlash Off\nRewriteEngine On\nRewriteRule ^static/(.*)$ static.php?resource=$1 [L]\n")
-	if noteWith(r, "каталог без «/»") != 0 {
-		t.Errorf("заметка при DirectorySlash Off: %+v", r.Notes)
+	if noteWith(r, "is a directory without a trailing “/”") != 0 {
+		t.Errorf("note with DirectorySlash Off: %+v", r.Notes)
 	}
 }
 
@@ -81,7 +81,7 @@ func noNote(t *testing.T, r Result, sub string) {
 	t.Helper()
 	for _, n := range r.Notes {
 		if strings.Contains(n.Text, sub) {
-			t.Errorf("лишняя заметка с %q: %v", sub, n.Text)
+			t.Errorf("unexpected note with %q: %v", sub, n.Text)
 		}
 	}
 }
@@ -97,37 +97,37 @@ RewriteRule ^core/install\.php core/install.php?rewrite=ok [QSA,L]
 RewriteCond %{REQUEST_FILENAME} !-f
 RewriteCond %{REQUEST_FILENAME} !-d
 RewriteRule ^ index.php [L]`)
-	noNote(t, r, "проходит правила каталога заново")
-	noNote(t, r, "снова применяет")
+	noNote(t, r, "runs the directory rules again")
+	noNote(t, r, "applies this same rule again")
 	// Mage-OS: a rule on the request method before the front controller had the same result on the first pass
 	r = conv(t, Options{}, "/", `RewriteEngine on
 RewriteCond %{REQUEST_METHOD} ^TRAC[EK]
 RewriteRule .* - [L,R=405]
 RewriteCond %{REQUEST_FILENAME} !-f
 RewriteRule .* index.php [L]`)
-	noNote(t, r, "проходит правила каталога заново")
+	noNote(t, r, "runs the directory rules again")
 	// an [OR] group with a true member still fires
 	if uriCondFalse(Rule{Conds: []Cond{{Test: "%{REQUEST_URI}", Pattern: "^/a", Or: true}, {Test: "%{REQUEST_URI}", Pattern: "^/b"}}}, "/a/x") {
-		t.Error("[OR]: /a/x подходит под первое условие")
+		t.Error("[OR]: /a/x matches the first condition")
 	}
 	if !uriCondFalse(Rule{Conds: []Cond{{Test: "%{REQUEST_URI}", Pattern: "^/a", Or: true}, {Test: "%{REQUEST_URI}", Pattern: "^/b"}}}, "/c") {
-		t.Error("[OR]: /c не подходит ни под одно условие")
+		t.Error("[OR]: /c matches no condition")
 	}
 }
 
 func TestSelfLoopNote(t *testing.T) {
 	// examples from the Apache docs: [L] in .htaccess with a target that the same rule matches again
 	r := conv(t, Options{}, "/lp/", "RewriteEngine On\nRewriteRule ^(.*)$ /lp/index.php [L]")
-	hasNote(t, r, "снова применяет это же правило")
+	hasNote(t, r, "applies this same rule again")
 	r = conv(t, Options{}, "/tr/", "RewriteEngine On\nRewriteCond %{THE_REQUEST} !index\\.php\nRewriteRule ^ /tr/index.php [L]")
-	hasNote(t, r, "снова применяет это же правило")
+	hasNote(t, r, "applies this same rule again")
 	// a REQUEST_URI condition excludes the target, so there is no loop
 	r = conv(t, Options{}, "/pt/", "RewriteEngine On\nRewriteBase /pt/\nRewriteCond %{REQUEST_URI} !=/pt/index.php\nRewriteRule ^(.*)$ index.php [L,PT]")
-	noNote(t, r, "снова применяет")
+	noNote(t, r, "applies this same rule again")
 	r = conv(t, Options{}, "/fc/", "RewriteEngine On\nRewriteCond %{REQUEST_FILENAME} !-f\nRewriteRule ^ /fc/index.php [L]")
-	noNote(t, r, "снова применяет")
+	noNote(t, r, "applies this same rule again")
 	r = conv(t, Options{}, "/en/", "RewriteEngine On\nRewriteRule ^(.*)$ /en/index.php [END]")
-	noNote(t, r, "снова применяет")
+	noNote(t, r, "applies this same rule again")
 }
 
 func TestUriCondFalse(t *testing.T) {
@@ -135,32 +135,32 @@ func TestUriCondFalse(t *testing.T) {
 		return Rule{Conds: []Cond{{Test: "%{REQUEST_URI}", Pattern: pat, Negate: true, NoCase: nc}}}
 	}
 	if !uriCondFalse(c("=/a/index.php", false), "/a/index.php") {
-		t.Error("!= на совпадающий адрес должно быть ложно")
+		t.Error("!= on a matching address must be false")
 	}
 	if uriCondFalse(c("=/a/index.php", false), "/a/x.php") {
-		t.Error("!= на другой адрес истинно")
+		t.Error("!= on another address is true")
 	}
 	if !uriCondFalse(c("^/A/", true), "/a/index.php") {
-		t.Error("!^/A/ [NC] на /a/… должно быть ложно")
+		t.Error("!^/A/ [NC] on /a/… must be false")
 	}
 }
 
 func TestBackrefQueryNotes(t *testing.T) {
 	r := conv(t, Options{}, "/", "RewriteEngine On\nRewriteRule ^search/(.*)$ /e.php?q=$1 [L]")
-	hasNote(t, r, "$N в строке запроса цели")
+	hasNote(t, r, "$N in the target query string")
 	r = conv(t, Options{}, "/", "RewriteEngine On\nRewriteRule ^search/(.*)$ /e.php?q=$1 [B,L]")
-	noNote(t, r, "$N в строке запроса цели (здесь")
-	noNote(t, r, "не переводится")
-	hasNote(t, r, "пробел пишет как %20")
+	noNote(t, r, "$N in the target query string (here")
+	noNote(t, r, "not converted")
+	hasNote(t, r, "writes a space as %20")
 	r = conv(t, Options{}, "/", "RewriteEngine On\nRewriteRule ^search/(.*)$ /e.php?q=$1 [BNP,L]")
-	noNote(t, r, "$N в строке запроса цели")
+	noNote(t, r, "$N in the target query string")
 	noNote(t, r, "[BNP]")
 	r = conv(t, Options{}, "/", "RewriteEngine On\nRewriteRule ^search/(.*)$ /e.php?q=$1 [BCTLS,L]")
-	hasNote(t, r, "по-своему")
+	hasNote(t, r, "its own way")
 	r = conv(t, Options{}, "/", "RewriteEngine On\nRewriteRule ^search/(.*)$ /e.php?q=$1 \"[BNE=/,L]\"")
-	noNote(t, r, "по-своему")
+	noNote(t, r, "its own way")
 	r = conv(t, Options{}, "/", "RewriteEngine On\nRewriteRule ^s/(.*)$ /p/$1 [B,L]")
-	hasNote(t, r, "флаг [B] не переводится")
+	hasNote(t, r, "flag [B] is not converted")
 }
 
 func TestDocRootTarget(t *testing.T) {
@@ -171,27 +171,32 @@ func TestDocRootTarget(t *testing.T) {
 
 func TestRelativeRedirectNote(t *testing.T) {
 	r := conv(t, Options{}, "/", "RewriteEngine On\nRewriteRule ^foo2\\.html$ bar.html [R,L]")
-	hasNote(t, r, "без RewriteBase")
+	hasNote(t, r, "without RewriteBase")
 	r = conv(t, Options{}, "/", "RewriteEngine On\nRewriteBase /\nRewriteRule ^foo2\\.html$ bar.html [R,L]")
-	noNote(t, r, "без RewriteBase")
+	noNote(t, r, "without RewriteBase")
 }
 
 func TestChainPathInfoNote(t *testing.T) {
 	r := conv(t, Options{}, "/", "RewriteEngine On\nRewriteRule ^ch/(.*)$ /ch2/$1 [C]\nRewriteRule ^ch2/(.*)$ /e.php?c=$1 [L]")
-	hasNote(t, r, "добавьте [DPI]")
+	hasNote(t, r, "add [DPI]")
 	r = conv(t, Options{}, "/", "RewriteEngine On\nRewriteRule ^ch/(.*)$ /ch2/$1 [C,DPI]\nRewriteRule ^ch2/(.*)$ /e.php?c=$1 [L]")
-	noNote(t, r, "добавьте [DPI]")
+	noNote(t, r, "add [DPI]")
 }
 
 func TestDenyOnSecondPassNote(t *testing.T) {
-	// %N in the target: the denial isn't repeated (the added conditions would change %N), a note instead
+	// %N in the target: the denial is checked after the rewrite
 	r := conv(t, Options{}, "/", "RewriteEngine On\nRewriteCond %{REQUEST_URI} ^/priv [NC]\nRewriteRule ^ - [F]\n"+
 		"RewriteCond %{QUERY_STRING} ^f=(.*)$\nRewriteRule ^p2$ /priv/%1 [L]")
-	hasNote(t, r, "запрет строки 3 срабатывает")
+	noNote(t, r, "denial on line")
+	if a := nginxRun(t, r.Text, req{uri: "/p2?f=key"}); a.status != 403 {
+		t.Errorf("%+v\n%s", a, r.Text)
+	}
 	r = conv(t, Options{}, "/", "RewriteEngine On\nRewriteCond %{REQUEST_URI} ^/priv [NC]\nRewriteRule ^ - [F]\nRewriteRule ^p2/(.*)$ /pub/$1 [L]")
-	noNote(t, r, "запрет строки")
+	noNote(t, r, "denial on line")
+	noNote(t, r, "denial also for the target")
 	r = conv(t, Options{}, "/", "RewriteEngine On\nRewriteCond %{REQUEST_URI} ^/priv [NC]\nRewriteRule ^ - [F]\nRewriteRule ^p2/(.*)$ /priv/$1 [END]")
-	noNote(t, r, "запрет строки")
+	noNote(t, r, "denial on line")
+	noNote(t, r, "denial also for the target")
 }
 
 // TestDenyRepeatedForTarget: nginx runs the server rules once, so the denial Apache applies on the second pass is
@@ -199,24 +204,25 @@ func TestDenyOnSecondPassNote(t *testing.T) {
 func TestDenyRepeatedForTarget(t *testing.T) {
 	deny := "RewriteEngine On\nRewriteCond %{REQUEST_URI} ^/priv [NC]\nRewriteRule ^ - [F]\n"
 	r := conv(t, Options{}, "/", deny+"RewriteRule ^p2/(.*)$ /priv/$1 [L]")
-	noNote(t, r, "запрет строки")
-	has(t, r, "запрет строки 3 и для цели")
+	noNote(t, r, "denial on line")
+	noNote(t, r, "denial also for the target")
+	has(t, r, "line 3 denial also for the target")
 	has(t, r, `"/priv/${hp_r`)
 	has(t, r, `!~* "^/priv"`)
 	// a fixed target: the check is the rule's own pattern
 	r = conv(t, Options{}, "/", "RewriteEngine On\nRewriteRule ^diskroot$ /priv/key.txt [L]\n"+
 		"RewriteCond %{REQUEST_URI} ^/priv [NC]\nRewriteRule ^ - [F]")
-	noNote(t, r, "проходит правила каталога заново")
+	noNote(t, r, "runs the directory rules again")
 	has(t, r, `if ($uri ~ "^/diskroot$") { return 403; }`)
 	// a target with another literal start can't hit a denial anchored on /priv
 	r = conv(t, Options{}, "/", deny+"RewriteRule ^p2/(.*)$ /pub/$1 [L]")
-	hasNot(t, r, "и для цели")
+	hasNot(t, r, "denial also for the target")
 	// [END]: no second pass
 	r = conv(t, Options{}, "/", deny+"RewriteRule ^p2/(.*)$ /priv/$1 [END]")
-	hasNot(t, r, "и для цели")
+	hasNot(t, r, "denial also for the target")
 	// an unanchored denial may match any target with $N
 	r = conv(t, Options{}, "/", "RewriteEngine On\nRewriteRule \\.bak$ - [F]\nRewriteRule ^s/(.*)$ /static/$1 [L]")
-	has(t, r, "запрет строки 2 и для цели")
+	has(t, r, "line 2 denial also for the target")
 	if !prefixMayMatch(`^/(?i:CaSe/`, true, "/case") || prefixMayMatch(`^/priv`, false, "/static/") ||
 		!prefixMayMatch(`^/pr?iv`, false, "/p") || !prefixMayMatch(`\.bak$`, false, "/static/") {
 		t.Error("prefixMayMatch")
@@ -230,6 +236,6 @@ func TestUnsafeAllow3FNote(t *testing.T) {
 
 func TestHandlerFlagSkipped(t *testing.T) {
 	r := conv(t, Options{}, "/", "RewriteEngine On\nRewriteRule ^h/(.+)$ /upload/$1 [L,H=application/x-httpd-php]")
-	hasNote(t, r, "правило пропущено")
+	hasNote(t, r, "the rule is skipped")
 	hasNot(t, r, "/upload/")
 }

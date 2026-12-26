@@ -8,7 +8,62 @@ import { CMS, LANG_CODES, cmsPageSource, localize, prepareCms, renderHtml, sitem
 
 const cfg = { base: '/', index: true }
 
+/**
+ * What a short config answers to a path, chosen as nginx does: an exact location, then the longest prefix with ^~, then the
+ * first regex, then the longest prefix; locations inside the chosen one come first. Rewrites are not followed.
+ */
+function closed(conf: string, path: string): boolean {
+  return /^\s*(?:deny all|return 40[34]);\s*$/.test(locationFor(conf, path) ?? '')
+}
+function locationFor(conf: string, path: string): string | undefined {
+  const list: { op: string; at: string; body: string }[] = []
+  for (const m of conf.matchAll(/^location (?:(=|~\*|~|\^~) )?("[^"]*"|\S+) \{(?:\n([\s\S]*?)^| .*)\}/gm))
+    list.push({ op: m[1] ?? '', at: m[2].replace(/^"|"$/g, ''), body: (m[3] ?? '').replace(/^ {4}/gm, '') })
+  const regex = list.find((l) => l.op.startsWith('~') && new RegExp(l.at, l.op === '~*' ? 'i' : '').test(path))
+  const exact = list.find((l) => l.op === '=' && l.at === path)
+  if (exact) return exact.body
+  const prefix = list.filter((l) => (l.op === '' || l.op === '^~') && path.startsWith(l.at)).sort((x, y) => y.at.length - x.at.length)[0]
+  const nested = prefix && locationFor(prefix.body, path)
+  if (nested !== undefined || prefix?.op === '^~') return nested ?? prefix.body
+  return regex ? (locationFor(regex.body, path) ?? regex.body) : prefix?.body
+}
+
+// What Apache closes with the original files (the root .htaccess, the small ones in folders and its own rule for .ht*).
+const CLOSED: Record<string, string[]> = {
+  dokuwiki: ['/data/pages/a.txt', '/conf/users.auth.php'],
+  drupal: ['/modules/x/x.module', '/x.yml.orig', '/sites/default/settings.php~', '/sites/default/settings.php.bak', '/index.php.swp', '/#settings.php#', '/CVS/Entries', '/CVS/Entries.Log', '/CVS/Root'],
+  grav: ['/user/accounts/admin.yaml', '/logs/grav.log'],
+  joomla: ['/images/a.php'],
+  laravel: ['/.env'],
+  magento: ['/media/customer/a.jpg', '/cron.php'],
+  nextcloud: ['/data/nextcloud.log', '/config/config.php'],
+  opencart: ['/system/storage/logs/error.log', '/system/storage/a.jpg', '/catalog/a.twig', '/a.txt'],
+  phpbb: ['/config.php', '/cache/production/a.php', '/store/backup.sql.gz', '/files/a_1'],
+  prestashop: ['/app/config/parameters.php', '/var/logs/prod.log', '/config/settings.inc.php', '/download/0123456789abcdef', '/translations/a.png', '/vendor/autoload.php', '/modules/x/lib/vendor/a.php', '/themes/x/templates/a.tpl', '/modules/x/config.yml', '/img/a.php', '/img/p/a.phtml'],
+  shopware: [],
+  typo3: ['/fileadmin/_temp_/a.txt', '/#LocalConfiguration.php#', '/typo3conf/#ext_localconf.php#', '/a.php~'],
+  wordpress: [],
+}
+const OPEN: Record<string, string[]> = {
+  drupal: ['/', '/node/1', '/Templates', '/core/misc/drupal.js', '/index.php', '/core/install.php'],
+  opencart: ['/', '/robots.txt', '/image/a.jpg', '/index.php'],
+  phpbb: ['/', '/viewtopic.php', '/styles/prosilver/theme/a.css', '/images/a.gif'],
+  prestashop: ['/', '/index.php', '/img/p/1/1.jpg', '/themes/classic/assets/css/theme.css', '/modules/x/views/js/a.js', '/js/a.js', '/en/content/1-app'],
+  shopware: ['/', '/media/a.svg', '/theme/a/css/all.css', '/index.php'],
+  typo3: ['/', '/fileadmin/a.jpg', '/typo3/main'],
+}
+
 describe('CMS pages', () => {
+  it('the short configs close what the original files close', () => {
+    expect(CMS.map((p) => p.id).sort()).toEqual(Object.keys(CLOSED).sort())
+    for (const p of CMS) {
+      const ht = p.id === 'nextcloud' ? ['/.htaccess'] : ['/.htaccess', '/media/.htaccess', '/a/.htpasswd']
+      for (const path of [...ht, ...CLOSED[p.id]]) expect(closed(p.short, path), `${p.id} ${path}`).toBe(true)
+      for (const path of OPEN[p.id] ?? []) expect(closed(p.short, path), `${p.id} ${path}`).toBe(false)
+    }
+  })
+
+
   it('have texts in every language and valid ids', () => {
     expect(CMS.length).toBeGreaterThan(0)
     for (const p of CMS) {

@@ -81,14 +81,14 @@ func (p *ifLexer) unary() (*ifNode, error) {
 			return nil, err
 		}
 		if !p.peek(")") {
-			return nil, fmt.Errorf("нет «)»")
+			return nil, fmt.Errorf("missing “)”")
 		}
 		p.pos++
 		return n, nil
 	case p.peek("%{"):
 		return p.atom()
 	}
-	return nil, fmt.Errorf("не разобрано с %q", p.s[p.pos:])
+	return nil, fmt.Errorf("cannot parse from %q", p.s[p.pos:])
 }
 
 // atom parses "%{VAR} op right_side"; the right side is a quoted string or a regex /re/, m#re# with flags.
@@ -96,21 +96,21 @@ func (p *ifLexer) atom() (*ifNode, error) {
 	start := p.pos
 	end := strings.IndexByte(p.s[p.pos:], '}')
 	if end < 0 {
-		return nil, fmt.Errorf("нет «}»")
+		return nil, fmt.Errorf("missing “}”")
 	}
 	p.pos += end + 1
 	p.space()
 	if p.pos+2 > len(p.s) {
-		return nil, fmt.Errorf("нет сравнения")
+		return nil, fmt.Errorf("missing comparison")
 	}
 	op := p.s[p.pos : p.pos+2]
 	if op != "=~" && op != "!~" && op != "==" && op != "!=" {
-		return nil, fmt.Errorf("оператор %q не переводится", op)
+		return nil, fmt.Errorf("operator %q is not converted", op)
 	}
 	p.pos += 2
 	p.space()
 	if p.pos >= len(p.s) {
-		return nil, fmt.Errorf("нет правой части")
+		return nil, fmt.Errorf("missing right-hand side")
 	}
 	c := p.s[p.pos]
 	var delim byte
@@ -123,7 +123,7 @@ func (p *ifLexer) atom() (*ifNode, error) {
 		p.pos++
 		delim = p.s[p.pos]
 	default:
-		return nil, fmt.Errorf("правая часть %q не разобрана", p.s[p.pos:])
+		return nil, fmt.Errorf("cannot parse the right-hand side %q", p.s[p.pos:])
 	}
 	p.pos++
 	for p.pos < len(p.s) && p.s[p.pos] != delim {
@@ -133,7 +133,7 @@ func (p *ifLexer) atom() (*ifNode, error) {
 		p.pos++
 	}
 	if p.pos >= len(p.s) {
-		return nil, fmt.Errorf("не закрыта правая часть")
+		return nil, fmt.Errorf("the right-hand side is not closed")
 	}
 	p.pos++
 	for p.pos < len(p.s) && p.s[p.pos] >= 'a' && p.s[p.pos] <= 'z' {
@@ -165,25 +165,77 @@ func (n *ifNode) conj(neg bool) ([]IfCond, error) {
 		}
 		return append(a, b...), nil
 	}
-	return nil, fmt.Errorf("«||» (или отрицание «&&») не сводится к одному набору условий")
+	return nil, fmt.Errorf("“||” (or a negated “&&”) cannot be reduced to one set of conditions")
 }
 
-// parseIfConj parses an <If> expression as a set of "and" conditions.
-func parseIfConj(s string) ([]IfCond, error) {
+// maxIfAlts caps the alternatives an expression is split into.
+const maxIfAlts = 16
+
+// alts returns the sets of conditions of which one must hold for n (negated if neg) to be true; nil: too many or not parsed.
+func (n *ifNode) alts(neg bool) [][]IfCond {
+	switch {
+	case n.op == 'a':
+		c, err := parseIfExpr(n.atom)
+		if err != nil {
+			return nil
+		}
+		c.Neg = c.Neg != neg
+		return [][]IfCond{{c}}
+	case n.op == '!':
+		return n.l.alts(!neg)
+	}
+	a, b := n.l.alts(neg), n.r.alts(neg)
+	if a == nil || b == nil {
+		return nil
+	}
+	if (n.op == '|') != neg {
+		if len(a)+len(b) > maxIfAlts {
+			return nil
+		}
+		return append(a, b...)
+	}
+	if len(a)*len(b) > maxIfAlts {
+		return nil
+	}
+	var out [][]IfCond
+	for _, x := range a {
+		for _, y := range b {
+			out = append(out, append(append([]IfCond{}, x...), y...))
+		}
+	}
+	return out
+}
+
+// parseIfAlts parses an <If> expression with "||" as alternatives.
+func parseIfAlts(s string) [][]IfCond {
+	n, err := parseIfNode(s)
+	if err != nil {
+		return nil
+	}
+	return n.alts(false)
+}
+
+func parseIfNode(s string) (*ifNode, error) {
 	p := &ifLexer{s: s}
 	n, err := p.or()
 	if err == nil {
 		p.space()
 		if p.pos != len(s) {
-			err = fmt.Errorf("лишнее %q", s[p.pos:])
+			err = fmt.Errorf("unexpected %q", s[p.pos:])
 		}
 	}
+	return n, err
+}
+
+// parseIfConj parses an <If> expression as a set of "and" conditions.
+func parseIfConj(s string) ([]IfCond, error) {
+	n, err := parseIfNode(s)
 	if err != nil {
-		return nil, fmt.Errorf("выражение %q: %v", s, err)
+		return nil, fmt.Errorf("expression %q: %v", s, err)
 	}
 	cs, err := n.conj(false)
 	if err != nil {
-		return nil, fmt.Errorf("выражение %q: %v", s, err)
+		return nil, fmt.Errorf("expression %q: %v", s, err)
 	}
 	return cs, nil
 }

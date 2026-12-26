@@ -35,19 +35,19 @@ func TestFrontControllerRoundTrip(t *testing.T) {
 		"RewriteRule ^pub/ %{ENV:BASE}/index.php [L,")
 	for _, l := range strings.Split(a2.Text, "\n") {
 		if !strings.HasPrefix(strings.TrimSpace(l), "#") && strings.Contains(l, "hp_") {
-			t.Errorf("своя переменная в a2: %s", l)
+			t.Errorf("own variable in a2: %s", l)
 		}
 	}
 	if strings.Contains(a2.Text, "REDIRECT_APP_ASSETS") || strings.Contains(a2.Text, "REDIRECT_VERSIONED") {
-		t.Errorf("восстановление переменных заголовков:\n%s", a2.Text)
+		t.Errorf("header variables restored:\n%s", a2.Text)
 	}
 	for _, n := range late {
 		if strings.Contains(n.Text, "hp_") {
-			t.Errorf("заметка второго круга о своей переменной: %s", n.Text)
+			t.Errorf("second-round note about an own variable: %s", n.Text)
 		}
 	}
 	if n3.Text != n5.Text {
-		t.Errorf("второй круг меняет nginx:\n%s\n---\n%s", n3.Text, n5.Text)
+		t.Errorf("the second round changes nginx:\n%s\n---\n%s", n3.Text, n5.Text)
 	}
 }
 
@@ -62,18 +62,18 @@ func TestRelativeTargetRoundTrip(t *testing.T) {
 	has(t, a2, "RewriteRule ^b/old$ /b/new.php [L", "RewriteRule ^b/q/(.*)$ /b/query.php?id=%1&n=$1 [L",
 		"RewriteRule ^b/v$ %{ENV:BASE}/v.php [L")
 	if !strings.Contains(notesText(a2), "/b/") {
-		t.Errorf("нет заметки о префиксе /b/ для цели из переменной: %v", a2.Notes)
+		t.Errorf("no note about the /b/ prefix for a target from a variable: %v", a2.Notes)
 	}
 	if strings.Contains(a2.Text, "hp_p") || strings.Contains(a2.Text, "hp_t") {
-		t.Errorf("переменная префикса в a2:\n%s", a2.Text)
+		t.Errorf("prefix variable in a2:\n%s", a2.Text)
 	}
 	for _, n := range late {
 		if strings.Contains(n.Text, "hp_") {
-			t.Errorf("заметка второго круга о своей переменной: %s", n.Text)
+			t.Errorf("second-round note about an own variable: %s", n.Text)
 		}
 	}
 	if n3.Text != n5.Text {
-		t.Errorf("второй круг меняет nginx:\n%s\n---\n%s", n3.Text, n5.Text)
+		t.Errorf("the second round changes nginx:\n%s\n---\n%s", n3.Text, n5.Text)
 	}
 }
 
@@ -88,7 +88,7 @@ func TestLeadingEnvRedirectRoot(t *testing.T) {
 	a2 := toA(t, n1.Text, ApacheOptions{})
 	has(t, a2, "RewriteRule ^a/(.*)$ %{ENV:BASE}/$1 [R=301,L,NE]", "RewriteRule ^c/(.*)$ %{ENV:BASE}/x [R=301,L,NE]")
 	if strings.Contains(a2.Text, "hp_") {
-		t.Errorf("своя переменная в a2:\n%s", a2.Text)
+		t.Errorf("own variable in a2:\n%s", a2.Text)
 	}
 }
 
@@ -104,11 +104,11 @@ func TestMovedRootRoundTrip(t *testing.T) {
 	hasNot(t, n3, "hp_e_hp_uri")
 	for _, n := range late {
 		if strings.Contains(n.Text, "hp_uri") {
-			t.Errorf("заметка второго круга о hp_uri: %s", n.Text)
+			t.Errorf("second-round note about hp_uri: %s", n.Text)
 		}
 	}
 	if n3.Text != n5.Text {
-		t.Errorf("второй круг меняет nginx:\n%s\n---\n%s", n3.Text, n5.Text)
+		t.Errorf("the second round changes nginx:\n%s\n---\n%s", n3.Text, n5.Text)
 	}
 }
 
@@ -120,14 +120,14 @@ func TestReturnSuccessStatus(t *testing.T) {
 	has(t, r, "RewriteCond %{REQUEST_METHOD} =OPTIONS\nRewriteRule ^ - [R=204]")
 	has(t, r, "[R=200]")
 	hasNot(t, r, "R=299")
-	hasNote(t, r, "return 200: Apache отвечает на [R=200] своей HTML-страницей")
-	hasNote(t, r, "return 299 без текста не переводится")
-	hasNote(t, r, "return 200 с текстом ответа не переводится")
+	hasNote(t, r, "return 200: Apache answers [R=200] with its own HTML page")
+	hasNote(t, r, "return 299 without a text is not converted")
+	hasNote(t, r, "return 200 with a response text is not converted")
 	noNote(t, r, "return 204")
 
 	n := conv(t, Options{}, "/", "RewriteEngine On\nRewriteRule ^a$ - [R=204,L]\nRewriteRule ^b$ - [R=202,L]\n")
 	has(t, n, "return 204;", "return 202;")
-	hasNote(t, n, "[R=202]: Apache отвечает своей HTML-страницей")
+	hasNote(t, n, "[R=202]: Apache answers with its own HTML page")
 	noNote(t, n, "[R=204]")
 }
 
@@ -149,7 +149,7 @@ func TestOwnGroupNamesOutsideAnd(t *testing.T) {
 	a := toA(t, "set $hp_pr1 \"x\";\nset $hp_pc2 \"y\";\nif ($hp_pr1 = \"x\") { return 403; }\nif ($hp_pc2 = \"y\") { return 404; }\n", ApacheOptions{})
 	has(t, a, "RewriteCond %{ENV:hp_pr1} =x", "RewriteCond %{ENV:hp_pc2} =y")
 	if strings.Contains(a.Text, "RewriteCond $1") || strings.Contains(a.Text, "RewriteCond %2") {
-		t.Errorf("переменная стала обратной ссылкой:\n%s", a.Text)
+		t.Errorf("the variable became a backreference:\n%s", a.Text)
 	}
 }
 
@@ -157,9 +157,9 @@ func TestOwnGroupNamesOutsideAnd(t *testing.T) {
 // flags): the later $uri tests see the old path, and the note says so
 func TestUriEnvCommaNote(t *testing.T) {
 	a := toA(t, "rewrite ^/old/(.*)$ /new,a/$1;\nif ($uri ~ \"^/new\") { return 403; }\n", ApacheOptions{})
-	hasNote(t, a, "rewrite на путь с запятой или пробелом")
+	hasNote(t, a, "rewrite to a path with a comma or a space")
 	if strings.Contains(a.Text, "E=hp_uri:/new,") {
-		t.Errorf("запятая в [E=…]:\n%s", a.Text)
+		t.Errorf("comma in [E=…]:\n%s", a.Text)
 	}
 }
 
@@ -171,10 +171,10 @@ func TestOrChainOrderRoundTrip(t *testing.T) {
 	n1, n3, n5, _ := roundTrip(t, "/", src)
 	f, d := strings.Index(n1.Text, "(-f "), strings.Index(n1.Text, "(-d ")
 	if f < 0 || d < 0 || f > d {
-		t.Errorf("в n1 -f не перед -d:\n%s", n1.Text)
+		t.Errorf("in n1 -f is not before -d:\n%s", n1.Text)
 	}
 	if n3.Text != n5.Text {
-		t.Errorf("второй круг меняет nginx:\n%s\n---\n%s", n3.Text, n5.Text)
+		t.Errorf("the second round changes nginx:\n%s\n---\n%s", n3.Text, n5.Text)
 	}
 }
 
@@ -185,10 +185,10 @@ func TestOrChainPctOrderRoundTrip(t *testing.T) {
 	n1, n3, n5, _ := roundTrip(t, "/", src)
 	a, b := strings.Index(n1.Text, `"^a\\.`), strings.Index(n1.Text, `"^b\\.`)
 	if a < 0 || b < 0 || b > a {
-		t.Errorf("в n1 группа с %%N не в обратном порядке:\n%s", n1.Text)
+		t.Errorf("in n1 the group with %%N is not in reverse order:\n%s", n1.Text)
 	}
 	if n3.Text != n5.Text {
-		t.Errorf("второй круг меняет nginx:\n%s\n---\n%s", n3.Text, n5.Text)
+		t.Errorf("the second round changes nginx:\n%s\n---\n%s", n3.Text, n5.Text)
 	}
 }
 
@@ -203,7 +203,7 @@ func TestVaryFoldRoundTrip(t *testing.T) {
 	has(t, a, "RewriteCond %{HTTP:Accept-encoding} gzip\n")
 	hasNot(t, a, "[NV]", "hp_mh", "HP_MH")
 	if n3.Text != n5.Text {
-		t.Errorf("второй круг меняет nginx:\n%s\n---\n%s", n3.Text, n5.Text)
+		t.Errorf("the second round changes nginx:\n%s\n---\n%s", n3.Text, n5.Text)
 	}
 }
 
@@ -221,16 +221,16 @@ func TestForceTypeIfRoundTrip(t *testing.T) {
 	has(t, n3, locs...)
 	for _, n := range n3.Notes {
 		if strings.Contains(n.Text, "ForceType") {
-			t.Errorf("заметка второго круга: %s", n.Text)
+			t.Errorf("second-round note: %s", n.Text)
 		}
 	}
 	if n3.Text != n5.Text {
-		t.Errorf("второй круг меняет nginx:\n%s\n---\n%s", n3.Text, n5.Text)
+		t.Errorf("the second round changes nginx:\n%s\n---\n%s", n3.Text, n5.Text)
 	}
 	// a condition other than the address: a note, no location
 	r := conv(t, Options{}, "/", "<If \"%{HTTP_HOST} == 'a.test'\">\nForceType text/plain\n</If>")
 	hasNot(t, r, "default_type")
-	hasNote(t, r, "ForceType внутри <If>: условие по %{HTTP_HOST} не переводится")
+	hasNote(t, r, "ForceType inside <If>: a condition on %{HTTP_HOST} is not converted")
 	// a subdirectory region and a remaining negation: lookaheads
 	r = conv(t, Options{}, "/sub/", "<If \"%{REQUEST_URI} =~ m#\\.gz$# && %{REQUEST_URI} !~ m#\\.svgz#i\">\nForceType application/gzip\n</If>")
 	has(t, r, `default_type application/gzip;`, `(?=.*?(?:\\.gz$))(?!.*?(?:(?i:\\.svgz)))`)
@@ -245,16 +245,16 @@ func TestIfGateChain(t *testing.T) {
 	r := conv(t, Options{}, "/", src)
 	gate := `if ($uri ~ "^/pub/(?:.*/)?[^/]*\\.ss$") { return 403; }`
 	if n := strings.Count(r.Text, gate); n != 2 {
-		t.Errorf("проверка <If> %d раз, ждали 2 (в начале и после rewrite в /pub/):\n%s", n, r.Text)
+		t.Errorf("<If> check %d times, want 2 (at the start and after the rewrite to /pub/):\n%s", n, r.Text)
 	}
 	i, j := strings.Index(r.Text, `"/pub/$1"`), strings.LastIndex(r.Text, gate)
-	if i < 0 || j < i || !strings.Contains(r.Text[i:j], "# доступ по новому адресу") {
-		t.Errorf("повтор проверки не после rewrite в /pub/:\n%s", r.Text)
+	if i < 0 || j < i || !strings.Contains(r.Text[i:j], "# access by the new address") {
+		t.Errorf("repeated check is not after the rewrite to /pub/:\n%s", r.Text)
 	}
 	// a target that cannot be in the gate: no recheck
 	r = conv(t, Options{}, "/", strings.Replace(src, "RewriteRule ^(.*)$ pub/$1", "RewriteRule ^(.*)$ other/$1", 1))
 	if n := strings.Count(r.Text, gate); n != 1 {
-		t.Errorf("проверка <If> %d раз, ждали 1:\n%s", n, r.Text)
+		t.Errorf("<If> check %d times, want 1:\n%s", n, r.Text)
 	}
 }
 
@@ -268,13 +268,13 @@ func TestSkipFlagRoundTrip(t *testing.T) {
 	for i, txt := range []string{n1.Text, n3.Text} {
 		a := toA(t, txt, ApacheOptions{}).Text
 		if n := strings.Count(a, ":1]"); n != 2 || strings.Contains(a, ":0]") {
-			t.Errorf("круг %d: флаг пропуска не одним правилом [E=hp_rN:1]:\n%s", i+1, a)
+			t.Errorf("round %d: the skip flag is not a single [E=hp_rN:1] rule:\n%s", i+1, a)
 		}
 		if strings.Count(a, "%{ENV:hp_r1}") != 2 {
-			t.Errorf("круг %d: проверка флага повторяется:\n%s", i+1, a)
+			t.Errorf("round %d: the flag check repeats:\n%s", i+1, a)
 		}
 	}
 	if n3.Text != n5.Text {
-		t.Errorf("второй круг меняет nginx:\n%s\n---\n%s", n3.Text, n5.Text)
+		t.Errorf("the second round changes nginx:\n%s\n---\n%s", n3.Text, n5.Text)
 	}
 }

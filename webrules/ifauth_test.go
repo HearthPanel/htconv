@@ -14,10 +14,10 @@ func TestParseIfConj(t *testing.T) {
 		t.Fatalf("%v %+v", err, cs)
 	}
 	if cs[0].Neg || !cs[1].Neg || !cs[2].Neg {
-		t.Errorf("отрицания: %+v", cs)
+		t.Errorf("negations: %+v", cs)
 	}
 	if cs, err := parseIfConj(`!(!(%{HTTPS} == 'on'))`); err != nil || len(cs) != 1 || cs[0].Neg {
-		t.Errorf("двойное отрицание: %v %+v", err, cs)
+		t.Errorf("double negation: %v %+v", err, cs)
 	}
 	for _, bad := range []string{
 		`%{REQUEST_URI} =~ /a/ || %{REQUEST_URI} =~ /b/`,
@@ -26,7 +26,7 @@ func TestParseIfConj(t *testing.T) {
 		`(%{REQUEST_URI} =~ /a/`,
 	} {
 		if _, err := parseIfConj(bad); err == nil {
-			t.Errorf("должна быть ошибка: %s", bad)
+			t.Errorf("want an error: %s", bad)
 		}
 	}
 }
@@ -45,8 +45,8 @@ func TestIfAuthToNginx(t *testing.T) {
 		`if ($hp_hg1 = 1) { set $hp_auth "Zone"; set $hp_authf "/etc/htp"; }`,
 		`if ($uri ~ "^/adm/open") { set $hp_auth off; }`,
 		"auth_basic $hp_auth;")
-	if noteWith(r, "без Require valid-user") != 0 {
-		t.Errorf("лишняя заметка: %+v", r.Notes)
+	if noteWith(r, "without Require valid-user") != 0 {
+		t.Errorf("unexpected note: %+v", r.Notes)
 	}
 	a := toA(t, r.Text, ApacheOptions{})
 	for _, w := range []string{
@@ -55,11 +55,11 @@ func TestIfAuthToNginx(t *testing.T) {
 		`<If "%{REQUEST_URI} =~ m#^/adm/open#">`, "AuthType None",
 	} {
 		if !strings.Contains(a.Text, w) {
-			t.Errorf("нет %q в\n%s", w, a.Text)
+			t.Errorf("no %q in\n%s", w, a.Text)
 		}
 	}
 	if strings.Contains(a.Text, "hp_auth") {
-		t.Errorf("служебные переменные в выводе:\n%s", a.Text)
+		t.Errorf("internal variables in the output:\n%s", a.Text)
 	}
 }
 
@@ -69,7 +69,7 @@ func TestIfElseAfterOr(t *testing.T) {
 		"<ElseIf \"%{REQUEST_URI} =~ /c/\">\nHeader set X-C 1\n</ElseIf>\n")
 	has(t, r, "X-A")
 	hasNot(t, r, "X-C")
-	hasNote(t, r, "не переведено условие предыдущей ветви")
+	hasNote(t, r, "the condition of the previous branch is not converted")
 }
 
 // TestDirAuthRoundTrip: ToApache recognizes ToNginx directory protection: <If> on the URL or the directory's .htaccess.
@@ -80,7 +80,7 @@ func TestDirAuthRoundTrip(t *testing.T) {
 	a := toA(t, r.Text, ApacheOptions{})
 	for _, w := range []string{`<If "%{REQUEST_URI} =~ m#^/sub(?:/|$)#">`, `AuthName "Closed area"`, "AuthType None"} {
 		if !strings.Contains(a.Text, w) {
-			t.Errorf("нет %q в\n%s", w, a.Text)
+			t.Errorf("no %q in\n%s", w, a.Text)
 		}
 	}
 	s := toA(t, r.Text, ApacheOptions{Split: true})
@@ -97,17 +97,17 @@ func TestErrorPageHeaders(t *testing.T) {
 	r := conv(t, Options{NginxTarget: NginxPlain}, "/", ht)
 	has(t, r, `location @hp_error404 { add_header X-Frame-Options "SAMEORIGIN" always; add_header X-Dbg $hp_h1 always; try_files "/notfound.html" =404; }`)
 	if strings.Count(r.Text, "$hp_h2") != 0 {
-		t.Errorf("вторая переменная для того же заголовка:\n%s", r.Text)
+		t.Errorf("a second variable for the same header:\n%s", r.Text)
 	}
 	a := toA(t, r.Text, ApacheOptions{})
 	for _, w := range []string{"ErrorDocument 404 /notfound.html", "Header always set X-Frame-Options SAMEORIGIN",
 		`Header always add X-Dbg 1 "expr=%{QUERY_STRING} =~ m#dbg#"`} {
 		if !strings.Contains(a.Text, w) {
-			t.Errorf("нет %q в\n%s", w, a.Text)
+			t.Errorf("no %q in\n%s", w, a.Text)
 		}
 	}
 	if strings.Contains(a.Text, "hp_") {
-		t.Errorf("служебные переменные в выводе:\n%s", a.Text)
+		t.Errorf("internal variables in the output:\n%s", a.Text)
 	}
 }
 
@@ -126,18 +126,18 @@ func TestPathInfoLocation(t *testing.T) {
 	}
 	ds := []*Dir{LoadApache("/", ".htaccess", pa)}
 	r := ToNginx(ds, Options{PHPPass: "unix:/run/php/x.sock"})
-	if !strings.HasPrefix(r.Text, "# /index.php/путь") || strings.Count(r.Text, "location ^~ /index.php/ {") != 1 ||
+	if !strings.HasPrefix(r.Text, "# /index.php/path") || strings.Count(r.Text, "location ^~ /index.php/ {") != 1 ||
 		strings.Count(r.Text, "location = /index.php {") != 1 ||
 		!strings.Contains(r.Text, "fastcgi_pass unix:/run/php/x.sock;") {
 		t.Fatalf("%s", r.Text)
 	}
 	for _, n := range r.Notes {
 		if strings.Contains(n.Text, "PATH_INFO") {
-			t.Fatalf("заметка: %s", n.Text)
+			t.Fatalf("note: %s", n.Text)
 		}
 	}
 	if r := ToNginx(ds, Options{}); strings.Contains(r.Text, "fastcgi_pass") {
-		t.Fatalf("без PHPPass: %s", r.Text)
+		t.Fatalf("no PHPPass: %s", r.Text)
 	}
 	nd, err := ParseNginx(r.Text)
 	if err != nil {

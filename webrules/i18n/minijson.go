@@ -251,7 +251,7 @@ func decodeCatalog(b []byte) ([]Message, error) {
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, Message{Key: m["key"], Src: m["src"]})
+		out = append(out, Message{Key: m["key"], Src: m["src"], Mark: m["mark"]})
 	}
 	return out, nil
 }

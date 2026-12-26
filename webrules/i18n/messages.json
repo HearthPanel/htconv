@@ -1,1466 +1,2649 @@
 [
   {
-    "key": "6586647546",
-    "src": "!-s (файл пустой или его нет) переведён как !-f: размер nginx не проверяет, на пустом файле условие ложно"
+    "key": "dc8bbb31b4",
+    "src": "!-s (empty file or no file) converted as !-f: nginx does not check the size, so for an empty file the condition is false"
   },
   {
-    "key": "d20d2c6001",
-    "src": "$%d вместе с $0 не помещается в группы nginx ($1…$9): правило не переведено"
+    "key": "c3575f953c",
+    "src": "$%d together with $0 does not fit into nginx groups ($1…$9): rule not converted"
   },
   {
-    "key": "e7ad90e4a8",
-    "src": "$%d вместе с $0 не помещается в группы nginx: RedirectMatch не переведён"
+    "key": "d5a6283686",
+    "src": "$%d together with $0 does not fit into nginx groups: RedirectMatch not converted"
   },
   {
-    "key": "1b18c65495",
-    "src": "$%s в заголовке не переводится"
+    "key": "6d37b86e1f",
+    "src": "$%s in a header is not converted"
   },
   {
-    "key": "756c6937c4",
-    "src": "$%s: здесь нет выражения, из которого он берётся"
+    "key": "d6afdef2ab",
+    "src": "$%s: there is no expression here to take it from"
   },
   {
-    "key": "a7803ffb76",
-    "src": "$N в пути цели: если там окажется «?» (из %%3F в адресе), Apache 2.4.60+ ответит 403, а на пробел или управляющий символ — 2.4.57+; nginx отдаст страницу"
+    "key": "2efe3cf0ac",
+    "src": "$N in the target path: if it turns out to hold “?” (from %%3F in the address), Apache 2.4.60+ answers 403, and 2.4.57+ does the same for a space or a control character; nginx serves the page"
   },
   {
-    "key": "b52c9b6085",
-    "src": "$N в строке запроса цели (здесь и в остальных правилах файла): Apache подставляет его как есть — пробел или управляющий символ из адреса дают 403 (2.4.56+), «\u0026» делит значение на параметры; nginx их экранирует (%%20, %%26)"
+    "key": "6d86523884",
+    "src": "$N in the target query string (here and in the other rules of the file): Apache inserts it as is — a space or control character from the address gives 403 (2.4.56+), “\u0026” splits the value into parameters; nginx escapes them (%%20, %%26)"
   },
   {
-    "key": "1d1c7dc2e8",
-    "src": "%%2F в пути: Apache по умолчанию отвечает 404 ещё до правил (AllowEncodedSlashes Off), а nginx раскодирует %%2F в «/» и передаёт запрос правилам. Перевод такую проверку не добавляет: она сломает адреса, которым %%2F нужен (путь или имя в части адреса, API с закодированным «/»). Чтобы было как у Apache, добавьте в начало server: if ($request_uri ~* \"^[^?]*%%2F\") { return 404; }"
+    "key": "2df264776a",
+    "src": "%%2F in the path: by default Apache answers 404 before any rules (AllowEncodedSlashes Off), while nginx decodes %%2F into “/” and hands the request to the rules. The translation does not add such a check: it would break URLs that need %%2F (a path or a name inside the URL, APIs with an encoded “/”). To behave like Apache, add at the start of server: if ($request_uri ~* \"^[^?]*%%2F\") { return 404; }"
   },
   {
-    "key": "f773385a00",
-    "src": "%%N действия: после условия с группами стоит другое выражение — правило не переведено"
+    "key": "747f8390bc",
+    "src": "%%N backreferences: another expression follows the condition with groups — the rule is not converted"
   },
   {
-    "key": "a08c78dba1",
-    "src": "%%N из условий с [OR]: Apache берёт группы первого совпавшего условия цепочки, nginx — последнего"
+    "key": "b631198cb5",
+    "src": "%%N from [OR] conditions: Apache takes the groups of the first matching condition in the chain, nginx of the last one"
   },
   {
-    "key": "eadd2fdb4e",
-    "src": "%%{SERVER_PORT} %s переведён через $server_port: у сайта с HTTPS внутренний порт другой — проверьте"
+    "key": "67b62bd1c5",
+    "src": "%%{CONTENT_TYPE} condition: nginx does not know the response type in advance — the file extension in the address is checked against the type table; .php pages and addresses without an extension count as text/html"
   },
   {
-    "key": "8ca8f47c21",
-    "src": "%s %s внутри %s\u003e не переводится"
+    "key": "d711992b35",
+    "src": "%%{ENV:%s} == '%s' || -z %%{ENV:%s} \u0026\u0026 %%{ENV:REDIRECT_%s} == '%s'",
+    "mark": "skip"
   },
   {
-    "key": "093c1fe8ee",
-    "src": "%s %s не переводится"
+    "key": "242b6260a2",
+    "src": "%%{ENV:HP_SUBLOC} == '%s' || -z %%{ENV:HP_SUBLOC} \u0026\u0026 (%%{ENV:HP_LOC} == '%s' || -z %%{ENV:HP_LOC} \u0026\u0026 %%{ENV:REDIRECT_HP_LOC} == '%s')",
+    "mark": "skip"
   },
   {
-    "key": "41bee66bcb",
-    "src": "%s %s — типы и обработчики задаёт сервер назначения: проверьте вручную%s"
+    "key": "7c0ba992b7",
+    "src": "%%{SERVER_PORT} %s converted via $server_port: behind HTTPS termination the internal port may differ — check it"
   },
   {
-    "key": "4537b56093",
-    "src": "%s %s: Apache сверяет расширения файла по одному, двойное «%s» не совпадёт ни с одним файлом — строка ничего не делает"
+    "key": "81766fd4d9",
+    "src": "%\\{ENV:([^}]+)\\}",
+    "mark": "skip"
   },
   {
-    "key": "6ec81c0fd7",
-    "src": "%s DEFLATE в подкаталоге %s: у nginx gzip — на location; перенесите вручную"
+    "key": "e5bde3e075",
+    "src": "%\\{HTTP:([A-Za-z0-9_-]+)\\}",
+    "mark": "skip"
   },
   {
-    "key": "5efd2c8b3e",
-    "src": "%s бывает только в location"
+    "key": "106b7d9769",
+    "src": "%s %s inside %s\u003e is not converted"
   },
   {
-    "key": "37d8e04d23",
-    "src": "%s в %s → %s в %s (действует, если каталог есть на диске; если там уже есть свой .htaccess — допишите вручную, не заменяйте)"
+    "key": "8ff453b0a1",
+    "src": "%s %s is not converted: those it let in are refused"
   },
   {
-    "key": "f94c023f74",
-    "src": "%s в %s → %s в корневом .htaccess внутри \u003cIf\u003e с выбором location, как у nginx"
+    "key": "febdcb957e",
+    "src": "%s %s is not converted: those it refused are let in"
   },
   {
-    "key": "ac69e6bc9e",
-    "src": "%s в %s: выбор этого location не выражается в \u003cIf\u003e — перенесите вручную"
+    "key": "e54cae9b0a",
+    "src": "%s %s — types and handlers are set by the destination server: check manually%s"
   },
   {
-    "key": "391219e844",
-    "src": "%s внутри \u003cFiles\u003e не переводится"
+    "key": "5e9b0306f4",
+    "src": "%s %s: Apache matches file extensions one at a time, so the double \"%s\" matches no file — the line does nothing"
   },
   {
-    "key": "b4c5858495",
-    "src": "%s внутри \u003cIf\u003e не переводится"
+    "key": "92687e23c4",
+    "src": "%s DEFLATE in subdirectory %s: nginx sets gzip per location; move it manually"
   },
   {
-    "key": "38ca2f1dd2",
-    "src": "%s не переводится (только AuthType Basic с AuthUserFile на весь каталог)"
+    "key": "d427e8172f",
+    "src": "%s from the rule: a server-level add_header does not reach a location with its own add_header"
   },
   {
-    "key": "a484a0b8aa",
-    "src": "%s от правила: add_header уровня server не доходит до location со своим add_header"
+    "key": "32dac5ed3c",
+    "src": "%s in %s → %s in %s (works if the directory exists on disk; if it already has its own .htaccess, append manually instead of replacing)"
   },
   {
-    "key": "047f0445ee",
-    "src": "%s — перенесите в настройки PHP сайта"
+    "key": "2ee3288aa5",
+    "src": "%s in %s → %s in the root .htaccess inside \u003cIf\u003e that selects the location the way nginx does"
   },
   {
-    "key": "bf6e630e32",
-    "src": "%s — файлы .%s: Apache берёт тип по расширению перед .%s (оно задаёт только кодировку), nginx — по последнему"
+    "key": "b758944ddf",
+    "src": "%s in %s: selecting this location cannot be expressed with \u003cIf\u003e — move it manually"
   },
   {
-    "key": "bc5cc65c00",
-    "src": "%s: адрес вида «скрипт.php/путь» (PATH_INFO) — обычный обработчик PHP сайта (location ~ \\.php$) принимает только адреса на .php, без своего location с PATH_INFO ответ будет 404"
+    "key": "a50abe413b",
+    "src": "%s inside \u003cFiles\u003e is not converted"
   },
   {
-    "key": "acb0365778",
-    "src": "%s: вид списка файлов у Apache задаёт IndexOptions — не переводится"
+    "key": "8e5a4dd554",
+    "src": "%s inside \u003cIf\u003e is not converted"
   },
   {
-    "key": "9febafb7b9",
-    "src": "%s: настраивается сервером, не переводится"
+    "key": "26d2ec4713",
+    "src": "%s is not converted (only AuthType Basic with AuthUserFile for the whole directory)"
   },
   {
-    "key": "422f681cf0",
-    "src": "%s: не в .htaccess каталога, а в \u003cIf\u003e корневого файла — %s"
+    "key": "a49d70bf5e",
+    "src": "%s is only allowed inside location"
   },
   {
-    "key": "25c667eb8d",
-    "src": "%s: нужен один адрес"
+    "key": "5ae41d931c",
+    "src": "%s plus %d seconds",
+    "mark": "skip"
   },
   {
-    "key": "c2c97b2799",
-    "src": "%s: сжатие ответов включено на сервере назначения"
+    "key": "53b7444580",
+    "src": "%s restricts access and is not converted: the restriction does NOT work, move it manually"
   },
   {
-    "key": "2260a4444f",
-    "src": "%s: у mod_deflate настраивается сервером, в .htaccess не переводится"
+    "key": "9e4897c5c2",
+    "src": "%s restricts access and is not converted: what it covers is closed to everyone until you move the rule manually"
   },
   {
-    "key": "e3987b3594",
-    "src": "%s: у сайта уже charset utf-8 — проверьте кодировку страниц"
+    "key": "6ce95c987c",
+    "src": "%s turns PHP off here: in nginx the PHP scripts it covers are closed (403)"
   },
   {
-    "key": "8125dc9792",
-    "src": "%s:%d — ForceType внутри \u003cIf\u003e: тип файла по адресу"
+    "key": "1143f42785",
+    "src": "%s — .%s files: Apache takes the type from the extension before .%s (it only sets the encoding), nginx from the last one"
   },
   {
-    "key": "c5b4260c67",
-    "src": "%s:%d — [%s]: тип по адресу файла, nginx берёт его только по последнему расширению"
+    "key": "685b2befe8",
+    "src": "%s — move it to the site's PHP settings"
   },
   {
-    "key": "1da04a6480",
-    "src": "%s:%d: Header %s Cache-Control при Cache-Control: max-age=%d от ExpiresByType / ExpiresDefault"
+    "key": "01b73b5987",
+    "src": "%s/path: Apache runs the script with PATH_INFO (site PHP accepts only addresses ending in .php);"
   },
   {
-    "key": "5fd385d9b9",
-    "src": "%s:%d: Header %s как у Apache: ответы PHP с любым кодом, свои ответы сервера — только 2xx"
+    "key": "9e25ffd718",
+    "src": "%s: Apache sets the directory listing look with IndexOptions — not converted"
   },
   {
-    "key": "6d20e731f8",
-    "src": "%s:%d: Header always %s %s по коду ответа"
+    "key": "16399c9f9e",
+    "src": "%s: a line break inside a value became a space, .htaccess has one line per directive"
   },
   {
-    "key": "f3a81d3d9f",
-    "src": "%s:%d: Options %sIndexes — список файлов каталога"
+    "key": "97097595f1",
+    "src": "%s: a “$” sign cannot be written in an nginx string"
   },
   {
-    "key": "0b93018c1b",
-    "src": "%s:%d: Vary правила без повтора имени %s (у Apache одна строка)"
+    "key": "d63c6ff243",
+    "src": "%s: a “script.php/path” address (PATH_INFO) — the site's usual PHP handler (location ~ \\.php$) accepts only addresses ending in .php; without its own location with PATH_INFO the answer is 404"
   },
   {
-    "key": "61292d2574",
-    "src": "%s:%d: запрет строки %d и для цели — Apache после перезаписи проходит правила каталога заново"
+    "key": "c391ffc071",
+    "src": "%s: configured at server level, not converted"
   },
   {
-    "key": "9dc3da231a",
-    "src": "%s\u003e внутри \u003cFiles\u003e не переводится"
+    "key": "9098159c57",
+    "src": "%s: exactly one address is required"
   },
   {
-    "key": "32d941e86a",
-    "src": "%v — правило не переведено"
+    "key": "8e4c8d00ab",
+    "src": "%s: in mod_deflate this is set by the server, not converted into .htaccess"
   },
   {
-    "key": "e67236fb86",
-    "src": "%{ENV:REDIRECT_STATUS}: пуст на первом проходе, после внутреннего перенаправления — код ответа"
+    "key": "8d98667173",
+    "src": "%s: placed in an \u003cIf\u003e of the root file instead of the directory's .htaccess — %s"
   },
   {
-    "key": "8e5fff57ec",
-    "src": "%{REQUEST_URI} в цели редиректа с [NE]: раскодированный путь, если в нём нет управляющих символов и «?»"
+    "key": "d68622a4d7",
+    "src": "%s: response compression is enabled on the target server"
   },
   {
-    "key": "7f36fe073e",
-    "src": "%{REQUEST_URI} в цели редиректа: путь со слитыми «//», как у Apache; с символами, которые надо кодировать, — исходный"
+    "key": "52aa7a4254",
+    "src": "%s: the site already uses charset utf-8 — check the page encoding"
   },
   {
-    "key": "f1be36ddd7",
-    "src": "(Apache считает их по новому адресу)"
+    "key": "e2af096dde",
+    "src": "%s:%d — ForceType inside \u003cIf\u003e: the file type by its address"
   },
   {
-    "key": "1176f43ce6",
-    "src": "-F (подзапрос) переведён как -f"
+    "key": "a77a22bbef",
+    "src": "%s:%d — [%s]: the type comes from the file's address, nginx takes it only from the last extension"
   },
   {
-    "key": "72ed102059",
-    "src": "-U (подзапрос): Apache не проверяет им наличие файла — условие истинно для любого адреса, кроме закрытых доступом (401, 403); переведено как всегда истинное"
+    "key": "10b8054d12",
+    "src": "%s:%d: AddEncoding %s",
+    "mark": "skip"
   },
   {
-    "key": "920ed0ca8c",
-    "src": "-s (файл не пустой) переведён как -f: размер nginx не проверяет, пустой файл тоже подходит"
+    "key": "104b9af0a8",
+    "src": "%s:%d: Header %s Cache-Control when Cache-Control: max-age=%d comes from ExpiresByType / ExpiresDefault"
   },
   {
-    "key": "63d031e405",
-    "src": ".ht* закрыты, как у Apache по умолчанию"
+    "key": "02d3057f9c",
+    "src": "%s:%d: Header %s as in Apache: PHP responses with any code, the server's own responses only 2xx"
   },
   {
-    "key": "b5c7bc578d",
-    "src": "/ (префикс с «/» и fastcgi_pass)"
+    "key": "476f3be335",
+    "src": "%s:%d: Header always %s %s by response code"
   },
   {
-    "key": "3822f575ee",
-    "src": "/путь: Apache запускает скрипт с PATH_INFO (PHP сайта принимает только адреса на .php);"
+    "key": "820c193e07",
+    "src": "%s:%d: Options %sIndexes — directory file listing"
   },
   {
-    "key": "d00320221c",
-    "src": ": nginx не правит Set-Cookie ответа PHP — флаги cookie сессии задают настройки PHP сайта session.cookie_httponly, session.cookie_secure и session.cookie_samesite"
+    "key": "eba2edaa99",
+    "src": "%s:%d: line %d denial also for the target — after a rewrite Apache runs the directory rules again"
   },
   {
-    "key": "f510fdaa6a",
-    "src": ": в .htaccess для PHP — RequestHeader set %s %s"
+    "key": "1170718ef3",
+    "src": "%s:%d: rule Vary without repeating the name %s (Apache sends one line)"
   },
   {
-    "key": "c4ec208524",
-    "src": ": в .htaccess для PHP — RequestHeader unset %s"
+    "key": "93be8ab55f",
+    "src": "%s\u003e has directives that are not converted: access is closed to everyone"
   },
   {
-    "key": "03ca766659",
-    "src": ": в .htaccess для PHP — SetEnv %s %s"
+    "key": "7dfa4f2df2",
+    "src": "%s\u003e inside \u003cFiles\u003e is not converted"
   },
   {
-    "key": "d474913cc6",
-    "src": ": число пишется слитно, %s%s"
+    "key": "959302f0f3",
+    "src": "%s\u003e: the access rule is applied to all methods"
   },
   {
-    "key": "328f3c31d5",
-    "src": "; для заранее сжатых файлов в nginx есть gzip_static on (для .br — brotli_static модуля brotli)"
+    "key": "50247eee61",
+    "src": "%s\u003e: the access rule is not converted for separate methods, they are closed to everyone"
   },
   {
-    "key": "2684f1940e",
-    "src": "\u003cIfModule %s\u003e пропущен: с PHP-FPM этот блок не действует. Если на старом сервере PHP работал модулем Apache или LiteSpeed, перенесите в настройки PHP сайта: %s"
+    "key": "2764ce7412",
+    "src": "%v — the rule is not converted"
   },
   {
-    "key": "c9860c54b1",
-    "src": "AddCharset %s .%s: тип файлов .%s nginx неизвестен — добавьте его в types"
+    "key": "be94112ad8",
+    "src": "%{ENV:HP_LOC}",
+    "mark": "skip"
   },
   {
-    "key": "1e2ac89f7a",
-    "src": "AddCharset %s: у nginx одна кодировка на server (%s) — не переведено"
+    "key": "2450b8aff8",
+    "src": "%{ENV:HP_LOC} == '",
+    "mark": "skip"
   },
   {
-    "key": "66bcfc9530",
-    "src": "AddCharset в подкаталоге %s: у nginx charset — на location; перенесите вручную"
+    "key": "d5af2f3303",
+    "src": "%{ENV:HP_PFX}",
+    "mark": "skip"
   },
   {
-    "key": "21227f4410",
-    "src": "AddDefaultCharset в подкаталоге %s: у nginx charset — на location; перенесите вручную"
+    "key": "bd885cd33e",
+    "src": "%{ENV:HP_SUBLOC}",
+    "mark": "skip"
   },
   {
-    "key": "f08c4d6d05",
-    "src": "AddEncoding %s не переводится"
+    "key": "83b479776f",
+    "src": "%{ENV:REDIRECT_",
+    "mark": "skip"
   },
   {
-    "key": "9289adfc4a",
-    "src": "AddEncoding в подкаталоге %s: перенесите вручную (add_header Content-Encoding в location)"
+    "key": "7dd704efda",
+    "src": "%{ENV:REDIRECT_HP_SRV}",
+    "mark": "skip"
   },
   {
-    "key": "8c876ec0e2",
-    "src": "AddOutputFilterByType DEFLATE: nginx сжимает text/html всегда, когда gzip включён"
+    "key": "5a23109abe",
+    "src": "%{ENV:REDIRECT_STATUS}",
+    "mark": "skip"
   },
   {
-    "key": "f2663a5692",
-    "src": "AddType %s %s: уже есть в mime.types nginx — строка не нужна"
+    "key": "19ea0437f6",
+    "src": "%{ENV:REDIRECT_STATUS}: empty on the first pass, the status code after an internal redirect"
   },
   {
-    "key": "521eb6276e",
-    "src": "AddType %s: параметр %q типа не переводится"
+    "key": "ec04f5bdd2",
+    "src": "%{ENV:hp_is_args}%{QUERY_STRING}",
+    "mark": "skip"
   },
   {
-    "key": "bdea87b569",
-    "src": "AddType в подкаталоге %s: у nginx types — на location; перенесите вручную"
+    "key": "1b7f442c33",
+    "src": "%{ENV:hp_request_uri}",
+    "mark": "skip"
   },
   {
-    "key": "4037ea7e65",
-    "src": "AddType → types {} уровня server: блок заменяет таблицу типов nginx, поэтому перед ним include mime.types (путь от каталога nginx.conf); о расширениях с другим типом nginx -t пишет «duplicate extension» — действует тип из .htaccess"
+    "key": "e71e1087ca",
+    "src": "%{ENV:hp_uri}",
+    "mark": "skip"
   },
   {
-    "key": "16c7ae41bc",
-    "src": "AuthType %s не переводится: у nginx только Basic"
+    "key": "22ec7da166",
+    "src": "%{ENV:invalid_referer}",
+    "mark": "skip"
   },
   {
-    "key": "6e620c5c15",
-    "src": "AuthType без Require valid-user: защиты нет и у Apache — не переводится"
+    "key": "bad7c9b82c",
+    "src": "%{HTTP:Content-Length}",
+    "mark": "skip"
   },
   {
-    "key": "45da4d0192",
-    "src": "AuthUserFile %s — путь с прежнего сервера: перенесите файл паролей и поправьте путь (формат htpasswd общий)"
+    "key": "d5b4d5fc06",
+    "src": "%{HTTP:Content-Type}",
+    "mark": "skip"
   },
   {
-    "key": "02f6246798",
-    "src": "CGIPassAuth не нужен: заголовок Authorization nginx передаёт в PHP сам"
+    "key": "6148e75723",
+    "src": "%{HTTP:HOST}",
+    "mark": "skip"
   },
   {
-    "key": "ef75385049",
-    "src": "DEFLATE → gzip уровня server: если в server сайта уже есть gzip_types или gzip_vary, nginx не примет второй — оставьте один"
+    "key": "0d46bab545",
+    "src": "%{HTTP:Host}",
+    "mark": "skip"
   },
   {
-    "key": "736955750e",
-    "src": "DirectoryIndex %s: имена с «$», «?» и disabled в списке не переводятся"
+    "key": "b1cf4d29c0",
+    "src": "%{REMOTE_USER}: only a name whose password nginx checks"
   },
   {
-    "key": "9cbeb769f6",
-    "src": "DirectoryIndex %s: файлы каталога по умолчанию задаёт сервер назначения — проверьте"
+    "key": "0854d4a5c0",
+    "src": "%{REQUEST_URI} in a redirect target with [NE]: the decoded path, unless it has control characters or “?”"
   },
   {
-    "key": "6517dcd139",
-    "src": "DirectoryIndex disabled в %s: у nginx файлы каталога по умолчанию задаёт index в location; перенесите вручную"
+    "key": "abb556c199",
+    "src": "%{REQUEST_URI} in a redirect target: the path with “//” merged, like Apache; the original one if it has characters that must be encoded"
   },
   {
-    "key": "71d1769603",
-    "src": "DirectoryIndex: первый существующий файл из списка, как у Apache (подзапрос — внутреннее перенаправление)"
+    "key": "29ae450400",
+    "src": "(%%{ENV:%s} %s '%s'%s%%{ENV:REDIRECT_%s} %s '%s')",
+    "mark": "skip"
   },
   {
-    "key": "e0a6535212",
-    "src": "DirectorySlash Off для подкаталога: перенесите «DirectorySlash Off» в .htaccess этого каталога"
+    "key": "e44813fd75",
+    "src": "(?m)(?:return 30\\d |set \\$hp_(?:mh|eh|h)\\d+ |add_header [\\w-]+ )(\"(?:[^\"\\\\]|\\\\.)*\"|\\$\\w+)|rewrite (?:\"(?:[^\"\\\\]|\\\\.)*\"|\\^) (\"(?:[^\"\\\\]|\\\\.)*\") (?:permanent|redirect);",
+    "mark": "skip"
   },
   {
-    "key": "65bcaa3c61",
-    "src": "ErrorDocument %d в подкаталоге %s: у nginx страница ошибки — на весь сайт; не переведено"
+    "key": "0c67980d7d",
+    "src": "(?m)^(.*?)(rewrite (\"(?:[^\"\\\\]|\\\\.)*\"|\\S+) \"(/[^\"$?]*)(?:\\?[^\"]*)?\" last;)",
+    "mark": "skip"
   },
   {
-    "key": "bd34348ea1",
-    "src": "ErrorDocument %d: знак «$» в строке nginx не записать"
+    "key": "87cc4ebab3",
+    "src": "(?m)^(?:if \\((.*)\\) \\{ (.*))?rewrite (\"(?:[^\"\\\\]|\\\\.)*\"|\\^) (\"(?:[^\"\\\\]|\\\\.)*\"|\\$\\w+) last;(?: \\})?\\n(?:(",
+    "mark": "skip"
   },
   {
-    "key": "e5580ae59e",
-    "src": "ExpiresActive On внутри \u003cFiles\u003e не переводится"
+    "key": "400eda993d",
+    "src": "(?m)^(?:set \\$hp_auth off;|set \\$hp_authf \"(?:[^\"\\\\]|\\\\.)*\";|(?:auth_basic|auth_basic_user_file|allow|deny) .*;)\\n",
+    "mark": "skip"
   },
   {
-    "key": "7be7b1fcc4",
-    "src": "ExpiresByType %s: расширения файлов этого типа неизвестны — не переведено"
+    "key": "801ef9008d",
+    "src": "(?m)^([ \\t]*)(?:if \\((.*)\\) \\{ )?return (403|404|410);(?: \\})?$",
+    "mark": "skip"
   },
   {
-    "key": "8907835a09",
-    "src": "ExpiresByType text/html: у nginx срок ставится файлам .html/.htm и .php по прямому адресу, страницам за фронт-контроллером (rewrite на index.php) — нет"
+    "key": "186a74209c",
+    "src": "(Apache evaluates them for the new address)"
   },
   {
-    "key": "0d0a4806a3",
-    "src": "ExpiresDefault: nginx ставит срок и ответам PHP, даже если приложение задало свой Expires — проверьте страницы"
+    "key": "ba7f7eddad",
+    "src": "(add_header Vary )\\$",
+    "mark": "skip"
   },
   {
-    "key": "fd3e3f5b74",
-    "src": "FallbackResource %s — как у рецепта сайта: адреса без файла и так уходят в %s"
+    "key": "1dbd75ce59",
+    "src": "(set \\$hp_ex[pr] )\"modified ([0-9]+s)\";",
+    "mark": "skip"
   },
   {
-    "key": "ab4839f699",
-    "src": "FallbackResource %s: знак «$» в строке nginx не записать"
+    "key": "c56eca522f",
+    "src": "-F (subrequest) converted as -f"
   },
   {
-    "key": "2995b45480",
-    "src": "FileETag None в подкаталоге %s: у nginx etag — на location; перенесите вручную"
+    "key": "fbd51ffb9a",
+    "src": "-U (subrequest): Apache does not use it to check that a file exists — the condition is true for any address except those closed by access rules (401, 403); converted as always true"
   },
   {
-    "key": "b60ce749fb",
-    "src": "ForceType %s внутри \u003cIf\u003e не переводится"
+    "key": "edb1cec604",
+    "src": "-s (non-empty file) converted as -f: nginx does not check the size, so an empty file matches too"
   },
   {
-    "key": "8076e15462",
-    "src": "ForceType внутри \u003cIf\u003e без условия по адресу не переводится"
+    "key": "e7fed8fcc6",
+    "src": "-z %%{ENV:%s} \u0026\u0026 -z %%{ENV:REDIRECT_%s}",
+    "mark": "skip"
   },
   {
-    "key": "4547096749",
-    "src": "ForceType внутри \u003cIf\u003e: условие по %%{%s} не переводится — у nginx тип файла задаёт только location по адресу"
+    "key": "53993c1ba2",
+    "src": ".ht* files are denied, as in Apache by default"
   },
   {
-    "key": "fe60d8e796",
-    "src": "HP_SRV — метка «правила уровня server уже отработали»: её ставит [E=HP_SRV:1] (rewrite … last у nginx)."
+    "key": "5a5b041ede",
+    "src": ": in .htaccess for PHP — RequestHeader set %s %s"
   },
   {
-    "key": "2db1bfe232",
-    "src": "Header %s %s env=%s: переменная задаётся не через SetEnvIf — не переведено"
+    "key": "a6ad38cfc3",
+    "src": ": in .htaccess for PHP — RequestHeader unset %s"
   },
   {
-    "key": "756fb0542c",
-    "src": "Header %s %s для части сайта не переводится: у nginx это отдельный location — перенесите вручную"
+    "key": "7d7988cfd0",
+    "src": ": in .htaccess for PHP — SetEnv %s %s"
   },
   {
-    "key": "69e6856a39",
-    "src": "Header %s %s: add_header уровня server не доходит до location со своим add_header"
+    "key": "c375072cfb",
+    "src": ": nginx does not edit the Set-Cookie of a PHP response — session cookie flags are set by the site's PHP settings session.cookie_httponly, session.cookie_secure and session.cookie_samesite"
   },
   {
-    "key": "77ef88c822",
-    "src": "Header %s не переводится%s"
+    "key": "0b347f1767",
+    "src": ": write the number without spaces, %s%s"
   },
   {
-    "key": "5d09dc5db2",
-    "src": "Header %s: знак «$» в строке nginx не записать"
+    "key": "97a428a28e",
+    "src": "; for pre-compressed files nginx has gzip_static on (for .br — brotli_static of the brotli module)"
   },
   {
-    "key": "96ad28e7cc",
-    "src": "Header always %s %s по коду ответа для части сайта не переводится"
+    "key": "dde1de3d96",
+    "src": "\u003cIf\u003e condition: %s — the directive is not converted"
   },
   {
-    "key": "fa7db9eaa8",
-    "src": "Header set %s для части сайта: nginx добавляет заголовок, а не заменяет — у ответов PHP с таким же заголовком их будет два"
+    "key": "a504186d25",
+    "src": "\u003cIfModule %s\u003e skipped: it has no effect with PHP-FPM. If PHP ran as an Apache or LiteSpeed module on the old server, move these to the site's PHP settings: %s"
   },
   {
-    "key": "8ba02e7247",
-    "src": "Header set Cache-Control вместо срока кэша"
+    "key": "3aae826c82",
+    "src": "\u003cIfModule mod_deflate.c\u003e",
+    "mark": "skip"
   },
   {
-    "key": "391c0c4996",
-    "src": "Header unset %s: заголовок убирается из ответов PHP, у статики nginx его и так не ставит"
+    "key": "67ea40584f",
+    "src": "AddCharset %s .%s: nginx does not know the type of .%s files — add it to types"
   },
   {
-    "key": "a13da19cd3",
-    "src": "LimitRequestBody → проверка заголовка Content-Length: тело без него (Transfer-Encoding: chunked) ограничивает только client_max_body_size сервера"
+    "key": "0f16befd2f",
+    "src": "AddCharset %s: nginx has one charset per server (%s) — not converted"
   },
   {
-    "key": "d533969109",
-    "src": "Options %s не переводится"
+    "key": "c1ac14a4e2",
+    "src": "AddCharset in subdirectory %s: nginx sets charset per location; move it manually"
   },
   {
-    "key": "1bfd65bf57",
-    "src": "Options +Indexes в подкаталоге"
+    "key": "45202fd929",
+    "src": "AddDefaultCharset Off",
+    "mark": "skip"
   },
   {
-    "key": "6275d42b80",
-    "src": "Options +Indexes в подкаталоге %s: список файлов у nginx включается в location; перенесите вручную"
+    "key": "cf5b616845",
+    "src": "AddDefaultCharset in subdirectory %s: nginx sets charset per location; move it manually"
   },
   {
-    "key": "18fe34b5d6",
-    "src": "Options внутри \u003cIf\u003e: условие по %%{%s} не переводится — у nginx autoindex только в location по адресу"
+    "key": "b3292e4c13",
+    "src": "AddEncoding %s is not converted"
   },
   {
-    "key": "7df87edca9",
-    "src": "Redirect %s в каталоге %s никогда не срабатывает (путь вне каталога) — не переведён"
+    "key": "bf08c2c818",
+    "src": "AddEncoding in subdirectory %s: move it manually (add_header Content-Encoding in a location)"
   },
   {
-    "key": "5209d5a460",
-    "src": "RequestHeader %s не переводится: для PHP в nginx это %s в location, который передаёт запрос PHP-FPM (после include fastcgi_params)"
+    "key": "ea455d1167",
+    "src": "AddOutputFilterByType DEFLATE",
+    "mark": "skip"
   },
   {
-    "key": "d78c42da81",
-    "src": "Require %s внутри \u003cIf\u003e не переводится"
+    "key": "c7dc687f35",
+    "src": "AddOutputFilterByType DEFLATE: nginx always compresses text/html when gzip is on"
   },
   {
-    "key": "19ccd76fda",
-    "src": "Require %s не переводится"
+    "key": "1f0c97d501",
+    "src": "AddType %s %s: already in nginx mime.types — the line is not needed"
   },
   {
-    "key": "144c8c0528",
-    "src": "Require valid-user без AuthType Basic, AuthName и AuthUserFile в том же файле не переводится"
+    "key": "4c94fb3672",
+    "src": "AddType %s: the type parameter %q is not converted"
   },
   {
-    "key": "bc80f05ebe",
-    "src": "Require valid-user внутри \u003cIf\u003e без AuthName и AuthUserFile (в блоке или в том же файле) не переводится"
+    "key": "67310fe1e4",
+    "src": "AddType in subdirectory %s: nginx sets types per location; move it manually"
   },
   {
-    "key": "7aa36d1fc2",
-    "src": "RewriteCond %s !%s без !-f и !-d по той же строке: символьные ссылки nginx не различает — правило не переведено"
+    "key": "5276f22b82",
+    "src": "AddType → server-level types {}: the block replaces nginx's type table, so include mime.types before it (path relative to the nginx.conf directory); for extensions with a different type nginx -t reports “duplicate extension” — the type from .htaccess wins"
   },
   {
-    "key": "4895d40529",
-    "src": "RewriteCond %s %s не переводится"
+    "key": "9aefe110cb",
+    "src": "After an internal rewrite Apache reads .htaccess again and renames the marker to REDIRECT_HP_SRV,"
   },
   {
-    "key": "80e23fbd3d",
-    "src": "RewriteCond %s %s: выражение не проверить заранее"
+    "key": "491fa09bb9",
+    "src": "Apache .htaccess has no counterpart"
   },
   {
-    "key": "1847c29f7e",
-    "src": "RewriteCond %s %s: символьные ссылки nginx не различает — условие считается ложным"
+    "key": "78f45bc3a8",
+    "src": "Apache also renamed the set variables of the previous pass to REDIRECT_…: the lines below give them back their names."
   },
   {
-    "key": "18add5602d",
-    "src": "RewriteCond %s %s: число не переводится — правило не переведено"
+    "key": "8c52552131",
+    "src": "Apache asks for one of several Require lines, nginx gets all of them at once: move the rule manually if this is too strict"
   },
   {
-    "key": "7ad903a2fa",
-    "src": "RewriteCond без RewriteRule после него — Apache его не применяет"
+    "key": "d5576e13a6",
+    "src": "Apache does not know code %d (the whole .htaccess would answer 500) — converted as %d"
   },
   {
-    "key": "bfba0e3913",
-    "src": "RewriteCond внутри \u003cFiles\u003e не переводится"
+    "key": "29e94a58c6",
+    "src": "AuthType %s is not converted: nginx supports only Basic. The directory is closed to everyone until you protect it another way"
   },
   {
-    "key": "cebb27d485",
-    "src": "RewriteCond: третье слово %q не в квадратных скобках — Apache не принимает такой .htaccess (500 на весь каталог)%s"
+    "key": "b355fdf1a0",
+    "src": "AuthType Basic",
+    "mark": "skip"
   },
   {
-    "key": "86a13a8ab8",
-    "src": "RewriteEngine выключен — правила каталога не действуют и не переводятся"
+    "key": "dc9e4c08c0",
+    "src": "AuthType None",
+    "mark": "skip"
   },
   {
-    "key": "74556f9d4d",
-    "src": "RewriteOptions %s не переводится"
+    "key": "033b028c6d",
+    "src": "AuthType without Require valid-user: Apache does not protect anything either — not converted"
   },
   {
-    "key": "63242f6382",
-    "src": "RewriteRule [%s] (обработчик) не переводится, правило пропущено: nginx отдал бы цель как обычный файл, а скрипт — исходным текстом; выполнение настройте в рецепте или настройках PHP сайта"
+    "key": "5035a391c6",
+    "src": "AuthUserFile %s is a path on the old server: copy the password file and fix the path (the htpasswd format is shared)"
   },
   {
-    "key": "c24fd5b954",
-    "src": "RewriteRule [N] (повтор набора правил) не переводится: перенесите вручную"
+    "key": "4955ae62b3",
+    "src": "CGIPassAuth is not needed: nginx passes the Authorization header to PHP itself"
   },
   {
-    "key": "337a57e058",
-    "src": "RewriteRule [P] (проксирование) не переводится: настройте проксирование сайта"
+    "key": "c9f695e557",
+    "src": "DEFLATE → server-level gzip: if the site's server already has gzip_types or gzip_vary, nginx will not accept a second one — keep one"
   },
   {
-    "key": "798997d8c2",
-    "src": "RewriteRule внутри \u003cFiles\u003e не переводится"
+    "key": "d4066da992",
+    "src": "DirectoryIndex %s: directory index files are set by the target server — check them"
   },
   {
-    "key": "f8ca302590",
-    "src": "SSI у Apache — Options +Includes и AddOutputFilter INCLUDES; перенесите вручную"
+    "key": "a61d35dbe0",
+    "src": "DirectoryIndex %s: names with “$”, “?” and disabled in the list are not converted"
   },
   {
-    "key": "cc9cede871",
-    "src": "SetEnv %s не переводится: для PHP в nginx это %s в location, который передаёт запрос PHP-FPM (после include fastcgi_params)"
+    "key": "d391f74944",
+    "src": "DirectoryIndex %s: names with “..” are not converted"
   },
   {
-    "key": "140537e018",
-    "src": "SetEnvIf %s %s не переводится"
+    "key": "b286faa216",
+    "src": "DirectoryIndex disabled in %s: in nginx the default files of a directory are set by index in the location; move it by hand"
   },
   {
-    "key": "c30ab72b96",
-    "src": "SetEnvIf %s %s: переменная %s задаётся не через SetEnvIf — не переведено"
+    "key": "d12e860e5d",
+    "src": "DirectoryIndex subrequests to missing files go without a password, like the nginx index module"
   },
   {
-    "key": "58614d5c1e",
-    "src": "SetEnvIf %s: значение со ссылкой «$» на часть совпадения не переводится"
+    "key": "42ed0412a8",
+    "src": "DirectoryIndex: the first existing file from the list, as in Apache (a subrequest is an internal redirect)"
   },
   {
-    "key": "3cb7a747d8",
-    "src": "SetEnvIf %s: переводится только для Header … env=; здесь не переведено"
+    "key": "1197afd8a1",
+    "src": "DirectorySlash Off",
+    "mark": "skip"
   },
   {
-    "key": "ef26f69889",
-    "src": "SetEnvIf %s: пустое значение у nginx не отличить от незаданной переменной"
+    "key": "4bfdc1127d",
+    "src": "DirectorySlash Off for a subdirectory: move “DirectorySlash Off” to that directory’s .htaccess"
   },
   {
-    "key": "b3355ea3ea",
-    "src": "[CO]: %s — cookie не переведён"
+    "key": "4cc1a653b4",
+    "src": "E=HP_LOC:%{ENV:HP_PFX}",
+    "mark": "skip"
   },
   {
-    "key": "0b65eb36d8",
-    "src": "[E=%s]: %s — переменная остаётся пустой"
+    "key": "7296245ad0",
+    "src": "E=HP_LOC:builtin",
+    "mark": "skip"
   },
   {
-    "key": "fc69ff1ce7",
-    "src": "[E=HTTP_AUTHORIZATION] не нужен: заголовок Authorization nginx передаёт в PHP сам"
+    "key": "f929c82932",
+    "src": "E=HP_SUBLOC:%{ENV:HP_LOC}",
+    "mark": "skip"
   },
   {
-    "key": "ce70ccd9af",
-    "src": "[R=%d]: Apache отвечает своей HTML-страницей «%d …», а nginx на return %d — пустым телом (для ответа на OPTIONS это обычно неважно)"
+    "key": "b035683947",
+    "src": "ENV:REDIRECT_",
+    "mark": "skip"
   },
   {
-    "key": "c266d0fc10",
-    "src": "add_header %s: значение по условию не переведено — задайте Header в \u003cFilesMatch\u003e вручную"
+    "key": "ddb3c054be",
+    "src": "ENV:REDIRECT_HP_SRV",
+    "mark": "skip"
   },
   {
-    "key": "719264559e",
-    "src": "alias (другой каталог для части адресов) в .htaccess не записать — перенесите вручную"
+    "key": "9ab41c9fe0",
+    "src": "ENV:REDIRECT_STATUS",
+    "mark": "skip"
   },
   {
-    "key": "ece014d127",
-    "src": "allow %s: только IPv4 и сети /8, /16, /24, /32"
+    "key": "811dd511c6",
+    "src": "ErrorDocument %d",
+    "mark": "skip"
   },
   {
-    "key": "580b5770fd",
-    "src": "allow / deny после deny all не действуют"
+    "key": "9e61ad3690",
+    "src": "ErrorDocument %d in subdirectory %s: nginx error pages apply to the whole site; not converted"
   },
   {
-    "key": "b11273008d",
-    "src": "auth_basic без auth_basic_user_file не переводится"
+    "key": "f8d4ea5b42",
+    "src": "ErrorDocument %d: a “$” sign cannot be written in an nginx string"
   },
   {
-    "key": "bf593b2e7f",
-    "src": "charset %s — директива уровня server: если в server сайта уже есть charset (FASTPANEL ставит charset utf-8), nginx не примет второй — оставьте один"
+    "key": "19e3b50402",
+    "src": "ExpiresActive Off",
+    "mark": "skip"
   },
   {
-    "key": "37b10e40b1",
-    "src": "charset %s: nginx добавляет кодировку и к text/html (у Apache — только к перечисленным расширениям)"
+    "key": "dd4e1ed42b",
+    "src": "ExpiresActive On",
+    "mark": "skip"
   },
   {
-    "key": "b6e85c9ebd",
-    "src": "charset_types без text/plain: AddDefaultCharset всё равно добавит charset к text/plain"
+    "key": "6513a5d62e",
+    "src": "ExpiresActive On inside \u003cFiles\u003e is not converted"
   },
   {
-    "key": "5316f53b26",
-    "src": "client_max_body_size %s: больше предела Apache (2 ГБ) — без ограничения"
+    "key": "3f4560a0b1",
+    "src": "ExpiresByType %s \"%s plus %s seconds\"",
+    "mark": "skip"
   },
   {
-    "key": "dabb09b019",
-    "src": "client_max_body_size: размер загрузки ограничивает и PHP (upload_max_filesize, post_max_size) — проверьте настройки PHP сайта"
+    "key": "0d36989f98",
+    "src": "ExpiresByType %s: file extensions for this type are unknown — not converted"
   },
   {
-    "key": "79f6d115c5",
-    "src": "default_type: у Apache 2.4 типа по умолчанию нет — для нужных расширений добавьте AddType"
+    "key": "047fa64ff5",
+    "src": "ExpiresByType text/html: nginx sets the expiry for .html/.htm and .php files requested directly, but not for pages behind the front controller (rewrite to index.php)"
   },
   {
-    "key": "b9ab48b400",
-    "src": "deny %s: только IPv4 и сети /8, /16, /24, /32"
+    "key": "3517ab7c6e",
+    "src": "ExpiresDefault \"%s plus %d seconds\"",
+    "mark": "skip"
   },
   {
-    "key": "1ca0b0cc3f",
-    "src": "error_page %s: location с %s не переводится"
+    "key": "fad4d59b26",
+    "src": "ExpiresDefault \"%s plus %s seconds\"",
+    "mark": "skip"
   },
   {
-    "key": "404b4ecf26",
-    "src": "error_page %s: нет такого location"
+    "key": "6af7804903",
+    "src": "ExpiresDefault \"access plus 0 seconds\"",
+    "mark": "skip"
   },
   {
-    "key": "672bf5752a",
-    "src": "error_page %s: нет текста ответа"
+    "key": "67a1f12d5f",
+    "src": "ExpiresDefault: nginx also sets the expiry on PHP responses, even if the application set its own Expires — check your pages"
   },
   {
-    "key": "cf66cc09d7",
-    "src": "error_page 404 = %s переведён как try_files $uri $uri/ %s: запасной путь срабатывает, когда нет файла или каталога"
+    "key": "8593b82327",
+    "src": "FallbackResource %s matches the site's front controller: requests without a file already go to %s"
   },
   {
-    "key": "82921a406b",
-    "src": "error_page с заменой кода (=…) не переводится"
+    "key": "ec72d8c74e",
+    "src": "FallbackResource %s: a “$” sign cannot be written in an nginx string"
   },
   {
-    "key": "a0caf2e1c1",
-    "src": "error_page … %s: переведён только код 404 (нет файла), остальные коды — нет"
+    "key": "395549a00f",
+    "src": "FileETag MTime Size",
+    "mark": "skip"
   },
   {
-    "key": "0a0baee2a3",
-    "src": "error_page … = %s: у nginx код ответа даёт сам скрипт, у Apache остаётся код ошибки, если скрипт не задаст свой"
+    "key": "b107cfaa64",
+    "src": "FileETag None",
+    "mark": "skip"
   },
   {
-    "key": "dafd64ef4c",
-    "src": "expires $%s: значение off для отдельных типов не переводится — у mod_expires нет «off» по типу, такие ответы получат срок по умолчанию"
+    "key": "e718790e1a",
+    "src": "FileETag None in subdirectory %s: nginx sets etag per location; move it manually"
   },
   {
-    "key": "1b276892a4",
-    "src": "expires $%s: ключи-шаблоны map переведены в ExpiresByType по таблице типов nginx — у ответа с другим подходящим типом (например, от приложения) срока из этого ключа не будет"
+    "key": "7b0509105e",
+    "src": "ForceType %s inside \u003cIf\u003e is not converted"
   },
   {
-    "key": "1d2c35035b",
-    "src": "expires %s (время суток или переменная) не переводится"
+    "key": "4127e4632b",
+    "src": "ForceType inside \u003cIf\u003e without a condition on the address is not converted"
   },
   {
-    "key": "83084139e2",
-    "src": "expires %s не переводится"
+    "key": "bf416797e1",
+    "src": "ForceType inside \u003cIf\u003e: a condition on %%{%s} is not converted — nginx sets the file type only in a location by address"
   },
   {
-    "key": "11aa4cbb68",
-    "src": "expires modified в location: у Apache срок от изменения файла задаётся только для всего каталога — переведён от времени запроса"
+    "key": "b065988b59",
+    "src": "HP_LOC:,HP_PFX:",
+    "mark": "skip"
   },
   {
-    "key": "4184730053",
-    "src": "expires off в location: срок кэша server здесь снят целиком"
+    "key": "5886f25aac",
+    "src": "HP_SRV is the “server-level rules have already run” marker: [E=HP_SRV:1] sets it (rewrite … last in nginx)."
   },
   {
-    "key": "3d0d9daa25",
-    "src": "if: блок меняет переменную условия и берёт из него $N — не переводится"
+    "key": "37a84bedba",
+    "src": "HP_SUBLOC:%{ENV:HP_LOC}",
+    "mark": "skip"
   },
   {
-    "key": "14129d356d",
-    "src": "include: подключаемый файл не прочитан — переведите его отдельно"
+    "key": "bc5e4a4ba3",
+    "src": "Header %s %s env=%s: the variable is not set via SetEnvIf — not converted"
   },
   {
-    "key": "aa9f6bfa55",
-    "src": "index: имена с переменными не переводятся"
+    "key": "63cb267c13",
+    "src": "Header %s %s for part of the site is not converted: in nginx this is a separate location — move it manually"
   },
   {
-    "key": "36d9f306f8",
-    "src": "limit_except: %s %s не переводится"
+    "key": "9eac72b5a7",
+    "src": "Header %s %s: a server-level add_header does not reach a location that has its own add_header"
   },
   {
-    "key": "e9bdfcb0ff",
-    "src": "limit_except: allow %s — только IPv4 и сети /8, /16, /24, /32"
+    "key": "8089819330",
+    "src": "Header %s is not converted%s"
   },
   {
-    "key": "f2075a333b",
-    "src": "location %s %s не переводится"
+    "key": "be8f6e14e2",
+    "src": "Header %s: %s",
+    "mark": "skip"
   },
   {
-    "key": "4f1a96fc64",
-    "src": "location %s — обработчик PHP: у Apache его задаёт сервер назначения, адреса «скрипт.php/путь» (PATH_INFO) он принимает сам"
+    "key": "5d968fd8bd",
+    "src": "Header %s: a “$” sign cannot be written in an nginx string"
   },
   {
-    "key": "9a289c22a3",
-    "src": "location PHP сервера (try_files $uri =404): несуществующий скрипт — 404 со страницей ошибки сайта, как у nginx"
+    "key": "fdb256c242",
+    "src": "Header always",
+    "mark": "skip"
   },
   {
-    "key": "487cac58ef",
-    "src": "location без пути — пропущен"
+    "key": "8941972aaa",
+    "src": "Header always %s %s by response code for part of the site is not converted"
   },
   {
-    "key": "aa5bf16041",
-    "src": "location не простой префикс"
+    "key": "01f1d59e87",
+    "src": "Header always add",
+    "mark": "skip"
   },
   {
-    "key": "4f87d4ca12",
-    "src": "map $%s на %d %s: в .htaccess это %d %s, и Apache проверяет их все на каждом запросе; для большой таблицы быстрее RewriteMap в настройках виртуального хоста (в .htaccess его объявлять нельзя)"
+    "key": "ef0dde9537",
+    "src": "Header always set",
+    "mark": "skip"
   },
   {
-    "key": "3bbc4525c1",
-    "src": "map — уровня http, в «Своих директивах» его нет; переведите вручную"
+    "key": "0456be9d28",
+    "src": "Header always set Cache-Control",
+    "mark": "skip"
   },
   {
-    "key": "a5bea8a3f8",
-    "src": "more_set_headers %s не переводится"
+    "key": "b68df37906",
+    "src": "Header always set Cache-Control no-cache",
+    "mark": "skip"
   },
   {
-    "key": "819eb9f9b2",
-    "src": "nginx до 1.29.3 без headers-more: add_header уровня server не действует в location со своим add_header (например, в location PHP) — повторите эти add_header там или включите add_header_inherit merge (nginx 1.29.3+)"
+    "key": "617404ce0c",
+    "src": "Header always unset",
+    "mark": "skip"
   },
   {
-    "key": "d25644b056",
-    "src": "return %d %s: адрес не от корня сайта"
+    "key": "faef7c9a9f",
+    "src": "Header edit Content-Type \"",
+    "mark": "skip"
   },
   {
-    "key": "1d57305b8e",
-    "src": "return %d без адреса не переводится"
+    "key": "7790bf196e",
+    "src": "Header set %s for part of the site: nginx adds the header instead of replacing it — PHP responses with the same header will have two"
   },
   {
-    "key": "84022a1e29",
-    "src": "return %d без текста не переводится"
+    "key": "b21259c8e2",
+    "src": "Header set Cache-Control instead of a cache expiry"
   },
   {
-    "key": "63c2c2666b",
-    "src": "return %d с текстом ответа не переводится (у Apache — ErrorDocument)"
+    "key": "78cb8e3cd7",
+    "src": "Header set Cache-Control no-cache",
+    "mark": "skip"
   },
   {
-    "key": "6b5c0781d3",
-    "src": "return %d: Apache отвечает на [R=%d] своей HTML-страницей «%d …», а nginx — пустым телом (для ответа на OPTIONS это обычно неважно)"
+    "key": "0bdf928c1a",
+    "src": "Header set Expires \"Thu, 01 Jan 1970 00:00:01 GMT\"",
+    "mark": "skip"
   },
   {
-    "key": "4f5e93796f",
-    "src": "return 444 (закрыть соединение) переведён как 403"
+    "key": "9960e68bb8",
+    "src": "Header unset %s: the header is removed from PHP responses; nginx does not set it on static files anyway"
   },
   {
-    "key": "4b27548a22",
-    "src": "return: нужен код"
+    "key": "c9cd425c80",
+    "src": "Header unset Cache-Control",
+    "mark": "skip"
   },
   {
-    "key": "5705ed118b",
-    "src": "rewrite на путь с запятой или пробелом: следующие условия по $uri в .htaccess проверяют прежний путь, а nginx — новый"
+    "key": "90f0000992",
+    "src": "Header unset Expires",
+    "mark": "skip"
   },
   {
-    "key": "5b78dc242f",
-    "src": "rewrite: неизвестный флаг %s"
+    "key": "28927a9b2d",
+    "src": "IP access rules %s converted to allow/deny: nginx checks them after redirects"
   },
   {
-    "key": "2e7aecfdd0",
-    "src": "rewrite: нужно выражение, замена и флаг"
+    "key": "15dd4339d3",
+    "src": "IP access rules for part of the site: %s (an IPv6 network or a host name) is not converted, these visitors are refused — let them in manually"
   },
   {
-    "key": "ffa57a95f1",
-    "src": "satisfy any|all: у Apache — RequireAny / RequireAll; перенесите вручную"
+    "key": "f5c6116aef",
+    "src": "LimitRequestBody → a Content-Length header check: a body without it (Transfer-Encoding: chunked) is limited only by the server's client_max_body_size"
   },
   {
-    "key": "3c0ccb49c1",
-    "src": "set: нужно имя и значение"
+    "key": "4311b53686",
+    "src": "Options %s is not converted"
   },
   {
-    "key": "dbdfc82b48",
-    "src": "try_files %s не переводится"
+    "key": "50ba5ce778",
+    "src": "Options +Indexes in subdirectory",
+    "mark": "skip"
   },
   {
-    "key": "bc324c32d4",
-    "src": "try_files … %s: location пуст — запрос не перенаправляется"
+    "key": "3600a5d249",
+    "src": "Options +Indexes in subdirectory %s: nginx enables listings per location; move it manually"
   },
   {
-    "key": "3fcad2f7ca",
-    "src": "try_files … %s: нет такого location"
+    "key": "b50b7b5873",
+    "src": "Options inside \u003cIf\u003e: a condition on %%{%s} is not converted — nginx has autoindex only in a location by address"
   },
   {
-    "key": "be2c845b6e",
-    "src": "try_files: запасной путь %s без «/» в начале — nginx отвечает 404, так и переведено; если нужен скрипт, допишите «/»"
+    "key": "4a678e9458",
+    "src": "Pass after an index redirect (a DirectoryIndex subrequest in Apache): rules with [R] and [NS] are skipped"
   },
   {
-    "key": "759d615a5b",
-    "src": "try_files: нужно не меньше двух аргументов"
+    "key": "a14439cb7a",
+    "src": "Redirect %d",
+    "mark": "skip"
   },
   {
-    "key": "56e904a124",
-    "src": "types у nginx заменяет весь список типов, у Apache AddType дополняет его — проверьте"
+    "key": "98173b1271",
+    "src": "Redirect %s in directory %s never fires (the path is outside the directory) — not converted"
   },
   {
-    "key": "812b34aba3",
-    "src": "valid_referers server_names: сверяется с именем из запроса (Host), а не со всеми именами сайта — добавьте псевдонимы списком"
+    "key": "2d50f9ba51",
+    "src": "Redirect %s: %s",
+    "mark": "skip"
   },
   {
-    "key": "c2cb1e382e",
-    "src": "} не переводится"
+    "key": "55e9800a2f",
+    "src": "RedirectMatch %d %s",
+    "mark": "skip"
   },
   {
-    "key": "ed3727efde",
-    "src": "«||» (или отрицание «\u0026\u0026») не сводится к одному набору условий"
+    "key": "931452ac6d",
+    "src": "RedirectMatch %s: %s",
+    "mark": "skip"
   },
   {
-    "key": "f9b6bb3742",
-    "src": "» не переводится: таблицы нет — дайте конвертеру её файл (txt: или текстовый исходник dbm:); виды int:, rnd:, prg:, dbd: не переводятся"
+    "key": "3961fcef7e",
+    "src": "RemoveType is not converted: move it manually if you need it"
   },
   {
-    "key": "93cad8658c",
-    "src": "» — иначе nginx на сам скрипт ответит 301 на"
+    "key": "5ee9cb51f4",
+    "src": "RequestHeader %s is not converted: for PHP in nginx it is %s in the location that passes the request to PHP-FPM (after include fastcgi_params)"
   },
   {
-    "key": "5a6caf67fc",
-    "src": "Блоки map уровня http (вне server). В HearthPanel вставьте вывод в «Свои директивы»"
+    "key": "4adc33573a",
+    "src": "Require %s inside \u003cIf\u003e is not converted"
   },
   {
-    "key": "4105ac4406",
-    "src": "Переменные set прошлого прохода Apache тоже переименовал в REDIRECT_…: строки ниже возвращают им прежние имена."
+    "key": "7090b3eae7",
+    "src": "Require %s is not converted"
   },
   {
-    "key": "805a3b00ee",
-    "src": "После внутренней перезаписи Apache читает .htaccess заново и переименовывает метку в REDIRECT_HP_SRV,"
+    "key": "3c3f449a09",
+    "src": "Require %s is not converted: those it let in are refused"
   },
   {
-    "key": "5cb8db04c7",
-    "src": "Проход после перенаправления по index (у Apache — подзапрос DirectoryIndex): правила с [R] и [NS] пропускаются"
+    "key": "1e9c4a1a80",
+    "src": "Require %s is not converted: those it refused are let in"
   },
   {
-    "key": "e073f890af",
-    "src": "Таблицы RewriteMap — блоки map уровня http (вне server). В HearthPanel вставьте вывод в «Свои директивы»"
+    "key": "1f91dc211d",
+    "src": "Require all",
+    "mark": "skip"
   },
   {
-    "key": "b2e5bf8737",
-    "src": "без \u003cIfModule mod_rewrite.c\u003e: если mod_rewrite выключен, Apache ответит 500 и запишет причину"
+    "key": "fd52e57ffd",
+    "src": "Require all denied",
+    "mark": "skip"
   },
   {
-    "key": "5b9277984e",
-    "src": "блок %s не переводится автоматически: перенесите вручную"
+    "key": "dbea92748c",
+    "src": "Require all granted",
+    "mark": "skip"
   },
   {
-    "key": "719445de13",
-    "src": "блок %s не переводится: %v"
+    "key": "57f6aa6f05",
+    "src": "Require valid-user",
+    "mark": "skip"
   },
   {
-    "key": "83dfb6c3b1",
-    "src": "блок %s не переводится: не переведено условие предыдущей ветви"
+    "key": "895a5774b2",
+    "src": "Require valid-user inside \u003cIf\u003e or \u003cFiles\u003e without AuthType Basic, AuthName and AuthUserFile is not converted: what it covers is closed to everyone"
   },
   {
-    "key": "d578408340",
-    "src": "блок %s не переводится: условие о сервере источника"
+    "key": "8bba28d313",
+    "src": "Require valid-user without AuthType Basic, AuthName and AuthUserFile is not converted: the directory is closed to everyone"
   },
   {
-    "key": "51e042c8e2",
-    "src": "блок \u003cIfVersion\u003e не разобран: %v"
+    "key": "56de00bae6",
+    "src": "RewriteCond %s !%s without !-f and !-d on the same string: nginx does not tell symbolic links apart — the rule is not converted"
   },
   {
-    "key": "0c9129d384",
-    "src": "в «${…}» нет «:» — ссылка на RewriteMap пишется как ${имя:ключ}"
+    "key": "e7ae6ed39f",
+    "src": "RewriteCond %s %s is not converted"
   },
   {
-    "key": "cf48ccff25",
-    "src": "в журнал, а не пропустит правила (и запреты в них) молча"
+    "key": "d7c60aaa91",
+    "src": "RewriteCond %s %s: nginx does not tell symbolic links apart — the condition is treated as false"
   },
   {
-    "key": "283faf640d",
-    "src": "в пути location особые символы"
+    "key": "1329b8daec",
+    "src": "RewriteCond %s %s: the expression cannot be checked in advance"
   },
   {
-    "key": "b9166df0fa",
-    "src": "в строке nginx не записать"
+    "key": "81d8baa029",
+    "src": "RewriteCond %s %s: the number is not converted — the rule is not converted"
   },
   {
-    "key": "f6860a9002",
-    "src": "в таблице больше %d ключей, они строковые: nginx сравнивает их без учёта регистра, Apache — с учётом"
+    "key": "3696e18ff0",
+    "src": "RewriteCond %s: %s",
+    "mark": "skip"
   },
   {
-    "key": "6185af0013",
-    "src": "версия %q"
+    "key": "25a93cf549",
+    "src": "RewriteCond %{REQUEST_FILENAME} -d",
+    "mark": "skip"
   },
   {
-    "key": "752f0c3889",
-    "src": "вложенный %s не переводится"
+    "key": "8cdd342281",
+    "src": "RewriteCond expr: %s",
+    "mark": "skip"
   },
   {
-    "key": "197f80dae6",
-    "src": "вложенный location не переводится — перенесите вручную"
+    "key": "36b0859882",
+    "src": "RewriteCond expr: %v",
+    "mark": "skip"
   },
   {
-    "key": "eab31f6d49",
-    "src": "внутри есть location"
+    "key": "e20b4c7a23",
+    "src": "RewriteCond flag [%s] is not converted (Apache does not know this flag: 500 for the whole directory)"
   },
   {
-    "key": "675cfc2623",
-    "src": "внутри есть точный location"
+    "key": "3044477c86",
+    "src": "RewriteCond inside \u003cFiles\u003e is not converted"
   },
   {
-    "key": "003e6f96a7",
-    "src": "время %q не разобрано"
+    "key": "97f8770e18",
+    "src": "RewriteCond without a RewriteRule after it — Apache ignores it"
   },
   {
-    "key": "baad4cec92",
-    "src": "выбор location, как у nginx"
+    "key": "b1845c9db3",
+    "src": "RewriteCond: the third word %q is not in square brackets — Apache rejects such an .htaccess (500 for the whole directory)%s"
   },
   {
-    "key": "cd5b9d0941",
-    "src": "выражение %q: %v"
+    "key": "ddbc817a32",
+    "src": "RewriteEngine On",
+    "mark": "skip"
   },
   {
-    "key": "cd9ea4abf5",
-    "src": "выражение %q: не разобрано регулярное выражение"
+    "key": "183480d4cc",
+    "src": "RewriteEngine is off — the directory's rules have no effect and are not converted"
   },
   {
-    "key": "bc3c04d613",
-    "src": "выражение %q: переводится только сравнение %%{ПЕРЕМЕННАЯ} с =~ !~ == !="
+    "key": "ba7ad89bb8",
+    "src": "RewriteMap %s (%s, %s)",
+    "mark": "skip"
   },
   {
-    "key": "ed35802790",
-    "src": "выражение %q: строка не в кавычках"
+    "key": "be3072bb24",
+    "src": "RewriteMap tables are map blocks of the http level (outside server). In HearthPanel paste the output into “Custom directives”"
   },
   {
-    "key": "18cf3037be",
-    "src": "выражение %q: флаг %q не переводится"
+    "key": "2d3a956737",
+    "src": "RewriteMap «%s» is not converted: there is no table — give the converter its file (txt: or the text source of dbm:); the int:, rnd:, prg:, dbd: kinds are not converted"
   },
   {
-    "key": "ac95697570",
-    "src": "где rewrite … last заново выбирает location, но правила server не повторяет."
+    "key": "6866ffd9d0",
+    "src": "RewriteOptions %s is not converted"
   },
   {
-    "key": "23c199a301",
-    "src": "директива %s внутри if не переводится"
+    "key": "35c9280bb5",
+    "src": "RewriteRule %s: %s",
+    "mark": "skip"
   },
   {
-    "key": "0aad3eae0f",
-    "src": "директива %s не переводится"
+    "key": "d99c1dee70",
+    "src": "RewriteRule %s: “..” after a variable is not converted: nginx would take such a path as is"
   },
   {
-    "key": "470be717c0",
-    "src": "директива %s не переводится%s"
+    "key": "6aecfd0a0b",
+    "src": "RewriteRule [%s] (handler) is not converted, the rule is skipped: nginx would serve the target as a plain file, and a script as source text; set up execution in the recipe or the site's PHP settings"
   },
   {
-    "key": "bd72dc21b9",
-    "src": "директива %s не переводится: перенесите вручную, если она нужна"
+    "key": "e93c6b9d34",
+    "src": "RewriteRule [N] (restart the rule set) is not converted: move it manually"
   },
   {
-    "key": "b1b26262eb",
-    "src": "директива RemoveType не переводится: перенесите вручную, если она нужна"
+    "key": "df4cbb1ef7",
+    "src": "RewriteRule [P] (proxy) is not converted: configure proxying for the site"
   },
   {
-    "key": "08357e7439",
-    "src": "доступ по адресам %s для части сайта не переводится (IPv6 или маска не /8, /16, /24): перенесите вручную"
+    "key": "856e8deac3",
+    "src": "RewriteRule inside \u003cFiles\u003e is not converted"
   },
   {
-    "key": "1859e8755f",
-    "src": "доступ по адресам %s переведён в allow/deny: nginx проверяет их после редиректов"
+    "key": "ff97e048f5",
+    "src": "SSI in Apache is Options +Includes with AddOutputFilter INCLUDES; move it manually"
   },
   {
-    "key": "a2d04b3365",
-    "src": "доступ по новому адресу"
+    "key": "98e1207819",
+    "src": "Satisfy Any is not converted: nginx asks for both the address and the password"
   },
   {
-    "key": "0f268f8856",
-    "src": "если адрес — каталог без «/» в конце, Apache отдаёт 301 со строкой запроса из цели правила, nginx — с исходной (здесь и в остальных правилах файла)"
+    "key": "3fa0c7dc6a",
+    "src": "SetEnv %s is not converted: for PHP in nginx it is %s in the location that passes the request to PHP-FPM (after include fastcgi_params)"
   },
   {
-    "key": "255cd1d6e2",
-    "src": "есть ключи длиннее %d символов: если nginx -t пишет «could not build map_hash», увеличьте map_hash_bucket_size на уровне http"
+    "key": "661ed200db",
+    "src": "SetEnvIf %s %s is not converted"
   },
   {
-    "key": "8998e9c6c8",
-    "src": "заголовки встроенной страницы ошибки: у Apache её тип text/html — условия %{CONTENT_TYPE} для неё истинны"
+    "key": "3168724ab5",
+    "src": "SetEnvIf %s %s: variable %s is not set through SetEnvIf — not converted"
   },
   {
-    "key": "13557e318e",
-    "src": "заголовки по новому адресу (Apache считает их заново после перезаписи)"
+    "key": "2213312b17",
+    "src": "SetEnvIf %s: a value with a “$” reference to part of the match is not converted"
   },
   {
-    "key": "433acdef1c",
-    "src": "заголовки после внутренней перезаписи на"
+    "key": "89f90fdfaa",
+    "src": "SetEnvIf %s: converted only for Header … env=; not converted here"
   },
   {
-    "key": "68f0485f38",
-    "src": "замена текста в ответе у Apache — mod_substitute; перенесите вручную"
+    "key": "bd7c72cd18",
+    "src": "SetEnvIf %s: in nginx an empty value cannot be told apart from an unset variable"
   },
   {
-    "key": "c7f0efd383",
-    "src": "защита паролем location: Apache проверяет пароль для исходного адреса до правил rewrite, nginx — для адреса после rewrite; проверьте правила, которые переводят адреса в защищённый каталог или из него"
+    "key": "77492c02e0",
+    "src": "SetOutputFilter DEFLATE",
+    "mark": "skip"
   },
   {
-    "key": "6d38645e60",
-    "src": "защита паролем каталога %s — включите её в карточке сайта"
+    "key": "b7ebd17cf1",
+    "src": "[CO]: %s — the cookie is not converted"
   },
   {
-    "key": "17285387fa",
-    "src": "защита паролем по условию \u003cIf\u003e — в карточке сайта защита только целиком: перенесите вручную"
+    "key": "6d7e263e7a",
+    "src": "[E=%s]: %s — the variable stays empty"
   },
   {
-    "key": "0c030b6268",
-    "src": "защита паролем — auth_basic уровня server: если у сайта уже есть свой auth_basic (защита паролем в панели), уберите один из них; Apache спрашивает пароль и для адреса после внутреннего rewrite, nginx — по исходному адресу"
+    "key": "095fabc862",
+    "src": "[E=HTTP_AUTHORIZATION] is not needed: nginx passes the Authorization header to PHP itself"
   },
   {
-    "key": "60fa58b326",
-    "src": "знак «$» в значении таблицы"
+    "key": "8aacee1e7d",
+    "src": "[R=%d]: Apache answers with its own HTML page “%d …”, while nginx return %d has an empty body (usually irrelevant for an OPTIONS answer)"
   },
   {
-    "key": "08356779dd",
-    "src": "знак «$» в строке nginx не записать"
+    "key": "2cd2c7f327",
+    "src": "^# htconv: AddType (\\S+)((?:\\s+\\.[A-Za-z0-9_+-]+)+)\\s*$",
+    "mark": "skip"
   },
   {
-    "key": "60f9d6ef35",
-    "src": "и 304"
+    "key": "841a2f5259",
+    "src": "^(!)?\\(?%\\{ENV:HP_LOC\\} == '([^']+)' \\|\\| -z %\\{ENV:HP_LOC\\} \u0026\u0026 %\\{ENV:REDIRECT_HP_LOC\\} == '([^']+)'\\)?$",
+    "mark": "skip"
   },
   {
-    "key": "ac26f2a39f",
-    "src": "как есть: панель сама вынесет их на уровень http. В своём nginx перенесите их в http { … }."
+    "key": "f91058bb70",
+    "src": "^(!)?\\(?%\\{ENV:HP_SUBLOC\\} == '([^']+)' \\|\\| -z %\\{ENV:HP_SUBLOC\\} \u0026\u0026 \\(%\\{ENV:HP_LOC\\} == '([^']+)' \\|\\| -z %\\{ENV:HP_LOC\\} \u0026\u0026 %\\{ENV:REDIRECT_HP_LOC\\} == '([^']+)'\\)\\)?$",
+    "mark": "skip"
   },
   {
-    "key": "6c8f5fed08",
-    "src": "каталог без «/» в конце: редиректы правил действуют, а итог внутренней перезаписи mod_dir заменяет на 301 с «/» (DirectorySlash Off — 403, если правила не перезаписали адрес)"
+    "key": "956a2626e3",
+    "src": "^(\\s*)(?:if \\((.*)\\) \\{ )?(?:rewrite (\"(?:[^\"\\\\]|\\\\.)*\") (\"(?:[^\"\\\\]|\\\\.)*\")(?: (last))?|break);(?: \\})?$",
+    "mark": "skip"
   },
   {
-    "key": "26ad06565d",
-    "src": "каталог без «/» уходит в запасной путь try_files, как у nginx, а не получает 301 от mod_dir;"
+    "key": "f3fff86317",
+    "src": "^\\$uri (!?)~(\\*?) \"((?:[^\"\\\\]|\\\\.)*)\"$",
+    "mark": "skip"
   },
   {
-    "key": "71a3fd4524",
-    "src": "каталог без «/», который не перезаписали правила выше: 301, как у nginx и mod_dir"
+    "key": "606c905644",
+    "src": "^\\$uri (!?)~\\* (\"(?:[^\"\\\\]|\\\\.)*\")$",
+    "mark": "skip"
   },
   {
-    "key": "b36af61a5d",
-    "src": "ключ"
+    "key": "fdd4c1bdb4",
+    "src": "^\\(?%\\{ENV:HP_LOC\\} == '([^']+)' \\|\\| %\\{ENV:REDIRECT_HP_LOC\\} == '([^']+)'(?: \u0026\u0026 %\\{ENV:(?:REDIRECT_)?HP_LOC\\} != '[^']+')*\\)?$",
+    "mark": "skip"
   },
   {
-    "key": "13d6f7e9f0",
-    "src": "ключ %q пропущен: в nginx он совпадает с ключом выше, который отличается только регистром"
+    "key": "a92e8d29de",
+    "src": "^rewrite (\"(?:[^\"\\\\]|\\\\.)*\"|[^\\s\"]+)",
+    "mark": "skip"
   },
   {
-    "key": "259264a7c9",
-    "src": "ключ %q пропущен: знак «$» в значении nginx не записать"
+    "key": "e32fbac874",
+    "src": "a [C] chain with a substitution: if the address goes on past a file or a non-existent directory (PATH_INFO), Apache appends this rest to the result before the next rule, nginx does not; add [DPI]"
   },
   {
-    "key": "ef614a032b",
-    "src": "ключа"
+    "key": "dfba0a9172",
+    "src": "a directory without “/” goes to the try_files fallback, as in nginx, instead of getting a 301 from mod_dir;"
   },
   {
-    "key": "0a6e7fe50b",
-    "src": "ключей"
+    "key": "9fd7593848",
+    "src": "a directory without “/” that the rules above did not rewrite: 301, as in nginx and mod_dir"
   },
   {
-    "key": "24f65c20fb",
-    "src": "код %d Apache не знает (весь .htaccess отвечал бы 500) — переведён как %d"
+    "key": "afcb4eac7a",
+    "src": "a nested location is not converted — move it manually"
   },
   {
-    "key": "5a882ac9b8",
-    "src": "корень сайта задаёт сервер назначения; другой root не переводится"
+    "key": "34f4a93a0c",
+    "src": "a redirect with the “-” substitution is not converted"
   },
   {
-    "key": "ebaa02ccd2",
-    "src": "лишнее %q"
+    "key": "b85c337447",
+    "src": "a rewrite to a .%s file without RemoveType %s: Apache gives such a file the type application/gzip (from the server's table), nginx application/octet-stream; browsers will not apply CSS or JS served like that on either — add RemoveType .%s"
   },
   {
-    "key": "7b741a2dde",
-    "src": "может перехватить адреса каталога (например, .php — у nginx директивы каталога тогда не действуют)"
+    "key": "4b20ef32e9",
+    "src": "a subrequest (DirectoryIndex and the like) inherits the main request's tags: the location is selected anew"
   },
   {
-    "key": "ddeb474d5a",
-    "src": "может перехватить адреса каталога (у nginx директивы каталога тогда не действуют)"
+    "key": "1c36d7e8ea",
+    "src": "a symbolic link: the .htaccess rules behind it were not read, a denial there does not work in nginx — convert them separately"
   },
   {
-    "key": "6499ad8602",
-    "src": "не закрыт блок «{»"
+    "key": "52f05ba6de",
+    "src": "a “$” sign cannot be written in an nginx string"
   },
   {
-    "key": "9ea381a30f",
-    "src": "не закрыта ${"
+    "key": "00255040fb",
+    "src": "a “$” sign in a value of table"
   },
   {
-    "key": "f6f9a97319",
-    "src": "не закрыта %{"
+    "key": "f058e56bbb",
+    "src": "access by the new address"
   },
   {
-    "key": "41aa3a4e57",
-    "src": "не закрыта правая часть"
+    "key": "e41312bc18",
+    "src": "add_header %s $%s always;",
+    "mark": "skip"
   },
   {
-    "key": "af2afb4e95",
-    "src": "не разобран %s"
+    "key": "fd0929e421",
+    "src": "add_header %s %s always;",
+    "mark": "skip"
   },
   {
-    "key": "3d4b39ddf8",
-    "src": "не разобран ErrorDocument"
+    "key": "90f03f5bb0",
+    "src": "add_header %s %s;",
+    "mark": "skip"
   },
   {
-    "key": "e63d92c783",
-    "src": "не разобран RewriteCond"
+    "key": "665e8cedcd",
+    "src": "add_header %s: %v",
+    "mark": "skip"
   },
   {
-    "key": "f01e5da48d",
-    "src": "не разобран RewriteRule"
+    "key": "d1ed87034d",
+    "src": "add_header %s: a conditional value is not converted — set the Header in \u003cFilesMatch\u003e by hand"
   },
   {
-    "key": "e9f46b7ae0",
-    "src": "не разобран блок %s"
+    "key": "9e95bec3e4",
+    "src": "add_header Cache-Control $%s%s;",
+    "mark": "skip"
   },
   {
-    "key": "08e8527421",
-    "src": "не разобран код ErrorDocument %q"
+    "key": "bc66e10dd1",
+    "src": "add_header Content-Encoding $%s;",
+    "mark": "skip"
   },
   {
-    "key": "e90fc6bf2d",
-    "src": "не разобран срок %q"
+    "key": "2f0fa0b6ee",
+    "src": "after a DirectoryIndex subrequest Apache keeps the main request's tags (the directory's location), while nginx"
   },
   {
-    "key": "eaa7d5a6f5",
-    "src": "не разобран флаг [R=%s]"
+    "key": "06cff6a8e4",
+    "src": "after an internal rewrite (for example, to %s) Apache runs the directory rules again, and the denial on line %d fires; nginx does not run the rules a second time and serves the target — replace [L] with [END] and repeat the denial in this rule's conditions"
   },
   {
-    "key": "407189f3ee",
-    "src": "не разобран флаг [S=%s]"
+    "key": "69fdd07292",
+    "src": "after an internal rewrite to %s Apache runs the directory rules again and applies line %d (%s); nginx does not run the rules a second time — replace [L] with [END] or exclude %s in the conditions"
   },
   {
-    "key": "5c3789bcd0",
-    "src": "не разобрано с %q"
+    "key": "ac6e5a18b5",
+    "src": "after the internal rewrite to %s Apache applies this same rule again and loops (error 500 after 10 rounds), nginx serves the target — replace [L] with [END] or exclude %s in the conditions"
   },
   {
-    "key": "3c28ec623d",
-    "src": "неизвестный nginx назначения %q: ожидается %s, %s или %s"
+    "key": "614b374891",
+    "src": "alias (another directory for some URLs) cannot be written in .htaccess — move it manually"
   },
   {
-    "key": "edd1aea060",
-    "src": "нет «)»"
+    "key": "6e438efb50",
+    "src": "all granted",
+    "mark": "skip"
   },
   {
-    "key": "bd306ea9e8",
-    "src": "нет «}»"
+    "key": "c61b2addef",
+    "src": "allow %s: the address is not converted — it has no access now"
   },
   {
-    "key": "dc63734c91",
-    "src": "нет правой части"
+    "key": "bf59239da1",
+    "src": "allow %s;",
+    "mark": "skip"
   },
   {
-    "key": "cb79844d51",
-    "src": "нет сравнения"
+    "key": "c506e886cd",
+    "src": "allow / deny after deny all have no effect"
   },
   {
-    "key": "88986d3623",
-    "src": "нет цели"
+    "key": "e84811a780",
+    "src": "allow,deny",
+    "mark": "skip"
   },
   {
-    "key": "a999bf471e",
-    "src": "обработчик PHP задаёт сервер назначения"
+    "key": "9b48f76b4e",
+    "src": "an [OR] condition cannot be written as one RewriteCond line — the rule is not converted"
   },
   {
-    "key": "85f73d4df6",
-    "src": "ограничение скорости отдачи у Apache — mod_ratelimit (SetOutputFilter RATE_LIMIT); не переводится"
+    "key": "243f526dbb",
+    "src": "an expiry from the file's modification time together with expiries from the request time: nginx has one base for the whole server (expires modified) — this expiry is converted from the request time"
   },
   {
-    "key": "68a832fc39",
-    "src": "ограничение частоты запросов у Apache — отдельные модули (mod_evasive и др.); не переводится"
+    "key": "e4d99569f9",
+    "src": "and 304",
+    "mark": "keep"
   },
   {
-    "key": "7acc5b9a71",
-    "src": "ограничение числа соединений у Apache не задаётся в .htaccess"
+    "key": "6365ffa3fa",
+    "src": "answers from the location of the index file: the subrequest's location is in a separate tag, read by the Header conditions"
   },
   {
-    "key": "b442d8cd13",
-    "src": "ожидается «оператор версия»"
+    "key": "449af0f08f",
+    "src": "as is: the panel moves them to the http level itself. In your own nginx move them into http { … }."
   },
   {
-    "key": "937e1aa6ed",
-    "src": "оператор %q"
+    "key": "5b9f820081",
+    "src": "auth_basic in location %s → AuthType Basic in the root .htaccess for the addresses without a file"
   },
   {
-    "key": "c0be04aad9",
-    "src": "оператор %q не переводится"
+    "key": "3bc703eaab",
+    "src": "auth_basic without auth_basic_user_file is not converted"
   },
   {
-    "key": "623792c9f4",
-    "src": "оператор %s не переводится"
+    "key": "101c4ed739",
+    "src": "autoindex on;",
+    "mark": "skip"
   },
   {
-    "key": "97c852fc96",
-    "src": "отвечает из location индексного файла: location подзапроса — в отдельной метке, её читают условия Header"
+    "key": "d148a0832d",
+    "src": "bandwidth limiting in Apache is mod_ratelimit (SetOutputFilter RATE_LIMIT); not converted"
   },
   {
-    "key": "c476b2c7cf",
-    "src": "перезапись на файл .%s без RemoveType %s: у Apache тип такого файла — application/gzip (по таблице сервера), у nginx — application/octet-stream; браузер не применит так CSS и JS ни там, ни там — добавьте RemoveType .%s"
+    "key": "65c0afa56a",
+    "src": "block %s cannot be converted automatically: move it manually"
   },
   {
-    "key": "be7da1151a",
-    "src": "переменная $%s не переводится"
+    "key": "06a7ec16f4",
+    "src": "block %s is not converted: it tests the source server"
   },
   {
-    "key": "27ca2cab59",
-    "src": "переменная %{"
+    "key": "68b8c7ae6a",
+    "src": "cache expiry by the original path — for break (the same file)"
   },
   {
-    "key": "c801bd3b91",
-    "src": "переменная окружения [E=%s] не переводится"
+    "key": "0a7a3028b5",
+    "src": "cache expiry for redirects (Apache uses the text/html type), before the rewrite rules"
   },
   {
-    "key": "20c1a3a584",
-    "src": "переменные заголовков и окружения — до rewrite: «rewrite … last» и «break» прерывают директивы ниже"
+    "key": "a14762f23c",
+    "src": "cache expiry for subdirectories and complex expiry conditions are not converted: set ExpiresByType / ExpiresDefault in those directories’ .htaccess by hand"
   },
   {
-    "key": "6330f2e08a",
-    "src": "подзапрос (DirectoryIndex и т. п.) наследует метки главного запроса: location выбирается заново"
+    "key": "450dee39bc",
+    "src": "cache expiry of a file after an internal rewrite (*.%s): Apache sets it by the type of the served file, nginx does not"
   },
   {
-    "key": "226bdae0ba",
-    "src": "подзапросы DirectoryIndex к несуществующим файлам — без пароля, как модуль index nginx"
+    "key": "f284b3c049",
+    "src": "cache expiry of the index file: after “rewrite … last” the calculation below does not run"
   },
   {
-    "key": "c029fdd0ba",
-    "src": "полный адрес без [R]: Apache отвечает редиректом 302 — так и переведено"
+    "key": "4c4657f7ea",
+    "src": "cache expiry without ExpiresActive On has no effect — not converted"
   },
   {
-    "key": "84bb6a4059",
-    "src": "после внутренней перезаписи (например, на %s) Apache проходит правила каталога заново, и запрет строки %d срабатывает, nginx второй раз правила не выполняет и отдаёт цель — замените [L] на [END] и повторите запрет в условиях этого правила"
+    "key": "7129c1487f",
+    "src": "cannot be written in an nginx string"
   },
   {
-    "key": "9ff9fd4178",
-    "src": "после внутренней перезаписи на %s Apache проходит правила каталога заново и применяет строку %d (%s), nginx второй раз правила не выполняет — замените [L] на [END] или исключите %s в условиях"
+    "key": "661400a8e6",
+    "src": "cannot parse %s"
   },
   {
-    "key": "ac2b0b0017",
-    "src": "после внутренней перезаписи на %s Apache снова применяет это же правило и зацикливается (ошибка 500 после 10 проходов), nginx отдаёт цель — замените [L] на [END] или исключите %s в условиях"
+    "key": "53c13a074c",
+    "src": "cannot parse ErrorDocument"
   },
   {
-    "key": "420ec03380",
-    "src": "после подзапроса DirectoryIndex Apache оставляет метки главного запроса (location каталога), а nginx"
+    "key": "26f35a4c7d",
+    "src": "cannot parse ErrorDocument code %q"
   },
   {
-    "key": "dcce065795",
-    "src": "последний RewriteCond с [OR]: Apache считает такую цепочку выполненной — так и переведено"
+    "key": "6496c44cf3",
+    "src": "cannot parse RewriteCond"
   },
   {
-    "key": "4340f2e56c",
-    "src": "поэтому условие «%{ENV:REDIRECT_HP_SRV} !=1» не даёт правилам server сработать второй раз — как у nginx,"
+    "key": "3d48e29919",
+    "src": "cannot parse RewriteRule"
   },
   {
-    "key": "464d5ab9ca",
-    "src": "правая часть %q не разобрана"
+    "key": "af1175e6db",
+    "src": "cannot parse condition %q"
   },
   {
-    "key": "3ca212f4fc",
-    "src": "правил"
+    "key": "09fc12ce42",
+    "src": "cannot parse expiry %q"
   },
   {
-    "key": "69b46d600c",
-    "src": "правила"
+    "key": "4eaabde462",
+    "src": "cannot parse flag [R=%s]"
   },
   {
-    "key": "5d1611f2fb",
-    "src": "правило"
+    "key": "05a0d32967",
+    "src": "cannot parse flag [S=%s]"
   },
   {
-    "key": "4a561b04d2",
-    "src": "проксирование в .htaccess — RewriteRule [P] и mod_proxy, который у хостинга обычно выключен; перенесите вручную"
+    "key": "33cbc6043d",
+    "src": "cannot parse from %q"
   },
   {
-    "key": "f9e9952ebe",
-    "src": "пустое время"
+    "key": "03dbe596cb",
+    "src": "cannot parse size %q"
   },
   {
-    "key": "d60c278c03",
-    "src": "пустое условие"
+    "key": "b7f0649e21",
+    "src": "cannot parse the right-hand side %q"
   },
   {
-    "key": "1a9ef5f035",
-    "src": "путь location не каталог вида /каталог/"
+    "key": "3ea7f4aafb",
+    "src": "cannot parse time %q"
   },
   {
-    "key": "52e4321475",
-    "src": "размер %q не разобран"
+    "key": "70237f9caa",
+    "src": "charset %s is a server-level directive: if the site’s server block already has charset (FASTPANEL sets charset utf-8), nginx will not accept a second one — keep only one"
   },
   {
-    "key": "4edf780bb8",
-    "src": "регулярный location"
+    "key": "517dd59dea",
+    "src": "charset %s: nginx adds the charset to text/html too (Apache — only to the listed extensions)"
   },
   {
-    "key": "899ec432b4",
-    "src": "регулярный location сервера"
+    "key": "a4b72b0f85",
+    "src": "charset %s;",
+    "mark": "skip"
   },
   {
-    "key": "b72d897926",
-    "src": "редирект на относительный путь без RewriteBase: Apache допишет к нему путь каталога на диске (/var/www/…), nginx — путь каталога в адресе; поставьте RewriteBase или путь от корня"
+    "key": "c1a180e67c",
+    "src": "charset_types %s;",
+    "mark": "skip"
   },
   {
-    "key": "0507c7eb13",
-    "src": "редирект с подстановкой «-» не переводится"
+    "key": "691e37b14c",
+    "src": "charset_types text/html;",
+    "mark": "skip"
   },
   {
-    "key": "12f45af209",
-    "src": "сжатие ответов задаёт сервер назначения (mod_deflate / mod_brotli)"
+    "key": "5430bedcb0",
+    "src": "charset_types without text/plain: AddDefaultCharset adds the charset to text/plain anyway"
   },
   {
-    "key": "0b4486d5ac",
-    "src": "срок кэша без ExpiresActive On не действует — не переведён"
+    "key": "ca6c988112",
+    "src": "client_max_body_size %s: above Apache's limit (2 GB) — no limit set"
   },
   {
-    "key": "625f72dd0b",
-    "src": "срок кэша для редиректов (у Apache — по типу text/html), до правил rewrite"
+    "key": "dea8f2a121",
+    "src": "client_max_body_size: %v",
+    "mark": "skip"
   },
   {
-    "key": "c6b4a54855",
-    "src": "срок кэша индексного файла: после «rewrite … last» расчёт ниже не выполнится"
+    "key": "655e98ac6f",
+    "src": "client_max_body_size: PHP also limits upload size (upload_max_filesize, post_max_size) — check the site's PHP settings"
   },
   {
-    "key": "04826d2f21",
-    "src": "срок кэша по исходному пути — для break (тот же файл)"
+    "key": "8bdef01212",
+    "src": "condition %%{resp:Cache-Control} == 'max-age=%d': the cache lifetime from Expires is checked (a map block of the http level); nginx does not see a Cache-Control header that PHP sets itself here"
   },
   {
-    "key": "ab0389ff67",
-    "src": "срок кэша подкаталогов и сложные условия срока не переведены: задайте ExpiresByType / ExpiresDefault в .htaccess каталогов вручную"
+    "key": "a8e095b2c3",
+    "src": "connection limits cannot be set in Apache .htaccess"
   },
   {
-    "key": "19e5ff0e76",
-    "src": "срок кэша файла после внутренней перезаписи (*.%s): Apache ставит его по типу отданного файла, nginx — нет"
+    "key": "77988ae19c",
+    "src": "default %s;",
+    "mark": "skip"
   },
   {
-    "key": "a25eab496c",
-    "src": "срок от изменения файла вместе со сроками от времени запроса: у nginx основа срока одна на весь server (expires modified) — этот срок переведён от времени запроса"
+    "key": "9428edbd19",
+    "src": "default_type: Apache 2.4 has no default type — add AddType for the extensions you need"
   },
   {
-    "key": "d418ba4066",
-    "src": "строка %d: %v"
+    "key": "11c94067d3",
+    "src": "deny %s: the address is not converted — it is not denied now"
   },
   {
-    "key": "1daeec7e19",
-    "src": "строка %d: блок %s не закрыт"
+    "key": "8a5366a555",
+    "src": "deny %s;",
+    "mark": "skip"
   },
   {
-    "key": "4c86ee8318",
-    "src": "строка %d: блок без директивы"
+    "key": "be2642dd40",
+    "src": "deny all;",
+    "mark": "skip"
   },
   {
-    "key": "ee350a2ce6",
-    "src": "строка %d: директива %s без «;»"
+    "key": "9a813e12d1",
+    "src": "directive %s inside if is not converted"
   },
   {
-    "key": "14fc91b55e",
-    "src": "строка %d: лишний %s"
+    "key": "e3534eb97d",
+    "src": "directive %s is not converted"
   },
   {
-    "key": "0bedf87b90",
-    "src": "строка %d: лишняя «}»"
+    "key": "8fc2113dfa",
+    "src": "directive %s is not converted%s"
   },
   {
-    "key": "1897b234a6",
-    "src": "строка %d: не закрыта кавычка"
+    "key": "76300bd61d",
+    "src": "directive %s is not converted: move it manually if you need it"
   },
   {
-    "key": "6507d85c06",
-    "src": "строка %d: не разобран блок %s"
+    "key": "b6b3f75073",
+    "src": "directory without a trailing “/”: rule redirects still apply, but mod_dir replaces the result of an internal rewrite with a 301 to the “/” URL (with DirectorySlash Off — 403 unless rules rewrote the URL)"
   },
   {
-    "key": "8a86e995f5",
-    "src": "таблица %s: вид %q не переводится, ожидается %s или %s"
+    "key": "36b7c7dda1",
+    "src": "empty condition"
   },
   {
-    "key": "da12724384",
-    "src": "таблица %s: двоичный файл — дайте текстовый исходник, из которого его собрал httxt2dbm"
+    "key": "61a2e08229",
+    "src": "empty time"
   },
   {
-    "key": "59f81f271d",
-    "src": "там, где nginx отвечает 301 на каталог без «/», его дают правила ниже"
+    "key": "0491b7af40",
+    "src": "environment variable [E=%s] is not converted"
   },
   {
-    "key": "509e32fd74",
-    "src": "у Apache в .htaccess пары нет"
+    "key": "789db06a52",
+    "src": "error_page %d %s;",
+    "mark": "skip"
   },
   {
-    "key": "cef9d9944e",
-    "src": "условие %%{CONTENT_TYPE}: тип ответа nginx заранее не знает — проверяется расширение файла в адресе по таблице типов; страницы .php и адреса без расширения считаются text/html"
+    "key": "8a9ec13236",
+    "src": "error_page %s: a location with %s is not converted"
   },
   {
-    "key": "33488e6972",
-    "src": "условие %%{resp:Cache-Control} == 'max-age=%d': проверяется срок кэша из Expires (блок map уровня http); свой заголовок Cache-Control ответов PHP nginx здесь не видит"
+    "key": "999b91ac74",
+    "src": "error_page %s: no response text"
   },
   {
-    "key": "a275331f2f",
-    "src": "условие %q не разобрано"
+    "key": "cf7dde5235",
+    "src": "error_page %s: no such location"
   },
   {
-    "key": "891c543dea",
-    "src": "условие \u003cIf\u003e: %s — директива не переведена"
+    "key": "03a4af921e",
+    "src": "error_page 404 = %s converted as try_files $uri $uri/ %s: the fallback fires when there is no such file or directory"
   },
   {
-    "key": "68600803b4",
-    "src": "условие [OR] не записать одной строкой RewriteCond — правило не переведено"
+    "key": "f262343664",
+    "src": "error_page with a status override (=…) is not converted"
   },
   {
-    "key": "eafdab78ac",
-    "src": "условие не переведено — правило не переведено целиком, чтобы не сработать шире исходного"
+    "key": "0bafa525c2",
+    "src": "error_page … %s: only code 404 (no file) is converted, the other codes are not"
   },
   {
-    "key": "ddfbc7d7f5",
-    "src": "условие правила не записать через RewriteCond — правило не переведено"
+    "key": "490ebc0641",
+    "src": "error_page … = %s: in nginx the script itself sets the response code, in Apache the error code stays unless the script sets its own"
   },
   {
-    "key": "64c50d879b",
-    "src": "условия правила никогда не выполняются — правило не переведено"
+    "key": "ee1276df09",
+    "src": "etag off;",
+    "mark": "skip"
   },
   {
-    "key": "d9278d3aa9",
-    "src": "флаг RewriteCond [%s] не переводится (Apache такой флаг не знает: 500 на весь каталог)"
+    "key": "02c9842f90",
+    "src": "expected “operator version”"
   },
   {
-    "key": "5e743994de",
-    "src": "флаг [%s] не переводится — правило переведено без него"
+    "key": "1524a4fdcb",
+    "src": "expires $%s: off for individual types is not converted — mod_expires has no per-type “off”, so such responses get the default lifetime"
   },
   {
-    "key": "07b5bb9179",
-    "src": "флаг [%s] не переводится — правило переведено без него (тип по флагу переводится только у правила «шаблон - [T=…]» без условий)"
+    "key": "b977262e63",
+    "src": "expires $%s: the map's pattern keys became ExpiresByType by nginx's type table — a response with another matching type (from the application, say) does not get this key's lifetime"
   },
   {
-    "key": "c719abc5a7",
-    "src": "флаг [%s] не переводится: nginx делит цель по первому «?», а не по последнему"
+    "key": "30a42e8f39",
+    "src": "expires %s (time of day or a variable) is not converted"
   },
   {
-    "key": "cb03dc13d0",
-    "src": "флаг [%s] не разобран (нужны имя, значение и домен) — у Apache cookie тоже не ставится"
+    "key": "3cb296eb5f",
+    "src": "expires %s is not converted"
   },
   {
-    "key": "5efabcfa70",
-    "src": "флаг [%s]: nginx сам экранирует $N в строке запроса цели, но пробел пишет как %%20, а не «+»"
+    "key": "770046e55d",
+    "src": "expires modified $hp_exp;",
+    "mark": "skip"
   },
   {
-    "key": "b281fcd9b0",
-    "src": "флаг [%s]: nginx экранирует $N в строке запроса цели по-своему (пробел, «#», «%%», «\u0026», «+», «;», «?», управляющие символы) — значение с этими символами разделится на параметры не так, как у Apache"
+    "key": "94e0765307",
+    "src": "expires modified in a location: Apache sets modification-based expiry only for a whole directory — converted as access-based"
   },
   {
-    "key": "41d1334f31",
-    "src": "флаг [UnsafeAllow3F]: «?» из $N (%%3F в адресе) Apache считает началом строки запроса (/x.php%%3F → скрипт /x.php), nginx оставляет его в имени файла — цель не найдётся (404)"
+    "key": "4a41d45da4",
+    "src": "expires off in a location: the server-level expiry is removed here entirely"
   },
   {
-    "key": "bc7603d02c",
-    "src": "формат %s в значении не переводится"
+    "key": "50f0fb2735",
+    "src": "expires: %v",
+    "mark": "skip"
   },
   {
-    "key": "438fa4dc6f",
-    "src": "цель перезаписи начинается с переменной: если её значение окажется относительным путём, Apache дополнит его «/», а не %s, как в исходных правилах"
+    "key": "f07ffedb23",
+    "src": "expr=%{resp:Cache-Control} == 'max-age=",
+    "mark": "skip"
   },
   {
-    "key": "753ecec2bc",
-    "src": "цель редиректа начинается с переменной: если её значение окажется относительным путём, Apache дополнит его «/», а не %s, как в исходных правилах"
+    "key": "776918d1ff",
+    "src": "expression %q: %v"
   },
   {
-    "key": "85e472bd1d",
-    "src": "цель — не адрес и не путь от корня"
+    "key": "e5bf67bde4",
+    "src": "expression %q: only comparing %%{VARIABLE} with =~ !~ == != is converted"
   },
   {
-    "key": "5c0c71d0ca",
-    "src": "цепочка [C] с подстановкой: если адрес идёт дальше файла или несуществующего каталога (PATH_INFO), Apache допишет этот остаток к результату перед следующим правилом, nginx — нет; добавьте [DPI]"
+    "key": "e3e491be72",
+    "src": "expression %q: the flag %q is not converted"
   },
   {
-    "key": "1b5251ea52",
-    "src": "шаблон %q начинается с «/»: в .htaccess путь сравнивается без ведущего «/», и правило срабатывает только на «/» внутри пути"
+    "key": "76c54724e1",
+    "src": "expression %q: the regular expression is not parsed"
   },
   {
-    "key": "9e9e28f938",
-    "src": "шаблон %q начинается с «/»: в .htaccess путь сравнивается без него, и в Apache правило не срабатывает"
+    "key": "95e1e9d833",
+    "src": "expression %q: the string is not quoted"
   },
   {
-    "key": "eb93bd6d2d",
-    "src": "— у nginx он не наследует директивы каталога"
+    "key": "8289bba813",
+    "src": "fastcgi_hide_header %s;",
+    "mark": "skip"
+  },
+  {
+    "key": "d7490b7ab8",
+    "src": "fastcgi_param DOCUMENT_ROOT $realpath_root;",
+    "mark": "skip"
+  },
+  {
+    "key": "aa561e23a2",
+    "src": "fastcgi_param HTTPS $https if_not_empty;",
+    "mark": "skip"
+  },
+  {
+    "key": "4f14006b3c",
+    "src": "fastcgi_param PATH_INFO $hp_path_info;",
+    "mark": "skip"
+  },
+  {
+    "key": "cd03bd0c4c",
+    "src": "fastcgi_param SCRIPT_FILENAME $realpath_root$fastcgi_script_name;",
+    "mark": "skip"
+  },
+  {
+    "key": "16e3898139",
+    "src": "files .%s could be run as PHP on the old server: nginx serves them as they are — if they contain PHP code, it will be shown to visitors"
+  },
+  {
+    "key": "00521dd49a",
+    "src": "files .%s were run as PHP: in nginx they are closed (403) so that their source code is not shown; set up PHP for them on the new server"
+  },
+  {
+    "key": "2f9cb55672",
+    "src": "flag [%s] could not be parsed (name, value and domain are needed) — Apache does not set the cookie either"
+  },
+  {
+    "key": "fcafb5f4af",
+    "src": "flag [%s] is not converted — the rule was converted without it"
+  },
+  {
+    "key": "e9a9fab6b8",
+    "src": "flag [%s] is not converted — the rule was converted without it (a flag type is converted only for a “pattern - [T=…]” rule without conditions)"
+  },
+  {
+    "key": "bb838733f3",
+    "src": "flag [%s] is not converted: nginx splits the target at the first “?”, not the last"
+  },
+  {
+    "key": "6ac0a28610",
+    "src": "flag [%s]: nginx escapes $N in the target query string its own way (space, “#”, “%%”, “\u0026”, “+”, “;”, “?”, control characters) — a value with these characters splits into parameters differently than in Apache"
+  },
+  {
+    "key": "922139697f",
+    "src": "flag [%s]: nginx escapes $N in the target query string itself, but writes a space as %%20, not “+”"
+  },
+  {
+    "key": "3dcebb1ca2",
+    "src": "flag [UnsafeAllow3F]: Apache treats “?” from $N (%%3F in the address) as the start of the query string (/x.php%%3F → the script /x.php), nginx keeps it in the file name — the target is not found (404)"
+  },
+  {
+    "key": "173f57f211",
+    "src": "format %s in the value is not converted"
+  },
+  {
+    "key": "a14f6abacd",
+    "src": "full URL without [R]: Apache responds with a 302 redirect — converted that way"
+  },
+  {
+    "key": "33b2a89a9a",
+    "src": "gzip off;",
+    "mark": "skip"
+  },
+  {
+    "key": "85da320952",
+    "src": "gzip on;",
+    "mark": "skip"
+  },
+  {
+    "key": "a1aeea2785",
+    "src": "gzip_comp_level %d;",
+    "mark": "skip"
+  },
+  {
+    "key": "0d0606085f",
+    "src": "gzip_types %s;",
+    "mark": "skip"
+  },
+  {
+    "key": "8bec68659c",
+    "src": "gzip_vary on;",
+    "mark": "skip"
+  },
+  {
+    "key": "eba31bb312",
+    "src": "header and environment variables go before rewrites: “rewrite … last” and “break” stop the directives below"
+  },
+  {
+    "key": "9ca6bdf04c",
+    "src": "headers after the internal rewrite to"
+  },
+  {
+    "key": "65343756d3",
+    "src": "headers by the new address (Apache evaluates them again after the rewrite)"
+  },
+  {
+    "key": "c9ce0c118b",
+    "src": "headers of the built-in error page: in Apache its type is text/html — %{CONTENT_TYPE} conditions are true for it"
+  },
+  {
+    "key": "40498b5068",
+    "src": "htconv: AddType",
+    "mark": "skip"
+  },
+  {
+    "key": "69d732ebf8",
+    "src": "htconv: AddType %s %s",
+    "mark": "skip"
+  },
+  {
+    "key": "48d4ca1819",
+    "src": "if (",
+    "mark": "skip"
+  },
+  {
+    "key": "6203a75939",
+    "src": "if ($%s != \"\") { return 403; }",
+    "mark": "skip"
+  },
+  {
+    "key": "200fcb0237",
+    "src": "if ($%s = 0) { %s }",
+    "mark": "skip"
+  },
+  {
+    "key": "2de66ec72b",
+    "src": "if ($%s = 0) { set $%s 0; }",
+    "mark": "skip"
+  },
+  {
+    "key": "c6f3eb6195",
+    "src": "if ($%s = 1) { %s }",
+    "mark": "skip"
+  },
+  {
+    "key": "5e454bb8af",
+    "src": "if ($%s = 1) { return %s; }",
+    "mark": "skip"
+  },
+  {
+    "key": "099456f973",
+    "src": "if ($%s = 1) { set $%s %s; }",
+    "mark": "skip"
+  },
+  {
+    "key": "696db71684",
+    "src": "if ($%s = 1a) { set $%s 1; }",
+    "mark": "skip"
+  },
+  {
+    "key": "cc09007a40",
+    "src": "if ($%s ~ \"^/\") { set $%s %s; }",
+    "mark": "skip"
+  },
+  {
+    "key": "3208d09625",
+    "src": "if ($%s ~ %s) { return 400; }",
+    "mark": "skip"
+  },
+  {
+    "key": "71be7193ea",
+    "src": "if ($%s ~* \"^[a-z][a-z0-9+.-]*://\") { set $%s \"\"; }",
+    "mark": "skip"
+  },
+  {
+    "key": "304cde0845",
+    "src": "if ($args != \"\") { set $hp_qsa \"\u0026$args\"; }",
+    "mark": "skip"
+  },
+  {
+    "key": "def9752155",
+    "src": "if ($hp_alias = 1) { set $%s \"${%s}a\"; }",
+    "mark": "skip"
+  },
+  {
+    "key": "bc9a8a015b",
+    "src": "if ($hp_at = 1) {",
+    "mark": "skip"
+  },
+  {
+    "key": "fbfc5488d2",
+    "src": "if ($hp_auth = off) { set $hp_authf $hp_authof; set $hp_auth $hp_autho; }",
+    "mark": "skip"
+  },
+  {
+    "key": "35b9545544",
+    "src": "if ($hp_auth = off) { set $hp_ruser \"\"; }",
+    "mark": "skip"
+  },
+  {
+    "key": "4cbb38e9be",
+    "src": "if ($hp_cw = 1) { set $hp_rs 200; }",
+    "mark": "skip"
+  },
+  {
+    "key": "e8e0f810eb",
+    "src": "if ($hp_dsk = 11) { return 301 \"",
+    "mark": "skip"
+  },
+  {
+    "key": "3879abdb02",
+    "src": "if ($hp_dsk = 12) { return 403; }",
+    "mark": "skip"
+  },
+  {
+    "key": "ffdaf46fca",
+    "src": "if ($hp_dsl = 1) { return 301 \"$hp_dsu\"; }",
+    "mark": "skip"
+  },
+  {
+    "key": "7a5756a726",
+    "src": "if ($hp_dsl = 2) { return 403; }",
+    "mark": "skip"
+  },
+  {
+    "key": "76528dcc7c",
+    "src": "if ($hp_ixr",
+    "mark": "skip"
+  },
+  {
+    "key": "a07e8d0793",
+    "src": "if ($hp_lbk ~ %s) { return 413; }",
+    "mark": "skip"
+  },
+  {
+    "key": "1afbf04821",
+    "src": "if ($hp_lk = 1) {",
+    "mark": "skip"
+  },
+  {
+    "key": "3672cf89bb",
+    "src": "if ($hp_rk = 1) { break; }",
+    "mark": "skip"
+  },
+  {
+    "key": "2b3b7749a9",
+    "src": "if ($hp_rk = 1) { set $hp_exp $hp_xfp; }",
+    "mark": "skip"
+  },
+  {
+    "key": "f73e93d5dd",
+    "src": "if ($hp_rs = 000) { set $hp_rs 200; }",
+    "mark": "skip"
+  },
+  {
+    "key": "77cb94d281",
+    "src": "if ($hp_seen = 1) { set $hp_rs $status; }",
+    "mark": "skip"
+  },
+  {
+    "key": "3aa9a06c2f",
+    "src": "if ($hp_sub = 1) { set $hp_rs \"\"; }",
+    "mark": "skip"
+  },
+  {
+    "key": "9987fabe60",
+    "src": "if ($hp_sub_t ~",
+    "mark": "skip"
+  },
+  {
+    "key": "500a17dfb7",
+    "src": "if ($request_uri ~",
+    "mark": "skip"
+  },
+  {
+    "key": "1563c282cd",
+    "src": "if ($request_uri ~ \"[|#]\") { set $hp_sub 0; }",
+    "mark": "skip"
+  },
+  {
+    "key": "937a182d48",
+    "src": "if ($request_uri ~ %s) { set $hp_dsu \"/$1/$2\"; }",
+    "mark": "skip"
+  },
+  {
+    "key": "664ccf638e",
+    "src": "if ($time_iso8601 ~",
+    "mark": "skip"
+  },
+  {
+    "key": "58c3e1041f",
+    "src": "if ($uri !~",
+    "mark": "skip"
+  },
+  {
+    "key": "f5b78942e3",
+    "src": "if ($uri %s %s) { %s }",
+    "mark": "skip"
+  },
+  {
+    "key": "f880809031",
+    "src": "if ($uri %s %s) { set $%s 1;%s }",
+    "mark": "skip"
+  },
+  {
+    "key": "f5d8778e44",
+    "src": "if ($uri ~",
+    "mark": "skip"
+  },
+  {
+    "key": "498c5803ac",
+    "src": "if ($uri ~ \"/\\\\.ht[^/]*$\") { return 403; }",
+    "mark": "skip"
+  },
+  {
+    "key": "85414f6a3e",
+    "src": "if ($uri ~ \"^[A-Za-z0-9/._~!\u0026'()*+,;=:@-]*\\\\z\") { set $hp_ru \"${uri}${is_args}${args}\"; }",
+    "mark": "skip"
+  },
+  {
+    "key": "6137b0b139",
+    "src": "if ($uri ~ %s) { %s }",
+    "mark": "skip"
+  },
+  {
+    "key": "d883846459",
+    "src": "if ($uri ~ %s) { return %d %s; }",
+    "mark": "skip"
+  },
+  {
+    "key": "bccbfbd659",
+    "src": "if ($uri ~ %s) { return %d; }",
+    "mark": "skip"
+  },
+  {
+    "key": "79060f59e8",
+    "src": "if ($uri ~ %s) { set $%s 1; }",
+    "mark": "skip"
+  },
+  {
+    "key": "96100d3997",
+    "src": "if ($uri ~ %s) { set $hp_alias 1; }",
+    "mark": "skip"
+  },
+  {
+    "key": "0dd78e3502",
+    "src": "if ($uri ~ %s) { set $hp_dsl %s; }",
+    "mark": "skip"
+  },
+  {
+    "key": "52e95a018b",
+    "src": "if ($uri ~ %s) { set $hp_rk 1; }",
+    "mark": "skip"
+  },
+  {
+    "key": "d1ff7c9a1b",
+    "src": "if (%s) { %s }",
+    "mark": "skip"
+  },
+  {
+    "key": "e3c35fbae9",
+    "src": "if (%s) { %sset $hp_rk 1; rewrite %s %s; }",
+    "mark": "skip"
+  },
+  {
+    "key": "58462a822e",
+    "src": "if (%s) { set $%s 0; }",
+    "mark": "skip"
+  },
+  {
+    "key": "f99264ed68",
+    "src": "if (%s) { set $%s 1; }",
+    "mark": "skip"
+  },
+  {
+    "key": "4dfc17da21",
+    "src": "if (%s) { set $%s 1;%s }",
+    "mark": "skip"
+  },
+  {
+    "key": "1c187aba81",
+    "src": "if (%s) { set $hp_dsl 0; }",
+    "mark": "skip"
+  },
+  {
+    "key": "23dfe0bb66",
+    "src": "if (-f %s) { set $%s %s; }",
+    "mark": "skip"
+  },
+  {
+    "key": "5134e1dbd5",
+    "src": "if the URL is a directory without a trailing “/”, Apache returns a 301 with the query string from the rule's target, nginx with the original one (here and in the other rules of the file)"
+  },
+  {
+    "key": "37bcc02666",
+    "src": "if: the block changes the condition variable and uses $N from it — not converted"
+  },
+  {
+    "key": "033983c885",
+    "src": "in Apache a dot in the rules matches any character, in nginx any but a line break"
+  },
+  {
+    "key": "ec971eb9c9",
+    "src": "include mime.types;",
+    "mark": "skip"
+  },
+  {
+    "key": "aed796569b",
+    "src": "include: the included file was not read — convert it separately"
+  },
+  {
+    "key": "0a619c706c",
+    "src": "index: names with variables are not converted"
+  },
+  {
+    "key": "3d7c351431",
+    "src": "it contains a location"
+  },
+  {
+    "key": "b43a734dc8",
+    "src": "it contains an exact location"
+  },
+  {
+    "key": "a62f2225bf",
+    "src": "key",
+    "mark": "skip"
+  },
+  {
+    "key": "a391f29adf",
+    "src": "key %q skipped: a “$” sign in an nginx value cannot be written"
+  },
+  {
+    "key": "e77db00234",
+    "src": "key %q skipped: in nginx it equals a key above that differs only in case"
+  },
+  {
+    "key": "5944ae2541",
+    "src": "keys",
+    "mark": "skip"
+  },
+  {
+    "key": "9081592115",
+    "src": "limit_except: %s is not converted — the other methods are closed (403)"
+  },
+  {
+    "key": "cd773a49fc",
+    "src": "line %d of the result has characters outside UTF-8, they were replaced: check the line"
+  },
+  {
+    "key": "e22a48a9ec",
+    "src": "line %d: %v"
+  },
+  {
+    "key": "1df7fc0a41",
+    "src": "line %d: block %s is not closed"
+  },
+  {
+    "key": "3480f5339a",
+    "src": "line %d: block without a directive"
+  },
+  {
+    "key": "3b71a321d3",
+    "src": "line %d: cannot parse block %s"
+  },
+  {
+    "key": "41bc733109",
+    "src": "line %d: directive %s without “;”"
+  },
+  {
+    "key": "a1a152fc32",
+    "src": "line %d: longer than %d bytes, Apache does not read it either"
+  },
+  {
+    "key": "ff9418baed",
+    "src": "line %d: more than %d nested blocks"
+  },
+  {
+    "key": "d84f4090b7",
+    "src": "line %d: unclosed quote"
+  },
+  {
+    "key": "da54bd31c6",
+    "src": "line %d: unexpected %s"
+  },
+  {
+    "key": "eb1e7ffa81",
+    "src": "line %d: unexpected “}”"
+  },
+  {
+    "key": "1b3ad4a96e",
+    "src": "location %s %s is not converted"
+  },
+  {
+    "key": "7ecd1f7fd5",
+    "src": "location %s %s { types { } default_type %s; }",
+    "mark": "skip"
+  },
+  {
+    "key": "db217f170d",
+    "src": "location %s is the PHP handler: in Apache the target server sets it, and “script.php/path” addresses (PATH_INFO) work as is"
+  },
+  {
+    "key": "28ead21597",
+    "src": "location %s { %s try_files %s =%d; }",
+    "mark": "skip"
+  },
+  {
+    "key": "363de2ebac",
+    "src": "location %s { %sdefault_type text/html; return %d %s; }",
+    "mark": "skip"
+  },
+  {
+    "key": "1dd92ce065",
+    "src": "location %s: PHP settings of %s are not converted — set them in the site's PHP settings"
+  },
+  {
+    "key": "1d34870fc9",
+    "src": "location %s: nginx ran only these scripts, Apache runs every .php file, also an uploaded one — close PHP where files are uploaded"
+  },
+  {
+    "key": "f15e579381",
+    "src": "location %s: nginx sent the files here as they are and ran no PHP — PHP scripts are closed (403)"
+  },
+  {
+    "key": "03111fbc47",
+    "src": "location %s: the included file %s was not read — if it restricts access, the restriction is lost: convert it separately"
+  },
+  {
+    "key": "8480128803",
+    "src": "location selection, as in nginx"
+  },
+  {
+    "key": "29bb8a4e94",
+    "src": "location without a path — skipped"
+  },
+  {
+    "key": "06c457ce8e",
+    "src": "location ~ %s { autoindex %s; }",
+    "mark": "skip"
+  },
+  {
+    "key": "87ca1ff310",
+    "src": "location ~* %s { types { } default_type %s; }",
+    "mark": "skip"
+  },
+  {
+    "key": "abeddcc131",
+    "src": "map $%s with %d %s: in .htaccess this is %d %s, and Apache checks all of them on every request; for a large table RewriteMap in the virtual host configuration is faster (it cannot be declared in .htaccess)"
+  },
+  {
+    "key": "3d69841c8a",
+    "src": "map %s $%s {",
+    "mark": "skip"
+  },
+  {
+    "key": "7fa255995d",
+    "src": "map belongs to the http level and cannot be part of server directives; convert it manually"
+  },
+  {
+    "key": "451fb868c7",
+    "src": "map blocks of the http level (outside server). In HearthPanel paste the output into “Custom directives”"
+  },
+  {
+    "key": "d2f412752e",
+    "src": "may capture the directory's URLs (for example .php — the directory's nginx directives then do not apply)"
+  },
+  {
+    "key": "a92cf79bd1",
+    "src": "may capture the directory's URLs (the directory's nginx directives then do not apply)"
+  },
+  {
+    "key": "46236e3b93",
+    "src": "missing comparison"
+  },
+  {
+    "key": "01a63f77b3",
+    "src": "missing right-hand side"
+  },
+  {
+    "key": "04eade6f13",
+    "src": "missing “)”"
+  },
+  {
+    "key": "3f6a6d050a",
+    "src": "missing “}”"
+  },
+  {
+    "key": "5cd4106fba",
+    "src": "more_clear_headers %s;",
+    "mark": "skip"
+  },
+  {
+    "key": "e7a1c187f4",
+    "src": "more_set_headers %s is not converted"
+  },
+  {
+    "key": "fe1e385f58",
+    "src": "more_set_headers %s: %v",
+    "mark": "skip"
+  },
+  {
+    "key": "84354bc55a",
+    "src": "more_set_headers %s;",
+    "mark": "skip"
+  },
+  {
+    "key": "bb8b19a67a",
+    "src": "nested %s is not converted"
+  },
+  {
+    "key": "b729dbe7d2",
+    "src": "nginx before 1.29.3 without headers-more: server-level add_header does not apply in a location with its own add_header (for example, the PHP location) — repeat those add_header lines there or enable add_header_inherit merge (nginx 1.29.3+)"
+  },
+  {
+    "key": "b46e1180a3",
+    "src": "no target"
+  },
+  {
+    "key": "078cb6c077",
+    "src": "operator %q"
+  },
+  {
+    "key": "a39f22b54c",
+    "src": "operator %q is not converted"
+  },
+  {
+    "key": "bca586578c",
+    "src": "operator %s is not converted"
+  },
+  {
+    "key": "b60fe0a753",
+    "src": "parts of the address go to a redirect or a header: a line break in it must not get there"
+  },
+  {
+    "key": "b947d53d8b",
+    "src": "password protection is a server-level auth_basic: if the site already has its own auth_basic, remove one of them; Apache also asks for the password for the URL after an internal rewrite, nginx only for the original URL"
+  },
+  {
+    "key": "91ae2d910c",
+    "src": "password protection of a location: Apache checks the password for the original URL before rewrite rules, nginx for the URL after rewrite; check rules that rewrite URLs into or out of the protected directory"
+  },
+  {
+    "key": "960705ab04",
+    "src": "password protection of directory %s — enable it in the site settings"
+  },
+  {
+    "key": "1af7e2b60e",
+    "src": "password protection under an \u003cIf\u003e condition or for \u003cFiles\u003e — the site card only protects the whole site: move it manually"
+  },
+  {
+    "key": "b8816c44fc",
+    "src": "pattern %q starts with “/”: in .htaccess the path is matched without it, so the rule never fires in Apache"
+  },
+  {
+    "key": "48290c930e",
+    "src": "pattern %q starts with “/”: in .htaccess the path is matched without the leading “/”, so the rule fires only on a “/” inside the path"
+  },
+  {
+    "key": "e1ead9433f",
+    "src": "proxying in .htaccess means RewriteRule [P] with mod_proxy, which is usually disabled on shared hosting; move it manually"
+  },
+  {
+    "key": "a518141a59",
+    "src": "redirect to a relative path without RewriteBase: Apache prepends the directory's path on disk (/var/www/…), nginx — the directory's path in the address; set RewriteBase or use a path from the root"
+  },
+  {
+    "key": "e602aa82c0",
+    "src": "regex location"
+  },
+  {
+    "key": "a69079056b",
+    "src": "request rate limiting in Apache needs separate modules (mod_evasive etc.); not converted"
+  },
+  {
+    "key": "3d6e693d03",
+    "src": "resp:Cache-Control",
+    "mark": "skip"
+  },
+  {
+    "key": "ed13fa381a",
+    "src": "response compression is set by the target server (mod_deflate / mod_brotli)"
+  },
+  {
+    "key": "1abab399a5",
+    "src": "response text substitution in Apache is mod_substitute; move it manually"
+  },
+  {
+    "key": "28764c5073",
+    "src": "return %d %s: the address is not relative to the site root"
+  },
+  {
+    "key": "9e9bb52173",
+    "src": "return %d %s;",
+    "mark": "skip"
+  },
+  {
+    "key": "fcecfb24c5",
+    "src": "return %d with a response text is not converted (in Apache that is ErrorDocument)"
+  },
+  {
+    "key": "ac447d0c22",
+    "src": "return %d with a response text: the status is converted, the text is not (in Apache that is ErrorDocument)"
+  },
+  {
+    "key": "bde3ced2d3",
+    "src": "return %d without a text is not converted"
+  },
+  {
+    "key": "1a11f8a020",
+    "src": "return %d without an address is not converted"
+  },
+  {
+    "key": "986f897ed2",
+    "src": "return %d: Apache answers [R=%d] with its own HTML page “%d …”, while nginx has an empty body (usually irrelevant for an OPTIONS answer)"
+  },
+  {
+    "key": "eb4988b53f",
+    "src": "return %d;",
+    "mark": "skip"
+  },
+  {
+    "key": "be42d13d7b",
+    "src": "return 444 (close the connection) converted as 403"
+  },
+  {
+    "key": "bc2572313d",
+    "src": "return: %v",
+    "mark": "skip"
+  },
+  {
+    "key": "839a5ebcc4",
+    "src": "return: a status code is required"
+  },
+  {
+    "key": "9450c0d11a",
+    "src": "rewrite %s %s %s;",
+    "mark": "skip"
+  },
+  {
+    "key": "cdc0bb9985",
+    "src": "rewrite %s %s;",
+    "mark": "skip"
+  },
+  {
+    "key": "ed17c29a1d",
+    "src": "rewrite ^ $%s last;",
+    "mark": "skip"
+  },
+  {
+    "key": "b7274cdfa3",
+    "src": "rewrite ^ %s last;",
+    "mark": "skip"
+  },
+  {
+    "key": "504aca8761",
+    "src": "rewrite to a path with a comma or a space: the following $uri conditions in .htaccess test the old path, while nginx tests the new one"
+  },
+  {
+    "key": "5fe6ed7295",
+    "src": "rewrite: %v",
+    "mark": "skip"
+  },
+  {
+    "key": "23ff78acdf",
+    "src": "rewrite: a pattern, a replacement and a flag are required"
+  },
+  {
+    "key": "5a4db88282",
+    "src": "rewrite: unknown flag %s"
+  },
+  {
+    "key": "0f400122e3",
+    "src": "rule",
+    "mark": "skip"
+  },
+  {
+    "key": "caa155adf8",
+    "src": "rules",
+    "mark": "skip"
+  },
+  {
+    "key": "f69ad27b1f",
+    "src": "satisfy any|all: in Apache that is RequireAny / RequireAll; move it manually"
+  },
+  {
+    "key": "d72bbb69fb",
+    "src": "server regex location"
+  },
+  {
+    "key": "d398d7f620",
+    "src": "set $hp_auth %s; set $hp_authf %s;",
+    "mark": "skip"
+  },
+  {
+    "key": "40cf1ee916",
+    "src": "set $hp_auth off;",
+    "mark": "skip"
+  },
+  {
+    "key": "7ccc44d5de",
+    "src": "set $hp_authf %s;",
+    "mark": "skip"
+  },
+  {
+    "key": "6aabbc6411",
+    "src": "set $hp_dsl %s;",
+    "mark": "skip"
+  },
+  {
+    "key": "1f3b433fc1",
+    "src": "set $hp_exp off;",
+    "mark": "skip"
+  },
+  {
+    "key": "43a6e04e75",
+    "src": "set $hp_exr off;",
+    "mark": "skip"
+  },
+  {
+    "key": "b81da34e9d",
+    "src": "set $hp_xfp off;",
+    "mark": "skip"
+  },
+  {
+    "key": "187574c5e7",
+    "src": "set %s: not a variable name — not converted"
+  },
+  {
+    "key": "b5713c89a0",
+    "src": "set: a name and a value are required"
+  },
+  {
+    "key": "abb62615bf",
+    "src": "so the condition “%{ENV:REDIRECT_HP_SRV} !=1” keeps the server rules from running a second time — as in nginx,"
+  },
+  {
+    "key": "0ab7ab24cd",
+    "src": "some keys are longer than %d characters: if nginx -t reports “could not build map_hash”, raise map_hash_bucket_size at the http level"
+  },
+  {
+    "key": "568f58ae39",
+    "src": "table %s: a binary file — give the text source httxt2dbm built it from"
+  },
+  {
+    "key": "1ff69d1e4e",
+    "src": "table %s: kind %q is not converted, expected %s or %s"
+  },
+  {
+    "key": "c748175aa1",
+    "src": "the %s block is not converted: %v"
+  },
+  {
+    "key": "359a169e42",
+    "src": "the %s block is not converted: the condition of the previous branch is not converted"
+  },
+  {
+    "key": "86421d6d2a",
+    "src": "the %s block is not parsed"
+  },
+  {
+    "key": "b79c7fbcf2",
+    "src": "the \u003cIfVersion\u003e block is not parsed: %v"
+  },
+  {
+    "key": "36bf172eca",
+    "src": "the PHP handler is set by the target server"
+  },
+  {
+    "key": "30afb767cd",
+    "src": "the access restriction inside \u003cIf\u003e does NOT work: move it manually"
+  },
+  {
+    "key": "5f0e3cea0d",
+    "src": "the access restriction inside \u003cIf\u003e is applied without its condition"
+  },
+  {
+    "key": "2dd949a138",
+    "src": "the condition is not converted — the denial works without it, for all requests to these addresses"
+  },
+  {
+    "key": "3ed28158b1",
+    "src": "the condition is not converted — the whole rule is left out so it cannot match wider than the original"
+  },
+  {
+    "key": "5347dace5f",
+    "src": "the denial for %s is not converted: these visitors are let in"
+  },
+  {
+    "key": "8bbf61690e",
+    "src": "the denials are rewrite rules of the root .htaccess: a folder whose own .htaccess has RewriteEngine On does not get them — repeat them there"
+  },
+  {
+    "key": "65e5dd16c0",
+    "src": "the document root is set by the target server; a different root is not converted"
+  },
+  {
+    "key": "a55feabed7",
+    "src": "the last RewriteCond has [OR]: Apache treats such a chain as satisfied — converted that way"
+  },
+  {
+    "key": "5e5190b0eb",
+    "src": "the location is not a plain prefix"
+  },
+  {
+    "key": "7ba47a4fd7",
+    "src": "the location path has special characters"
+  },
+  {
+    "key": "d7a42ed1ce",
+    "src": "the location path is not a directory like /dir/"
+  },
+  {
+    "key": "3197d953f0",
+    "src": "the password inside \u003cIf\u003e is asked for without its condition"
+  },
+  {
+    "key": "8bec3b5539",
+    "src": "the redirect target starts with a variable: if its value turns out to be a relative path, Apache prefixes it with “/”, not %s as in the source rules"
+  },
+  {
+    "key": "de83e3a5ad",
+    "src": "the refusal %s of this rule is lost: the requests it stopped now pass — close them by hand"
+  },
+  {
+    "key": "97bf33e3d4",
+    "src": "the rewrite target starts with a variable: if its value turns out to be a relative path, Apache prefixes it with “/”, not %s as in the source rules"
+  },
+  {
+    "key": "78a8102ad9",
+    "src": "the right-hand side is not closed"
+  },
+  {
+    "key": "f84df97a1f",
+    "src": "the rule's conditions never match — rule not converted"
+  },
+  {
+    "key": "34ab2f676e",
+    "src": "the rules are too large to convert: the site is closed"
+  },
+  {
+    "key": "c7bdab162b",
+    "src": "the rules are too large to convert: the site is closed (403) until they are shortened or moved by hand"
+  },
+  {
+    "key": "9dc060d5b2",
+    "src": "the rules once more, by the new address"
+  },
+  {
+    "key": "9e734d81eb",
+    "src": "the rule’s condition cannot be written with RewriteCond — the rule is not converted"
+  },
+  {
+    "key": "0c18064bf0",
+    "src": "the sections above must not open .htaccess and .htpasswd, which the server closes"
+  },
+  {
+    "key": "34c85fbab1",
+    "src": "the server's PHP location (try_files $uri =404): a missing script gives 404 with the site's error page, as in nginx"
+  },
+  {
+    "key": "be797c0a1b",
+    "src": "the table has more than %d keys, so they are plain strings: nginx compares them case-insensitively, Apache case-sensitively"
+  },
+  {
+    "key": "526faa504a",
+    "src": "the target is neither a URL nor a root-relative path"
+  },
+  {
+    "key": "0cd51a192c",
+    "src": "to the log, instead of silently skipping the rules (and the denials in them)"
+  },
+  {
+    "key": "dea0221bfd",
+    "src": "try_files %s is not converted"
+  },
+  {
+    "key": "06da04549f",
+    "src": "try_files … %s: the location is empty — the request is not redirected"
+  },
+  {
+    "key": "0e9339fec0",
+    "src": "try_files … %s: there is no such location"
+  },
+  {
+    "key": "88d7c4c90c",
+    "src": "try_files: %v",
+    "mark": "skip"
+  },
+  {
+    "key": "08e3344113",
+    "src": "try_files: at least two arguments are required"
+  },
+  {
+    "key": "3ed8ced7f5",
+    "src": "try_files: fallback %s without a leading “/” — nginx answers 404, and so does the conversion; if a script is meant, add the “/”"
+  },
+  {
+    "key": "27b0b99177",
+    "src": "type %s is not converted: Apache may take it for a handler and run the files as scripts"
+  },
+  {
+    "key": "39af543b54",
+    "src": "types in nginx replaces the whole type list, Apache's AddType extends it — check it"
+  },
+  {
+    "key": "365f64a10e",
+    "src": "unclosed ${",
+    "mark": "keep"
+  },
+  {
+    "key": "88f3c61952",
+    "src": "unclosed %{"
+  },
+  {
+    "key": "7675031cde",
+    "src": "unclosed block “{”"
+  },
+  {
+    "key": "97c714e6e0",
+    "src": "unexpected %q"
+  },
+  {
+    "key": "d7283bf497",
+    "src": "unknown target nginx %q: expected %s, %s or %s"
+  },
+  {
+    "key": "a8af7ec8a0",
+    "src": "valid_referers server_names: compared with the requested name (Host), not all site names — list the aliases explicitly"
+  },
+  {
+    "key": "41dc4b431a",
+    "src": "variable $%s is not converted"
+  },
+  {
+    "key": "85cc926a5e",
+    "src": "variable %{"
+  },
+  {
+    "key": "030f8364e3",
+    "src": "version %q"
+  },
+  {
+    "key": "0d2610565d",
+    "src": "where nginx answers 301 to a directory without “/”, the rules below give it"
+  },
+  {
+    "key": "de596385eb",
+    "src": "where rewrite … last selects a location again but does not repeat the server rules."
+  },
+  {
+    "key": "62aab52ae8",
+    "src": "without \u003cIfModule mod_rewrite.c\u003e: if mod_rewrite is off, Apache answers 500 and logs the reason"
+  },
+  {
+    "key": "ab2b6fed7e",
+    "src": "} is not converted"
+  },
+  {
+    "key": "d37b9af2c7",
+    "src": "«= %s» — otherwise, for the script itself nginx answers 301 with %s/ (a prefix ending in “/” plus fastcgi_pass)"
+  },
+  {
+    "key": "c4cc66dbf3",
+    "src": "— in nginx it does not inherit the directory's directives"
+  },
+  {
+    "key": "9e4435a088",
+    "src": "“${…}” has no “:” — a RewriteMap reference is written as ${name:key}"
+  },
+  {
+    "key": "05a9b48450",
+    "src": "“||” (or a negated “\u0026\u0026”) cannot be reduced to one set of conditions"
   }
 ]

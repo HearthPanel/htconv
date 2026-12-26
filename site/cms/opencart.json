@@ -8,7 +8,7 @@
     "version": "4.1.0.4",
     "license": "GPL-3.0-only"
   },
-  "short": "location / {\n    try_files $uri $uri/ @opencart;\n}\n\nlocation @opencart {\n    rewrite ^/(.+)$ /index.php?_route_=$1 last;\n}\n\nlocation ~* \\.(?:ico|gif|jpe?g|png|webp|js|css|svg)$ {\n    try_files $uri =404;\n}\n\nlocation ^~ /system/storage/ {\n    deny all;\n}\n\nlocation ~* \\.(?:tpl|twig|ini|log)$ {\n    deny all;\n}\n\nlocation ~* (?<!robots)\\.txt$ {\n    deny all;\n}\n",
+  "short": "location / {\n    try_files $uri $uri/ @opencart;\n}\n\nlocation @opencart {\n    rewrite ^/(.+)$ /index.php?_route_=$1 last;\n}\n\nlocation ~ /\\.ht {\n    deny all;\n}\n\nlocation ~* \\.(?:ico|gif|jpe?g|png|webp|js|css|svg)$ {\n    try_files $uri =404;\n}\n\nlocation ^~ /system/storage/ {\n    deny all;\n}\n\nlocation ~* \\.(?:tpl|twig|ini|log)$ {\n    deny all;\n}\n\nlocation ~* (?<!robots)\\.txt$ {\n    deny all;\n}\n",
   "text": {
     "en": {
       "title": "OpenCart .htaccess to nginx: SEO URL rules and a short config | htconv",
@@ -20,11 +20,11 @@
         "An address that is not an existing file or directory goes to <code>index.php?_route_=…</code> with the original query string kept; OpenCart looks the path up among its SEO keywords. Missing images, styles and scripts are excluded and get a plain 404 instead of a store page.",
         "Requests to <code>system/storage/</code> are rewritten to the store's “not found” page. The admin panel also suggests moving the storage directory out of the web root: after that the rule is only a safety net.",
         "<code>FilesMatch</code> closes <code>.tpl</code>, <code>.twig</code>, <code>.ini</code>, <code>.log</code> and every <code>.txt</code> except <code>robots.txt</code>. Key files of search engines in <code>.txt</code> (IndexNow, for example) are closed too, on Apache and in both nginx variants: allow them by name if you need them.",
-        "<code>RewriteBase /</code> means the store lives in the site root. In a subdirectory such as <code>/shop/</code> use <code>location /shop/</code> and <code>/shop/index.php?_route_=$1</code>, and capture only the part after <code>/shop/</code>.",
+        "<code>RewriteBase /</code> means the store lives in the site root. In a subdirectory such as <code>/shop/</code> use <code>location /shop/</code> and <code>/shop/index.php?_route_=$1</code>, and capture only the part after <code>/shop/</code>. The deny rule for the storage directory needs the prefix too: <code>location ^~ /shop/system/storage/</code>. Without it the directory with logs, sessions and backups stays open.",
         "The <code>ErrorDocument</code> lines and the <code>php_value</code> limits (upload size, post size, execution time) are commented out in the original and are not translated. On nginx set those limits in the PHP-FPM pool or <code>php.ini</code>, and the upload size also in <code>client_max_body_size</code>.",
         "This OpenCart 4 file has no rules for <code>sitemap.xml</code> or Google Base feeds, which older <code>.htaccess.txt</code> files had. If your file has them, paste it into the converter: they translate like any other rewrite."
       ],
-      "short": "A config written by hand: <code>try_files</code> with a named location replaces the <code>_route_</code> rule (nginx appends the original query string itself, as <code>QSA</code> does), the static location gives missing images a 404, and three locations repeat the closed paths and file types. It answers <code>system/storage/</code> with 403 instead of the store's “not found” page and does not add Apache's slash redirect for directories. <code>X-Content-Type-Options</code> is left out: add <code>add_header X-Content-Type-Options \"nosniff\" always;</code> at the <code>server</code> level if you want it.",
+      "short": "A config written by hand: <code>try_files</code> with a named location replaces the <code>_route_</code> rule (nginx appends the original query string itself, as <code>QSA</code> does), the static location gives missing images a 404, three locations repeat the closed paths and file types, and one closes <code>.ht*</code> files, which Apache closes in its own config. It answers <code>system/storage/</code> with 403 instead of the store's “not found” page and does not add Apache's slash redirect for directories. <code>X-Content-Type-Options</code> is left out: add <code>add_header X-Content-Type-Options \"nosniff\" always;</code> at the <code>server</code> level if you want it.",
       "faq": [
         [
           "Do I have to rename .htaccess.txt on nginx?",
@@ -36,7 +36,7 @@
         ],
         [
           "Where do I put these nginx rules?",
-          "Inside the <code>server { … }</code> block of the store, next to the location that passes <code>.php</code> to PHP-FPM. Check with <code>nginx -t</code> and reload nginx. On a hosting panel, use its field for extra nginx directives."
+          "Inside the <code>server { … }</code> block of the store, before the location that passes <code>.php</code> to PHP-FPM: of several regex locations nginx uses the first that matches, and in the PHP one the closed <code>.php</code> files would run. Check with <code>nginx -t</code> and reload nginx. On a hosting panel, use its field for extra nginx directives."
         ],
         [
           "Is system/storage safe on nginx?",
@@ -62,11 +62,11 @@
         "Адрес, для которого нет такого файла или каталога, уходит в <code>index.php?_route_=…</code> с сохранением строки запроса; путь OpenCart ищет среди своих SEO-адресов. Картинки, стили и скрипты исключены: если файла нет, отдаётся обычный 404, а не страница магазина.",
         "Запросы к <code>system/storage/</code> перенаправляются на страницу магазина «не найдено». Кроме того, админка предлагает вынести каталог storage за пределы корня сайта — тогда правило остаётся лишь подстраховкой.",
         "<code>FilesMatch</code> закрывает <code>.tpl</code>, <code>.twig</code>, <code>.ini</code>, <code>.log</code> и все <code>.txt</code>, кроме <code>robots.txt</code>. Файлы-ключи поисковиков в <code>.txt</code> (например, IndexNow) тоже закрыты — и на Apache, и в обоих вариантах для nginx: если они нужны, откройте их по имени.",
-        "<code>RewriteBase /</code> значит, что магазин стоит в корне сайта. В подкаталоге, например <code>/shop/</code>, нужны <code>location /shop/</code> и <code>/shop/index.php?_route_=$1</code>, причём в <code>$1</code> должна попадать только часть после <code>/shop/</code>.",
+        "<code>RewriteBase /</code> значит, что магазин стоит в корне сайта. В подкаталоге, например <code>/shop/</code>, нужны <code>location /shop/</code> и <code>/shop/index.php?_route_=$1</code>, причём в <code>$1</code> должна попадать только часть после <code>/shop/</code>. Префикс нужен и запрету каталога storage: <code>location ^~ /shop/system/storage/</code>. Без него каталог с журналами, сессиями и копиями останется открытым.",
         "Строки <code>ErrorDocument</code> и пределы <code>php_value</code> (размер загрузки и POST, время выполнения) в оригинале закомментированы и не переводятся. На nginx эти пределы задают в пуле PHP-FPM или в <code>php.ini</code>, а размер загрузки — ещё и в <code>client_max_body_size</code>.",
         "В этом файле OpenCart 4 нет правил для <code>sitemap.xml</code> и фидов Google Base, которые были в старых <code>.htaccess.txt</code>. Если в вашем файле они есть, вставьте его в конвертер: они переводятся как обычные перезаписи."
       ],
-      "short": "Конфиг, написанный вручную: <code>try_files</code> с именованным location заменяет правило с <code>_route_</code> (исходную строку запроса nginx добавляет сам, как <code>QSA</code>), location для статики отдаёт 404 на отсутствующие картинки, а три location повторяют закрытые пути и типы файлов. На <code>system/storage/</code> он отвечает 403, а не страницей «не найдено», и не добавляет редирект Apache с косой чертой для каталогов. <code>X-Content-Type-Options</code> в нём нет: если заголовок нужен, добавьте <code>add_header X-Content-Type-Options \"nosniff\" always;</code> на уровне <code>server</code>.",
+      "short": "Конфиг, написанный вручную: <code>try_files</code> с именованным location заменяет правило с <code>_route_</code> (исходную строку запроса nginx добавляет сам, как <code>QSA</code>), location для статики отдаёт 404 на отсутствующие картинки, три location повторяют закрытые пути и типы файлов, и ещё один закрывает файлы <code>.ht*</code>, которые Apache закрывает в своём конфиге. На <code>system/storage/</code> он отвечает 403, а не страницей «не найдено», и не добавляет редирект Apache с косой чертой для каталогов. <code>X-Content-Type-Options</code> в нём нет: если заголовок нужен, добавьте <code>add_header X-Content-Type-Options \"nosniff\" always;</code> на уровне <code>server</code>.",
       "faq": [
         [
           "Нужно ли переименовывать .htaccess.txt на nginx?",
@@ -78,7 +78,7 @@
         ],
         [
           "Куда вставлять эти правила nginx?",
-          "В блок <code>server { … }</code> магазина, рядом с location, который передаёт <code>.php</code> в PHP-FPM. Проверьте командой <code>nginx -t</code> и перезагрузите nginx. В панели хостинга — в её поле для дополнительных директив nginx."
+          "В блок <code>server { … }</code> магазина, перед location, который передаёт <code>.php</code> в PHP-FPM: из нескольких location с регулярками nginx берёт первый подходящий, и в PHP-location закрытые файлы <code>.php</code> выполнились бы. Проверьте командой <code>nginx -t</code> и перезагрузите nginx. В панели хостинга — в её поле для дополнительных директив nginx."
         ],
         [
           "Защищён ли system/storage на nginx?",

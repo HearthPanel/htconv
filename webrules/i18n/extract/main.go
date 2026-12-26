@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// Command extract writes the translation catalog of the core strings:
+// Command extract writes the translation catalog of the core strings, keeping the marks of the current one:
 //
 //	go run ./extract <source directory>… <messages.json>
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 
@@ -18,7 +19,14 @@ func main() {
 		os.Exit(2)
 	}
 	n := len(os.Args) - 1
-	msgs, err := catalog.Extract(os.Args[1:n]...)
+	var prev []catalog.Message
+	if raw, err := os.ReadFile(os.Args[n]); err == nil {
+		if err := json.Unmarshal(raw, &prev); err != nil {
+			fmt.Fprintln(os.Stderr, os.Args[n]+":", err)
+			os.Exit(1)
+		}
+	}
+	msgs, err := catalog.Extract(prev, os.Args[1:n]...)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
