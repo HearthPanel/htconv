@@ -1,6 +1,6 @@
 {
   "changelog.html": {
-    "hash": "c317d7d89d8f6fc8",
+    "hash": "5a21da81b609b79a",
     "date": "2026-12-30"
   },
   "cms.html": {
@@ -28,8 +28,8 @@
     "date": "2026-12-26"
   },
   "joomla-htaccess-to-nginx.html": {
-    "hash": "beccf05ffead44a8",
-    "date": "2026-12-26"
+    "hash": "4079a100414c34ea",
+    "date": "2026-12-30"
   },
   "laravel-htaccess-to-nginx.html": {
     "hash": "7c7807532576b7a6",
@@ -51,13 +51,21 @@
     "hash": "1c1a89c3cc7e91d7",
     "date": "2026-12-19"
   },
+  "news/htconv-0-4-1.html": {
+    "hash": "ca67747887a427e2",
+    "date": "2026-12-30"
+  },
+  "news/htconv-0-4-2.html": {
+    "hash": "900a9302e37af3f2",
+    "date": "2026-12-30"
+  },
   "news/htconv-0-4.html": {
     "hash": "c5b6e5a0ca9d4e56",
     "date": "2026-12-26"
   },
   "news/index.html": {
-    "hash": "dbcf9b8bc308f22b",
-    "date": "2026-12-26"
+    "hash": "b2951a69a4ada4b9",
+    "date": "2026-12-30"
   },
   "nextcloud-htaccess-to-nginx.html": {
     "hash": "692c2b46d22d8d43",
@@ -80,7 +88,7 @@
     "date": "2026-12-19"
   },
   "ru/changelog.html": {
-    "hash": "9ffbf8668a09edd0",
+    "hash": "6a94ccb41b8a32b0",
     "date": "2026-12-30"
   },
   "ru/cms.html": {
@@ -108,8 +116,8 @@
     "date": "2026-12-26"
   },
   "ru/joomla-htaccess-to-nginx.html": {
-    "hash": "1ae594fdd72ba3c6",
-    "date": "2026-12-26"
+    "hash": "5fcf4d20fa02f59f",
+    "date": "2026-12-30"
   },
   "ru/laravel-htaccess-to-nginx.html": {
     "hash": "b9427e6bd10612cd",
@@ -131,13 +139,21 @@
     "hash": "076957549389d20b",
     "date": "2026-12-19"
   },
+  "ru/news/htconv-0-4-1.html": {
+    "hash": "200f71c9da92d134",
+    "date": "2026-12-30"
+  },
+  "ru/news/htconv-0-4-2.html": {
+    "hash": "be76cd228a2a3dbe",
+    "date": "2026-12-30"
+  },
   "ru/news/htconv-0-4.html": {
     "hash": "091d897d68f0d8c5",
     "date": "2026-12-26"
   },
   "ru/news/index.html": {
-    "hash": "639e50dffe894c57",
-    "date": "2026-12-26"
+    "hash": "1ab2f55c576d4320",
+    "date": "2026-12-30"
   },
   "ru/nextcloud-htaccess-to-nginx.html": {
     "hash": "7ebdc676d34b34fd",

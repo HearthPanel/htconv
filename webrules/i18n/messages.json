@@ -88,6 +88,18 @@
     "src": "%s %s: Apache matches file extensions one at a time, so the double \"%s\" matches no file — the line does nothing"
   },
   {
+    "key": "a349c110dc",
+    "src": "%s %s: files of every type could be run as PHP here: nginx runs only .php — if other files contain PHP code, it will be shown to visitors"
+  },
+  {
+    "key": "ba091843b4",
+    "src": "%s %s: requests for %s went to an application: in nginx they are closed (403) so that the text of a file is not shown; add a location with proxy_pass for them"
+  },
+  {
+    "key": "4dd297aea4",
+    "src": "%s %s: requests went to an application: add a location with proxy_pass for them, without it nginx looks for files"
+  },
+  {
     "key": "92687e23c4",
     "src": "%s DEFLATE in subdirectory %s: nginx sets gzip per location; move it manually"
   },
@@ -1600,6 +1612,10 @@
     "key": "cd03bd0c4c",
     "src": "fastcgi_param SCRIPT_FILENAME $realpath_root$fastcgi_script_name;",
     "mark": "skip"
+  },
+  {
+    "key": "28ea2bf3d3",
+    "src": "file %s was run as PHP: in nginx it is closed (403) so that its source code is not shown; set up PHP for it on the new server"
   },
   {
     "key": "16e3898139",

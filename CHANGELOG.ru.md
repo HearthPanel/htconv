@@ -7,6 +7,17 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), проект следует
 [семантическому версионированию](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+## [0.4.2] - 2026-12-30
+
+### Исправлено
+
+- Файлы, которые `SetHandler` или `ForceType` внутри `<Files>` или `<FilesMatch>` выполняли как PHP, например `.inc` или скрипт без расширения, в nginx
+  закрыты (403), как уже было с `AddHandler`: раньше nginx отдавал их исходный код. Так же закрыты файлы, запросы к которым
+  `SetHandler "proxy:http://…"` передавал приложению; заметка просит добавить для них свой `location`.
+- Цель `RewriteRule` с экранированными знаками, как их пишет cPanel (`https\:\/\/example\.com\/a\?b\=1`), ведёт на тот же адрес, что и в Apache.
+
 ## [0.4.1] - 2026-12-30
 
 ### Добавлено
@@ -312,7 +323,8 @@
 - Командная строка `htconv convert` для Linux, macOS и Windows (amd64, arm64).
 - Сайт <https://htconv.dev> с конвертером на WebAssembly и его офлайн-версия.
 
-[Unreleased]: https://github.com/HearthPanel/htconv/compare/v0.4.1...HEAD
+[Unreleased]: https://github.com/HearthPanel/htconv/compare/v0.4.2...HEAD
+[0.4.2]: https://github.com/HearthPanel/htconv/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/HearthPanel/htconv/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/HearthPanel/htconv/compare/v0.3.2...v0.4.0
 [0.3.2]: https://github.com/HearthPanel/htconv/compare/v0.3.1...v0.3.2

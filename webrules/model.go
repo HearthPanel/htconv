@@ -980,6 +980,7 @@ func (d *Dir) load(ds []Directive, files string, filesRegex bool, pending *[]Con
 			d.EnvIfs = append(d.EnvIfs, EnvIf{Line: x.Line, Attr: "User-Agent", Regex: x.Args[0], NC: name == "browsermatchnocase", Sets: x.Args[1:], Files: files, FilesRe: filesRegex})
 		case name == "addoutputfilterbytype" || name == "setoutputfilter" || strings.HasPrefix(name, "deflate"):
 			d.note(x.Line, "%s: response compression is enabled on the target server", x.Name)
+		case (name == "sethandler" || name == "forcetype") && len(x.Args) == 1 && d.phpFiles(x, files, filesRegex):
 		case name == "addtype" || name == "addhandler" || name == "sethandler" || name == "forcetype" || name == "removehandler":
 			hint := ""
 			for _, a := range x.Args[min(1, len(x.Args)):] {
@@ -1098,7 +1099,7 @@ func parseRule(x Directive) (Rule, error) {
 	if len(x.Args) < 2 || len(x.Args) > 3 {
 		return Rule{}, fmt.Errorf("cannot parse RewriteRule")
 	}
-	r := Rule{Line: x.Line, Pattern: x.Args[0], Subst: x.Args[1]}
+	r := Rule{Line: x.Line, Pattern: x.Args[0], Subst: plainSubst(x.Args[1])}
 	if strings.HasPrefix(r.Pattern, "!") {
 		r.Negate, r.Pattern = true, r.Pattern[1:]
 	}
@@ -1162,6 +1163,25 @@ func parseRule(x Directive) (Rule, error) {
 		}
 	}
 	return r, nil
+}
+
+// plainSubst drops the backslashes that change nothing in the target of a RewriteRule: cPanel writes its redirects as https\:\/\/example\.com\/a\?b\=1.
+// Apache drops them before it looks for a scheme and for the query string.
+func plainSubst(s string) string {
+	if s == `\-` || !strings.Contains(s, `\`) {
+		return s
+	}
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\\' && i+1 < len(s) {
+			if strings.IndexByte(":/.-_~,;=@+!&'()*?", s[i+1]) < 0 {
+				b.WriteByte(s[i])
+			}
+			i++
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
 }
 
 func parseRedirect(x Directive) (Redirect, error) {

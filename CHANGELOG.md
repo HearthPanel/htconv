@@ -7,6 +7,17 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+## [0.4.2] - 2026-12-30
+
+### Fixed
+
+- Files that `SetHandler` or `ForceType` inside `<Files>` or `<FilesMatch>` ran as PHP, for example `.inc` or a script without an extension, are
+  closed in nginx (403), as those of `AddHandler` already were: nginx sent their source code. The same goes for files whose
+  requests `SetHandler "proxy:http://…"` passed to an application; the note asks for a `location` of their own.
+- A target of `RewriteRule` with escaped signs, as cPanel writes them (`https\:\/\/example\.com\/a\?b\=1`), leads to the same address as in Apache.
+
 ## [0.4.1] - 2026-12-30
 
 ### Added
@@ -303,7 +314,8 @@ First public release.
 - `htconv convert` command line for Linux, macOS and Windows (amd64, arm64).
 - Website <https://htconv.dev> with the converter in WebAssembly, and its offline version.
 
-[Unreleased]: https://github.com/HearthPanel/htconv/compare/v0.4.1...HEAD
+[Unreleased]: https://github.com/HearthPanel/htconv/compare/v0.4.2...HEAD
+[0.4.2]: https://github.com/HearthPanel/htconv/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/HearthPanel/htconv/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/HearthPanel/htconv/compare/v0.3.2...v0.4.0
 [0.3.2]: https://github.com/HearthPanel/htconv/compare/v0.3.1...v0.3.2
