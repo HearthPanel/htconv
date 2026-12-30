@@ -36,7 +36,8 @@ then open http://127.0.0.1:8000/ (Russian: `/ru/`). The archive has its own READ
 
 ## Configuration
 
-`support.json` — donation links, the HearthPanel link and the repository link (`source`). An empty `url` hides a link.
+`support.json` — donation links (an empty `url` hides a link), the "Our projects" block (`projects`) and the
+repository link (`source`).
 
 ## License
 

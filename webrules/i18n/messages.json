@@ -181,6 +181,10 @@
     "src": "%s: in mod_deflate this is set by the server, not converted into .htaccess"
   },
   {
+    "key": "9bf8fa45cb",
+    "src": "%s: nginx does not accept types longer than %d characters here — left out: %s"
+  },
+  {
     "key": "8d98667173",
     "src": "%s: placed in an \u003cIf\u003e of the root file instead of the directory's .htaccess — %s"
   },

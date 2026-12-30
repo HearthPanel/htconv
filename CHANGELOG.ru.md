@@ -7,7 +7,20 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), проект следует
 [семантическому версионированию](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.4.1] - 2026-12-30
+
+### Добавлено
+
+- У страницы изменений своя лента (Atom, `changelog.xml`), в ней каждый выпуск.
+- Командная строка: с `--json` список `denied` называет места, которые правила закрывают для всех или для всех, кроме некоторых
+  адресов.
+
+### Исправлено
+
+- `AddOutputFilterByType DEFLATE` и `AddCharset` с типом MIME длиннее 46 знаков, например с типом презентаций OpenDocument:
+  nginx не принимал всю конфигурацию. Такие типы пропускаются, их называет примечание.
+- Даты страниц в `sitemap.xml` сайта снова соответствуют страницам.
+- Вступление к выпуску на странице изменений больше не рвётся на отдельные строки.
 
 ## [0.4.0] - 2026-12-26
 
@@ -299,7 +312,8 @@
 - Командная строка `htconv convert` для Linux, macOS и Windows (amd64, arm64).
 - Сайт <https://htconv.dev> с конвертером на WebAssembly и его офлайн-версия.
 
-[Unreleased]: https://github.com/HearthPanel/htconv/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/HearthPanel/htconv/compare/v0.4.1...HEAD
+[0.4.1]: https://github.com/HearthPanel/htconv/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/HearthPanel/htconv/compare/v0.3.2...v0.4.0
 [0.3.2]: https://github.com/HearthPanel/htconv/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/HearthPanel/htconv/compare/v0.3.0...v0.3.1

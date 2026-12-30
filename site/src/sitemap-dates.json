@@ -1,14 +1,14 @@
 {
   "changelog.html": {
-    "hash": "03aae86d22597de6",
-    "date": "2026-12-26"
+    "hash": "c317d7d89d8f6fc8",
+    "date": "2026-12-30"
   },
   "cms.html": {
     "hash": "bd8f160f344a75e0",
     "date": "2026-12-19"
   },
   "dokuwiki-htaccess-to-nginx.html": {
-    "hash": "19e1959125aaec05",
+    "hash": "62d4ee06f07f5cb6",
     "date": "2026-12-26"
   },
   "drupal-htaccess-to-nginx.html": {
@@ -16,7 +16,7 @@
     "date": "2026-12-26"
   },
   "grav-htaccess-to-nginx.html": {
-    "hash": "fd5bc0ff243aa1ed",
+    "hash": "afaebdd427b7687d",
     "date": "2026-12-26"
   },
   "how-it-works.html": {
@@ -28,7 +28,7 @@
     "date": "2026-12-26"
   },
   "joomla-htaccess-to-nginx.html": {
-    "hash": "dd870498a587e0bb",
+    "hash": "beccf05ffead44a8",
     "date": "2026-12-26"
   },
   "laravel-htaccess-to-nginx.html": {
@@ -36,7 +36,7 @@
     "date": "2026-12-26"
   },
   "magento-htaccess-to-nginx.html": {
-    "hash": "b5a7abdeaf281c25",
+    "hash": "d6550d5d169bc203",
     "date": "2026-12-26"
   },
   "news/htconv-0-3-1.html": {
@@ -60,19 +60,19 @@
     "date": "2026-12-26"
   },
   "nextcloud-htaccess-to-nginx.html": {
-    "hash": "0829660ac39b359e",
+    "hash": "692c2b46d22d8d43",
     "date": "2026-12-26"
   },
   "opencart-htaccess-to-nginx.html": {
-    "hash": "2523e6fe86bfff02",
+    "hash": "e8a0003a9647484f",
     "date": "2026-12-26"
   },
   "phpbb-htaccess-to-nginx.html": {
-    "hash": "0d2e4524070f4b4c",
+    "hash": "6efc63955d32d337",
     "date": "2026-12-26"
   },
   "prestashop-htaccess-to-nginx.html": {
-    "hash": "5dabe587451266da",
+    "hash": "045d9a1e873e1cea",
     "date": "2026-12-26"
   },
   "privacy.html": {
@@ -80,15 +80,15 @@
     "date": "2026-12-19"
   },
   "ru/changelog.html": {
-    "hash": "1476b906e8da9ad6",
-    "date": "2026-12-26"
+    "hash": "9ffbf8668a09edd0",
+    "date": "2026-12-30"
   },
   "ru/cms.html": {
     "hash": "3074c38f61305aa3",
     "date": "2026-12-19"
   },
   "ru/dokuwiki-htaccess-to-nginx.html": {
-    "hash": "4718b0a4fad1a550",
+    "hash": "1fdccfd33898c106",
     "date": "2026-12-26"
   },
   "ru/drupal-htaccess-to-nginx.html": {
@@ -96,7 +96,7 @@
     "date": "2026-12-26"
   },
   "ru/grav-htaccess-to-nginx.html": {
-    "hash": "2f81f337a6bb0c8b",
+    "hash": "9e0d4f964132d467",
     "date": "2026-12-26"
   },
   "ru/how-it-works.html": {
@@ -108,7 +108,7 @@
     "date": "2026-12-26"
   },
   "ru/joomla-htaccess-to-nginx.html": {
-    "hash": "07dd4d8fd9de19dd",
+    "hash": "1ae594fdd72ba3c6",
     "date": "2026-12-26"
   },
   "ru/laravel-htaccess-to-nginx.html": {
@@ -116,7 +116,7 @@
     "date": "2026-12-26"
   },
   "ru/magento-htaccess-to-nginx.html": {
-    "hash": "28d5c7302a0e10fd",
+    "hash": "11b1a604faf9aa8e",
     "date": "2026-12-26"
   },
   "ru/news/htconv-0-3-1.html": {
@@ -140,19 +140,19 @@
     "date": "2026-12-26"
   },
   "ru/nextcloud-htaccess-to-nginx.html": {
-    "hash": "35c927c5b8c00f27",
+    "hash": "7ebdc676d34b34fd",
     "date": "2026-12-26"
   },
   "ru/opencart-htaccess-to-nginx.html": {
-    "hash": "077ce96c913954a4",
+    "hash": "e10d436ec09ca1d5",
     "date": "2026-12-26"
   },
   "ru/phpbb-htaccess-to-nginx.html": {
-    "hash": "09be50d9876f1dcd",
+    "hash": "57b8b2a6adda5f9b",
     "date": "2026-12-26"
   },
   "ru/prestashop-htaccess-to-nginx.html": {
-    "hash": "d938d8b7f1bc0693",
+    "hash": "e8a09e40f553c982",
     "date": "2026-12-26"
   },
   "ru/privacy.html": {
@@ -160,7 +160,7 @@
     "date": "2026-12-19"
   },
   "ru/shopware-htaccess-to-nginx.html": {
-    "hash": "9555175069fbb732",
+    "hash": "9be427b2d38a9603",
     "date": "2026-12-26"
   },
   "ru/supported.html": {
@@ -168,7 +168,7 @@
     "date": "2026-12-19"
   },
   "ru/typo3-htaccess-to-nginx.html": {
-    "hash": "d0e83693df6e7768",
+    "hash": "4aad75a11d01dd2a",
     "date": "2026-12-26"
   },
   "ru/wordpress-htaccess-to-nginx.html": {
@@ -176,7 +176,7 @@
     "date": "2026-12-26"
   },
   "shopware-htaccess-to-nginx.html": {
-    "hash": "071958bc4f9d0fe5",
+    "hash": "b0f170077ed27e36",
     "date": "2026-12-26"
   },
   "supported.html": {
@@ -184,7 +184,7 @@
     "date": "2026-12-19"
   },
   "typo3-htaccess-to-nginx.html": {
-    "hash": "99dd910a3ae3d51a",
+    "hash": "7035ed586cbfb48a",
     "date": "2026-12-26"
   },
   "wordpress-htaccess-to-nginx.html": {

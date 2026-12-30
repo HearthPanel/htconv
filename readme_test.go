@@ -29,8 +29,11 @@ var (
 	ruTarget   = regexp.MustCompile(`\.ru\.md\b`)
 )
 
-// sameTarget maps a link of the Russian file to the one of the original: X.ru.md stands for X.md.
-func sameTarget(target string) string { return ruTarget.ReplaceAllString(target, ".md") }
+// sameTarget maps a link of the Russian file to the one of the original: X.ru.md stands for X.md, and
+// hearthpanel.ru for hearthpanel.com.
+func sameTarget(target string) string {
+	return strings.Replace(ruTarget.ReplaceAllString(target, ".md"), "https://hearthpanel.ru/", "https://hearthpanel.com/", 1)
+}
 
 func parseReadme(t *testing.T, name string) readme {
 	t.Helper()

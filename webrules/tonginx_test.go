@@ -1239,6 +1239,24 @@ func TestChainWithoutLast(t *testing.T) {
 	has(t, r, `{ rewrite "^/(.*)$" "/public/$1"; }`+"\n# access by the new address\n")
 }
 
+// A type longer than nginx's fixed hash bucket is left out with a note: with it nginx refuses the whole configuration.
+func TestLongTypesLeftOut(t *testing.T) {
+	fits := "application/" + strings.Repeat("a", 34)
+	long := "application/vnd.oasis.opendocument.presentation"
+	r := conv(t, Options{}, "/", "AddOutputFilterByType DEFLATE text/css "+fits+" "+long)
+	has(t, r, "gzip_types text/css "+fits+";")
+	hasNote(t, r, "left out: "+long)
+	r = conv(t, Options{}, "/", "AddOutputFilterByType DEFLATE "+long)
+	has(t, r, "gzip on;")
+	if strings.Contains(r.Text, "gzip_types") {
+		t.Errorf("unexpected gzip_types: %s", r.Text)
+	}
+	doc := "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+	r = conv(t, Options{}, "/", "AddType "+doc+" docx\nAddCharset utf-8 .css .docx")
+	has(t, r, "charset_types text/css;")
+	hasNote(t, r, "left out: "+doc)
+}
+
 // SetOutputFilter DEFLATE compresses every type: gzip_types *.
 func TestSetOutputFilterDeflate(t *testing.T) {
 	r := conv(t, Options{}, "/", "<IfModule mod_deflate.c>\nSetOutputFilter DEFLATE\n</IfModule>")

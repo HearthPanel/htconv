@@ -7,7 +7,19 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.4.1] - 2026-12-30
+
+### Added
+
+- The changelog page has a feed of its own (Atom, `changelog.xml`) with every release.
+- Command line: with `--json`, the list `denied` names the places the rules close to everyone or to all but some addresses.
+
+### Fixed
+
+- `AddOutputFilterByType DEFLATE` and `AddCharset` with a MIME type longer than 46 characters, for example the one of OpenDocument
+  presentations: nginx refused the whole configuration. Such types are left out, and a note names them.
+- The dates of the pages in the website's `sitemap.xml` match the pages again.
+- The introduction to a release on the changelog page is no longer cut into separate lines.
 
 ## [0.4.0] - 2026-12-26
 
@@ -291,7 +303,8 @@ First public release.
 - `htconv convert` command line for Linux, macOS and Windows (amd64, arm64).
 - Website <https://htconv.dev> with the converter in WebAssembly, and its offline version.
 
-[Unreleased]: https://github.com/HearthPanel/htconv/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/HearthPanel/htconv/compare/v0.4.1...HEAD
+[0.4.1]: https://github.com/HearthPanel/htconv/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/HearthPanel/htconv/compare/v0.3.2...v0.4.0
 [0.3.2]: https://github.com/HearthPanel/htconv/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/HearthPanel/htconv/compare/v0.3.0...v0.3.1

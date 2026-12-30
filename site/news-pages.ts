@@ -216,6 +216,37 @@ export function newsPageHtml(p: NewsPost, lang: string, need: Need): string {
   ].join('\n')
 }
 
+export interface AtomFeed {
+  lang: string
+  title: string
+  subtitle: string
+  /** Address of the feed itself and of the page it follows. */
+  self: string
+  page: string
+  icon: string
+  updated: string
+  entries: string[]
+}
+
+/** The frame of an Atom feed; entries are ready <entry> elements. */
+export function atomFeed(f: AtomFeed): string {
+  return [
+    '<?xml version="1.0" encoding="utf-8"?>',
+    `<feed xmlns="http://www.w3.org/2005/Atom" xml:lang="${f.lang}">`,
+    `  <title>${esc(f.title)}</title>`,
+    `  <subtitle>${esc(f.subtitle)}</subtitle>`,
+    `  <link rel="self" type="application/atom+xml" href="${attr(f.self)}"/>`,
+    `  <link rel="alternate" type="text/html" href="${attr(f.page)}"/>`,
+    `  <id>${esc(f.page)}</id>`,
+    `  <updated>${f.updated}</updated>`,
+    '  <author><name>HearthPanel</name></author>',
+    `  <icon>${esc(f.icon)}</icon>`,
+    ...f.entries,
+    '</feed>',
+    '',
+  ].join('\n')
+}
+
 /**
  * Atom feed of a language. site: the address of the language's root (https://htconv.dev/ru/), icon: the site's icon,
  * day: <updated> of an entry without a date (a draft in preview).
@@ -240,21 +271,7 @@ export function newsFeed(posts: NewsPost[], lang: string, need: Need, site: stri
       '  </entry>',
     ].filter(Boolean).join('\n')
   })
-  return [
-    '<?xml version="1.0" encoding="utf-8"?>',
-    `<feed xmlns="http://www.w3.org/2005/Atom" xml:lang="${lang}">`,
-    `  <title>${esc(need('news.feed.title'))}</title>`,
-    `  <subtitle>${esc(need('meta.desc.news'))}</subtitle>`,
-    `  <link rel="self" type="application/atom+xml" href="${attr(`${list}feed.xml`)}"/>`,
-    `  <link rel="alternate" type="text/html" href="${attr(list)}"/>`,
-    `  <id>${esc(list)}</id>`,
-    `  <updated>${updated}</updated>`,
-    '  <author><name>HearthPanel</name></author>',
-    `  <icon>${esc(icon)}</icon>`,
-    ...entries,
-    '</feed>',
-    '',
-  ].join('\n')
+  return atomFeed({ lang, title: need('news.feed.title'), subtitle: need('meta.desc.news'), self: `${list}feed.xml`, page: list, icon, updated, entries })
 }
 
 /**

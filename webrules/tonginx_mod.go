@@ -912,6 +912,27 @@ func (g *gen) charsetInfo() (string, []string) {
 
 var extRe = regexp.MustCompile(`^[a-z0-9_+-]+$`)
 
+// typeHashMax is the longest MIME type that gzip_types and charset_types take. nginx puts these lists into a hash whose
+// bucket size is 64 and has no directive to raise it: one longer type and nginx refuses the whole configuration (checked
+// on nginx: 46 characters pass, 47 do not).
+const typeHashMax = 46
+
+// fitTypes leaves out the types that nginx cannot take in the directive and names them in a note.
+func (g *gen) fitTypes(types []string, file string, at int, directive string) []string {
+	var fit, long []string
+	for _, t := range types {
+		if len(t) > typeHashMax {
+			long = append(long, t)
+		} else {
+			fit = append(fit, t)
+		}
+	}
+	if len(long) > 0 {
+		g.note(file, at, "%s: nginx does not accept types longer than %d characters here — left out: %s", directive, typeHashMax, strings.Join(long, ", "))
+	}
+	return fit
+}
+
 // charset turns the root's AddDefaultCharset and AddCharset into charset and charset_types. In Apache AddDefaultCharset
 // is only for text/plain and text/html, AddCharset goes by file extension; nginx adds the charset by response type.
 func (g *gen) charset(d *Dir) {
@@ -945,6 +966,7 @@ func (g *gen) charset(d *Dir) {
 	if cs == "" {
 		return
 	}
+	types = g.fitTypes(types, d.File, at, "charset_types")
 	g.from(d.File, at)
 	g.line("charset %s;", word(cs))
 	if len(types) > 0 {
@@ -979,6 +1001,7 @@ func (g *gen) deflate(d *Dir) {
 			}
 		}
 	}
+	types = g.fitTypes(types, d.File, d.Deflate[0].Line, "gzip_types")
 	g.from(d.File, d.Deflate[0].Line)
 	g.line("gzip on;")
 	g.line("gzip_vary on;")

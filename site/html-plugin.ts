@@ -12,7 +12,7 @@ import type { ConvertResult } from './src/core/engine.ts'
 import { formatDates, pageHash, resolveDates, today, type DatesFile } from './src/sitemap-dates.ts'
 import { CMS_ID_RE, cmsEngine, cmsFile, cmsListHtml, cmsPageHtml, cmsRules, cmsText, convertCms, loadCms, plainText, type CmsPage } from './cms-pages.ts'
 import { examplesFor } from './src/core/examples.ts'
-import { changelogFile, changelogHtml, loadChangelog } from './changelog-pages.ts'
+import { CHANGELOG_FEED, changelogFeed, changelogFile, changelogHtml, loadChangelog } from './changelog-pages.ts'
 import { loadNews, nestLinks, newsFeed, newsFile, newsListHtml, newsPageHtml, newsStamp, newsText, NEWS_SLUG_RE, type NewsPost } from './news-pages.ts'
 import { attr, esc } from './html-escape.ts'
 
@@ -134,7 +134,8 @@ export function seoHead(page: string, lang: LangCode, dict: Record<string, strin
   const title = cms ? cmsText(cms, lang).title : post ? newsText(post, lang).title : need(`meta.title.${page}`)
   const desc = cms ? cmsText(cms, lang).desc : post ? newsText(post, lang).description : need(`meta.desc.${page}`)
   const image = `${ORIGIN}${cfg.base}og.png`
-  const feed = `${ORIGIN}${cfg.base}${lang === 'en' ? '' : `${lang}/`}news/feed.xml`
+  const site = `${ORIGIN}${cfg.base}${lang === 'en' ? '' : `${lang}/`}`
+  const feedLink = (title: string, file: string) => `<link rel="alternate" type="application/atom+xml" title="${attr(need(title))}" href="${site}${file}">`
   const c: SeoCtx = { lang, base: cfg.base, url, title, desc, image, need }
   const lines = [
     cfg.index
@@ -148,7 +149,8 @@ export function seoHead(page: string, lang: LangCode, dict: Record<string, strin
     `<link rel="icon" href="${cfg.base}favicon.svg" type="image/svg+xml">`,
     `<link rel="apple-touch-icon" href="${cfg.base}apple-touch-icon.png">`,
     `<link rel="manifest" href="${cfg.base}${lang === 'en' ? '' : `${lang}/`}manifest.webmanifest">`,
-    ...(page === 'news' || post ? [`<link rel="alternate" type="application/atom+xml" title="${attr(need('news.feed.title'))}" href="${feed}">`] : []),
+    ...(page === 'news' || post ? [feedLink('news.feed.title', 'news/feed.xml')] : []),
+    ...(page === 'changelog' ? [feedLink('changelog.feed.title', CHANGELOG_FEED)] : []),
   ]
   if (page === 'converter') lines.push(ldScript(converterLd(c, dict)))
   if (cms) lines.push(ldScript(cmsLd(c, cms)))
@@ -349,19 +351,26 @@ function pageOf(html: string): string {
   return page
 }
 
-type Support = { donate: { name: string; url: string; lang: string }[]; panel: string; source?: string }
+type Project = { id: string; name: string; url: { en: string } & Partial<Record<LangCode, string>>; source?: string }
+type Support = { donate: { name: string; url: string; lang: string }[]; projects: Project[]; source?: string }
 
-/** Support blocks from support.json: <!--@support:footer-->, <!--@support:report-->, <!--@support:panel-->,
+/** Support blocks from support.json: <!--@support:footer-->, <!--@support:report-->, <!--@support:projects-->,
  * <!--@support:source-->. Empty links are not output, without links the block is empty. The link of the page's own language goes first.
  * source is the repository address: while it is empty, "Source code: soon" is shown instead of a link. */
 export function supportHtml(kind: string, lang: LangCode, dict: Record<string, string>, cfg: Support = loadSupport()): string {
   const need = needer(dict)
-  const ext = (url: string, text: string) => `<a href="${attr(url)}" target="_blank" rel="noopener noreferrer">${esc(text)}</a>`
+  const ext = (url: string, text: string, label?: string) =>
+    `<a href="${attr(url)}" target="_blank" rel="noopener noreferrer"${label ? ` aria-label="${attr(label)}"` : ''}>${esc(text)}</a>`
   if (kind === 'source') {
     return cfg.source ? `<span>${esc(need('footer.source.link'))} ${ext(cfg.source, 'GitHub')}</span>` : `<span>${esc(need('footer.source'))}</span>`
   }
-  if (kind === 'panel') {
-    return cfg.panel ? `<p class="support-hp">${need('support.panel').replace(/\{link\}/g, ext(cfg.panel, 'HearthPanel'))}</p>` : ''
+  if (kind === 'projects') {
+    if (cfg.projects.length === 0) return ''
+    const items = cfg.projects.map((p) => {
+      const source = p.source ? ` · ${ext(p.source, 'GitHub', `${p.name}: GitHub`)}` : ''
+      return `<li>${ext(p.url[lang] ?? p.url.en, p.name)} — ${esc(need(`projects.${p.id}`))}${source}</li>`
+    })
+    return `<section class="projects" aria-labelledby="projects-h"><h2 id="projects-h">${esc(need('projects.title'))}</h2><ul>${items.join('')}</ul></section>`
   }
   const links = cfg.donate.filter((d) => d.url).sort((a, b) => Number(b.lang === lang) - Number(a.lang === lang))
   if (links.length === 0) return ''
@@ -406,7 +415,7 @@ export function localize(html: string, lang: LangCode, cfg: SeoConfig, dict = lo
   const page = pageOf(html)
   html = fillBlock(html, 'cms', () => cmsBlock(page, lang, dict))
   html = fillBlock(html, 'news', () => newsBlock(page, lang, dict, cfg))
-  html = fillBlock(html, 'changelog', () => changelogHtml(loadChangelog(lang), lang))
+  html = fillBlock(html, 'changelog', () => changelogHtml(loadChangelog(lang), lang, needer(dict)('changelog.feed')))
   html = fillI18n(html, dict)
   html = html.replace(/(<select id="lang" class="lang-select">)[\s\S]*?(<\/select>)/, (_, open: string, close: string) =>
     open + LANG_CODES.map((l) => `<option value="${l}"${l === lang ? ' selected' : ''}>${loadDict(l)['lang.name']}</option>`).join('') + close)
@@ -446,6 +455,12 @@ function newsBlock(page: string, lang: LangCode, dict: Record<string, string>, c
 export function newsPageSource(listHtml: string, slug: string): string {
   if (!NEWS_SLUG_RE.test(slug)) throw new Error(`news: bad slug "${slug}"`)
   return subPageSource(listHtml, 'news', slug)
+}
+
+/** Atom feed of a language for the releases of the changelog. */
+export function changelogFeedOf(lang: LangCode, cfg: SeoConfig): string {
+  const site = `${ORIGIN}${cfg.base}${lang === 'en' ? '' : `${lang}/`}`
+  return changelogFeed(loadChangelog(lang), lang, needer(loadDict(lang)), site, `${ORIGIN}${cfg.base}favicon.svg`)
 }
 
 /** Atom feed of a language for the build's entries. */
@@ -616,6 +631,10 @@ export function htmlPages(cfg: SeoConfig): Plugin {
         }
         const m = new RegExp(`^${cfg.base}(?:(${other.join('|')})/)?(.*)$`).exec(url)
         if (!m) return next()
+        if (m[2] === CHANGELOG_FEED) {
+          res.setHeader('Content-Type', 'application/atom+xml; charset=utf-8')
+          return res.end(changelogFeedOf((m[1] as LangCode | undefined) ?? 'en', cfg))
+        }
         const news = /^news\/(?:(?:index\.html)?|([a-z0-9-]+)\.html|(feed\.xml))$/.exec(m[2])
         const posts = newsFor(cfg)
         if (news && posts.length) {
@@ -675,6 +694,9 @@ export function htmlPages(cfg: SeoConfig): Plugin {
           const src = cmsPageSource(en, p.id)
           for (const lang of LANG_CODES) emit(`${lang === 'en' ? '' : `${lang}/`}${cmsFile(p.id)}`, localize(src, lang, cfg))
         }
+      }
+      for (const lang of LANG_CODES) {
+        this.emitFile({ type: 'asset', fileName: `${lang === 'en' ? '' : `${lang}/`}${CHANGELOG_FEED}`, source: changelogFeedOf(lang, cfg) })
       }
       const news = newsFor(cfg)
       if (newsHtml && news.length) {

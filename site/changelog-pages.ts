@@ -7,7 +7,7 @@
 
 import { existsSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { inlineMd, newsDate } from './news-pages.ts'
+import { atomFeed, inlineMd, newsDate } from './news-pages.ts'
 import { attr, esc } from './html-escape.ts'
 
 const root = import.meta.dirname
@@ -102,7 +102,11 @@ export function parseChangelog(src: string, name = 'changelog'): Changelog {
     } else if (/^\s/.test(line) && cont) {
       cont(line.trim())
     } else if (!section) {
-      // a paragraph of the release before its sections; the next lines of it continue it
+      // a paragraph of the release before its sections; its next lines, up to an empty one, continue it
+      if (cont) {
+        cont(line.trim())
+        continue
+      }
       const i = rel.intro.push(line.trim()) - 1
       cont = (s) => (rel.intro[i] += ` ${s}`)
     } else {
@@ -119,27 +123,59 @@ export function changeInline(s: string): string {
   return inlineMd(auto, (url) => (url.startsWith('/') || url.startsWith('#') ? url : `${REPO_FILES}${url}`))
 }
 
-/** The releases as HTML (inside <main>): what a visitor reads. Unreleased and empty releases are left out. */
-export function changelogHtml(log: Changelog, lang: string): string {
-  const out: string[] = []
-  for (const r of log.releases) {
-    const empty = !r.intro.length && !r.sections.some((s) => s.items.length)
-    if (empty || r.version === 'Unreleased') continue
-    const id = `v${r.version}`.replace(/[^A-Za-z0-9.-]/g, '-')
+/** What a visitor reads: Unreleased and empty releases are left out. */
+const shown = (log: Changelog) =>
+  log.releases.filter((r) => r.version !== 'Unreleased' && (r.intro.length || r.sections.some((s) => s.items.length)))
+
+const releaseId = (r: ChangeRelease) => `v${r.version}`.replace(/[^A-Za-z0-9.-]/g, '-')
+
+/** The text of a release without its heading. */
+function releaseBody(r: ChangeRelease): string[] {
+  const out = r.intro.map((p) => `<p>${changeInline(p)}</p>`)
+  for (const s of r.sections) {
+    if (!s.items.length) continue
+    out.push(`<h3>${esc(s.name)}</h3>`, '<ul>')
+    for (const it of s.items) {
+      const nested = it.children.length ? `\n<ul>\n${it.children.map((c) => `<li>${changeInline(c)}</li>`).join('\n')}\n</ul>\n` : ''
+      out.push(`<li>${changeInline(it.text)}${nested}</li>`)
+    }
+    out.push('</ul>')
+  }
+  return out
+}
+
+/** The releases as HTML (inside <main>), with the link to their feed above them. */
+export function changelogHtml(log: Changelog, lang: string, feed = ''): string {
+  const out = feed ? [`<p class="news-feed"><a href="${CHANGELOG_FEED}" type="application/atom+xml">${esc(feed)}</a></p>`] : []
+  for (const r of shown(log)) {
     const name = r.link ? `<a href="${attr(r.link)}" rel="noopener">${esc(r.version)}</a>` : esc(r.version)
     const date = r.date ? ` <time class="news-meta" datetime="${r.date}">${esc(newsDate(r.date, lang))}</time>` : ''
-    out.push(`<section class="release" id="${attr(id)}">`, `<h2>${name}${date}</h2>`)
-    for (const p of r.intro) out.push(`<p>${changeInline(p)}</p>`)
-    for (const s of r.sections) {
-      if (!s.items.length) continue
-      out.push(`<h3>${esc(s.name)}</h3>`, '<ul>')
-      for (const it of s.items) {
-        const nested = it.children.length ? `\n<ul>\n${it.children.map((c) => `<li>${changeInline(c)}</li>`).join('\n')}\n</ul>\n` : ''
-        out.push(`<li>${changeInline(it.text)}${nested}</li>`)
-      }
-      out.push('</ul>')
-    }
-    out.push('</section>')
+    out.push(`<section class="release" id="${attr(releaseId(r))}">`, `<h2>${name}${date}</h2>`, ...releaseBody(r), '</section>')
   }
   return out.join('\n')
+}
+
+/** The feed next to the changelog page: every release, also those without an entry in the news. */
+export const CHANGELOG_FEED = 'changelog.xml'
+
+/** Atom feed of a language. site: the address of the language's root. A release without a date is not out yet and is left out. */
+export function changelogFeed(log: Changelog, lang: string, need: (key: string) => string, site: string, icon: string): string {
+  const page = `${site}changelog.html`
+  const releases = shown(log).filter((r) => r.date)
+  const entries = releases.map((r) => {
+    const url = `${page}#${releaseId(r)}`
+    const time = `${r.date}T00:00:00Z`
+    return [
+      '  <entry>',
+      `    <title>htconv ${esc(r.version)}</title>`,
+      `    <link rel="alternate" type="text/html" href="${attr(url)}"/>`,
+      `    <id>${esc(url)}</id>`,
+      `    <published>${time}</published>`,
+      `    <updated>${time}</updated>`,
+      `    <content type="html">${esc(releaseBody(r).join('\n'))}</content>`,
+      '  </entry>',
+    ].join('\n')
+  })
+  const updated = `${releases.map((r) => r.date!).sort().at(-1) ?? '1970-01-01'}T00:00:00Z`
+  return atomFeed({ lang, title: need('changelog.feed.title'), subtitle: need('meta.desc.changelog'), self: `${site}${CHANGELOG_FEED}`, page, icon, updated, entries })
 }

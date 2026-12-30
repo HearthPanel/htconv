@@ -143,6 +143,7 @@ func Run(lang Lang, name string, args []string, stdin io.Reader, stdout, stderr 
 	fail := func(s string) { fmt.Fprintln(stderr, webrules.Printable(s)) }
 	var res webrules.Result
 	var places []webrules.ProtectedPlace
+	var closed []webrules.DeniedPlace
 	switch {
 	case *from == "apache" && *to == "nginx":
 		dirs, links, err := loadHtaccess(m, path, stdin)
@@ -154,7 +155,7 @@ func Run(lang Lang, name string, args []string, stdin io.Reader, stdout, stderr 
 		if code != 0 {
 			return code
 		}
-		places = webrules.ProtectedPlaces(dirs)
+		places, closed = webrules.ProtectedPlaces(dirs), webrules.DeniedPlaces(dirs)
 		res = webrules.ToNginx(dirs, webrules.Options{FrontController: *front, HeadersMore: *headersMore, NginxTarget: *target, PanelAuth: *panelAuth, OwnRoot: *ownRoot, PHPPass: *phpPass, Maps: maps})
 		for _, l := range links {
 			res.Notes = append(res.Notes, webrules.LinkNote(l))
@@ -217,19 +218,29 @@ func Run(lang Lang, name string, args []string, stdin io.Reader, stdout, stderr 
 			Files   string `json:"files,omitempty"`
 			Pattern bool   `json:"pattern,omitempty"`
 		}
+		// The places .htaccess closes to everyone or to all but some addresses; check is addresses the denial covers.
+		type denied struct {
+			place
+			Check []string `json:"check,omitempty"`
+		}
 		out := struct {
 			Text  string            `json:"text"`
 			Files map[string]string `json:"files,omitempty"`
 			Notes []note            `json:"notes"`
-			// Protected is absent when translating to .htaccess.
-			Protected *[]place `json:"protected,omitempty"`
+			// Protected and Denied are absent when translating to .htaccess.
+			Protected *[]place  `json:"protected,omitempty"`
+			Denied    *[]denied `json:"denied,omitempty"`
 		}{Text: res.Text, Files: res.Files, Notes: []note{}}
 		if *to == "nginx" {
 			ps := []place{}
 			for _, p := range places {
 				ps = append(ps, place{p.Path, p.Files, p.Pattern})
 			}
-			out.Protected = &ps
+			ds := []denied{}
+			for _, p := range closed {
+				ds = append(ds, denied{place{p.Path, p.Files, p.Pattern}, p.Check})
+			}
+			out.Protected, out.Denied = &ps, &ds
 		}
 		for _, n := range res.Notes {
 			out.Notes = append(out.Notes, note{n.File, n.Line, n.Text, n.Src})

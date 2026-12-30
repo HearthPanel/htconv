@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // The changelog page: CHANGELOG.md / CHANGELOG.ru.md parsed at build time, rendered, linked from the footer and the news.
 import { describe, expect, it } from 'vitest'
-import { changeInline, changelogHtml, loadChangelog, parseChangelog, REPO_FILES } from '../changelog-pages.ts'
+import { changelogFeed, changeInline, changelogHtml, loadChangelog, parseChangelog, REPO_FILES } from '../changelog-pages.ts'
 import { LANG_CODES, allPages, renderHtml } from '../html-plugin.ts'
 import { readFileSync } from 'node:fs'
 import { pageText } from './sitemap-dates.ts'
@@ -59,6 +59,11 @@ describe('changelog parsing', () => {
     ])
   })
 
+  it('the lines of an introduction are one paragraph up to an empty line', () => {
+    const intro = parseChangelog('## [1.0.0]\n\nOne line\nand its end.\n\nAnother.\n\n### Fixed\n\n- x\n').releases[0].intro
+    expect(intro).toEqual(['One line and its end.', 'Another.'])
+  })
+
   it('bad lines stop the build', () => {
     expect(() => parseChangelog('## [1.0.0] - soon\n')).toThrow(/bad date/)
     expect(() => parseChangelog('## 1.0.0\n')).toThrow(/bad release heading/)
@@ -83,6 +88,25 @@ describe('changelog parsing', () => {
     expect(changeInline('[README](README.md) <https://htconv.dev>')).toBe(
       `<a href="${REPO_FILES}README.md">README</a> <a href="https://htconv.dev" rel="noopener">https://htconv.dev</a>`,
     )
+  })
+})
+
+describe('the feed of releases', () => {
+  const need = (key: string) => key
+  const feed = (src: string) => changelogFeed(parseChangelog(src), 'en', need, 'https://htconv.dev/', 'https://htconv.dev/favicon.svg')
+
+  it('an entry per released version, newest first, linked to its place on the page', () => {
+    const xml = feed(sample)
+    expect(xml.match(/<entry>/g)).toHaveLength(parseChangelog(sample).releases.filter((r) => r.date).length)
+    expect(xml.indexOf('<title>htconv 1.1.0</title>')).toBeLessThan(xml.indexOf('<title>htconv 1.0.0</title>'))
+    expect(xml).toContain('<id>https://htconv.dev/changelog.html#v1.0.0</id>')
+    expect(xml).toContain('<link rel="self" type="application/atom+xml" href="https://htconv.dev/changelog.xml"/>')
+    expect(xml).toContain('&lt;p&gt;First public release.&lt;/p&gt;')
+    expect(xml).not.toContain('Unreleased')
+  })
+
+  it('a version that is not dated yet is not announced', () => {
+    expect(feed('## [2.0.0] - {{DATE}}\n\n### Fixed\n\n- soon\n\n' + sample.slice(sample.indexOf('## [1.1.0]')))).not.toContain('2.0.0')
   })
 })
 

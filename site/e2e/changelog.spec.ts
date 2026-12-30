@@ -32,6 +32,16 @@ for (const l of langs) {
       await expect(page.locator('.site-footer a', { hasText: l.name })).toHaveAttribute('href', 'changelog.html')
     })
 
+    test('the feed of releases is linked from the page', async ({ page, request }) => {
+      await page.goto(`./${l.dir}changelog.html`)
+      await expect(page.locator('link[type="application/atom+xml"]')).toHaveAttribute('href', `https://htconv.dev/preview/${l.dir}changelog.xml`)
+      await expect(page.locator('main a[type="application/atom+xml"]')).toHaveAttribute('href', 'changelog.xml')
+      const feed = await (await request.get(`./${l.dir}changelog.xml`)).text()
+      expect(feed).toContain(`<id>https://htconv.dev/preview/${l.dir}changelog.html#v0.4.0</id>`)
+      const parsed = await page.evaluate((x) => new DOMParser().parseFromString(x, 'application/xml').querySelector('parsererror')?.textContent ?? '', feed)
+      expect(parsed).toBe('')
+    })
+
     test('the news lead to the changelog', async ({ page }) => {
       await page.goto(`./${l.dir}news/`)
       const link = page.locator('.news-feed a', { hasText: l.name })

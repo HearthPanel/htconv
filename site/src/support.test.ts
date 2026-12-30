@@ -8,7 +8,10 @@ const cfg = {
     { name: 'Ko-fi', url: 'https://ko-fi.com/example', lang: 'en' },
     { name: 'Boosty', url: 'https://boosty.to/example', lang: 'ru' },
   ],
-  panel: 'https://example.org/hearth',
+  projects: [
+    { id: 'migrate', name: 'hp-migrate', url: { en: 'https://example.org/m/', ru: 'https://example.net/m/' }, source: 'https://example.org/src' },
+    { id: 'panel', name: 'HearthPanel', url: { en: 'https://example.org/hearth' } },
+  ],
 }
 
 describe('support links', () => {
@@ -24,18 +27,37 @@ describe('support links', () => {
     const html = supportHtml('report', 'en', loadDict('en'), cfg)
     expect(html).toMatch(/^<p id="support" class="support-line" hidden>/)
     expect(html).toContain('rel="noopener noreferrer"')
-    expect(supportHtml('panel', 'en', loadDict('en'), cfg)).toContain('<a href="https://example.org/hearth"')
+  })
+
+  it('our projects: the address and the description of the page language, English for a missing address', () => {
+    const en = supportHtml('projects', 'en', loadDict('en'), cfg)
+    const ru = supportHtml('projects', 'ru', loadDict('ru'), cfg)
+    expect(en).toContain('<a href="https://example.org/m/" target="_blank" rel="noopener noreferrer">hp-migrate</a> — moves websites between')
+    expect(en).toContain('<a href="https://example.org/src" target="_blank" rel="noopener noreferrer" aria-label="hp-migrate: GitHub">GitHub</a>')
+    expect(ru).toContain('href="https://example.net/m/"')
+    expect(ru).toContain('href="https://example.org/hearth"')
+    expect(ru.match(/GitHub<\/a>/g)).toHaveLength(1)
+  })
+
+  it('the text of How it works links to the same hp-migrate page as the block', () => {
+    // no such project in support.json: the text has no link either
+    const url = loadSupport().projects.find((p) => p.id === 'migrate')?.url
+    for (const lang of ['en', 'ru'] as const) {
+      const text = loadDict(lang)['how.origin.p']
+      if (url) expect(text).toContain(`href="${url[lang]}"`)
+      else expect(text).not.toContain('hp-migrate')
+    }
   })
 
   it('renders nothing without links', () => {
-    const empty = { donate: [{ name: 'Ko-fi', url: '', lang: 'en' }], panel: '' }
-    for (const kind of ['footer', 'report', 'panel']) expect(supportHtml(kind, 'en', loadDict('en'), empty)).toBe('')
+    const empty = { donate: [{ name: 'Ko-fi', url: '', lang: 'en' }], projects: [] }
+    for (const kind of ['footer', 'report', 'projects']) expect(supportHtml(kind, 'en', loadDict('en'), empty)).toBe('')
   })
 
   it('support.json is valid', () => {
     const s = loadSupport()
     expect(Array.isArray(s.donate)).toBe(true)
-    expect(typeof s.panel).toBe('string')
+    for (const p of s.projects) for (const u of [...Object.values(p.url), ...(p.source ? [p.source] : [])]) expect(u, p.id).toMatch(/^https:\/\/[^?#]+$/)
     for (const d of s.donate) if (d.url) expect(d.url, d.name).toMatch(/^https:\/\/[^?#]+$/)
   })
 
@@ -44,7 +66,7 @@ describe('support links', () => {
       { name: 'Ko-fi', url: 'https://ko-fi.com/example', lang: 'en' },
       { name: 'PayPal', url: 'https://paypal.me/example', lang: '' },
       { name: 'Boosty', url: '', lang: 'ru' },
-    ], panel: '' }
+    ], projects: [] }
     const en = supportHtml('footer', 'en', loadDict('en'), s)
     const ru = supportHtml('footer', 'ru', loadDict('ru'), s)
     for (const html of [en, ru]) {

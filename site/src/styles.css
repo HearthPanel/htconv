@@ -202,7 +202,11 @@ select option { color: var(--fg); background: var(--surface); }
 }
 .site-footer p { margin: 0.2em 0; }
 .site-footer a, .support-line a { color: var(--accent); }
-.site-footer .support-hp, .site-footer .support-footer { margin-bottom: 0.6em; }
+.site-footer .support-footer { margin-bottom: 0.6em; }
+.projects { max-width: 46rem; margin: 0 auto 1.2em; padding-top: 1.2em; border-top: 1px solid var(--line); }
+.projects h2 { margin: 0 0 0.4em; color: var(--fg); font-size: 0.95rem; }
+.projects ul { margin: 0; padding: 0; list-style: none; }
+.projects li { margin: 0.35em 0; }
 .support-line { margin: 0 0 8px; color: var(--muted); font-size: 0.9rem; }
 
 main { width: 100%; margin: 0 auto; padding: 8px 24px 32px; }
