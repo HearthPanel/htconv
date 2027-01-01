@@ -279,8 +279,8 @@ scripts/release.sh            # binaries → dist/
 
 ## Support the project
 
-If htconv saved you time, you can support its development via [Ko-fi](https://ko-fi.com/coderanton) or
-[PayPal](https://paypal.me/AntonCosencov).
+If htconv saved you time, you can support its development via [Ko-fi](https://ko-fi.com/coderanton),
+[PayPal](https://paypal.me/AntonCosencov) or [Boosty](https://boosty.to/coderanton).
 
 ## License
 

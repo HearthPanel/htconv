@@ -288,8 +288,8 @@ scripts/release.sh            # бинарники → dist/
 
 ## Поддержать проект
 
-Если htconv сэкономил вам время, его развитие можно поддержать через [Ko-fi](https://ko-fi.com/coderanton) или
-[PayPal](https://paypal.me/AntonCosencov).
+Если htconv сэкономил вам время, его развитие можно поддержать через [Boosty](https://boosty.to/coderanton),
+[Ko-fi](https://ko-fi.com/coderanton) или [PayPal](https://paypal.me/AntonCosencov).
 
 ## Лицензия
 
