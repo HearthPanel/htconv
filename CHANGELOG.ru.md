@@ -9,6 +9,18 @@
 
 ## [Unreleased]
 
+## [0.4.4] - 2027-01-01
+
+### Исправлено
+
+- Правила с очень большим регулярным выражением, например из сотен повторов вида `a{1000}` в одной строке, преобразуются быстро и без
+  лишней памяти. Само выражение переносится в nginx как есть.
+- Запреты из блока `<IfModule LiteSpeed>` больше не теряются: правила и перенаправления с ответом 403, 404 или 410 и ограничения
+  доступа переводятся, остальные строки блока — нет, об этом говорит заметка. Такой же отказ в блоке другого неизвестного модуля
+  не переводится, но теперь о нём есть заметка.
+- Блоки `<IfModule mod_access.c>` и `<IfModule mod_auth.c>` — модули времён Apache 1.3 и 2.0 — больше не закрывают папку: на нынешнем Apache
+  они не действуют. Если в таком блоке есть запрет, об этом говорит заметка.
+
 ## [0.4.3] - 2027-01-01
 
 ### Исправлено
@@ -332,7 +344,8 @@
 - Командная строка `htconv convert` для Linux, macOS и Windows (amd64, arm64).
 - Сайт <https://htconv.dev> с конвертером на WebAssembly и его офлайн-версия.
 
-[Unreleased]: https://github.com/HearthPanel/htconv/compare/v0.4.3...HEAD
+[Unreleased]: https://github.com/HearthPanel/htconv/compare/v0.4.4...HEAD
+[0.4.4]: https://github.com/HearthPanel/htconv/compare/v0.4.3...v0.4.4
 [0.4.3]: https://github.com/HearthPanel/htconv/compare/v0.4.2...v0.4.3
 [0.4.2]: https://github.com/HearthPanel/htconv/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/HearthPanel/htconv/compare/v0.4.0...v0.4.1

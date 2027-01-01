@@ -56,7 +56,7 @@ func ctMatch(k vkey) (func(string) bool, bool) {
 	if k.nc {
 		p = "(?i)" + p
 	}
-	re, err := regexp.Compile(p)
+	re, err := rxCompile(p)
 	if err != nil {
 		return nil, false
 	}

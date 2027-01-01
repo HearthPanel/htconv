@@ -1,6 +1,6 @@
 {
   "changelog.html": {
-    "hash": "c22078253b71b5d5",
+    "hash": "48ff07ae66b0f4b2",
     "date": "2027-01-01"
   },
   "cms.html": {
@@ -63,12 +63,16 @@
     "hash": "11c16cfad177a202",
     "date": "2027-01-01"
   },
+  "news/htconv-0-4-4.html": {
+    "hash": "fc75b796bb11b119",
+    "date": "2027-01-01"
+  },
   "news/htconv-0-4.html": {
     "hash": "0112d3f20b69f8da",
     "date": "2027-01-01"
   },
   "news/index.html": {
-    "hash": "df7196b8090adbd2",
+    "hash": "9b8ab3d67f30ee40",
     "date": "2027-01-01"
   },
   "nextcloud-htaccess-to-nginx.html": {
@@ -92,7 +96,7 @@
     "date": "2027-01-01"
   },
   "ru/changelog.html": {
-    "hash": "ec9cf2f04fba4ed4",
+    "hash": "b4a05d2e01b1c978",
     "date": "2027-01-01"
   },
   "ru/cms.html": {
@@ -155,12 +159,16 @@
     "hash": "a6aacb7714307307",
     "date": "2027-01-01"
   },
+  "ru/news/htconv-0-4-4.html": {
+    "hash": "95f0b5b31c3180a7",
+    "date": "2027-01-01"
+  },
   "ru/news/htconv-0-4.html": {
     "hash": "58b51fe61fe2243d",
     "date": "2027-01-01"
   },
   "ru/news/index.html": {
-    "hash": "b86ac0e33bc1430d",
+    "hash": "3d951778c847828a",
     "date": "2027-01-01"
   },
   "ru/nextcloud-htaccess-to-nginx.html": {

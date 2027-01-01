@@ -86,6 +86,8 @@ type Dir struct {
 	ifSeq   int
 	curAuth *IfAuth  // during parsing: password protection of the current <If> or <Files>
 	sec     *section // during parsing: Require / Order / Allow / Deny of the current section
+
+	litespeed int // during parsing: inside <IfModule LiteSpeed> whose denials alone are read
 }
 
 // ExtMap is a value and its file extensions (AddType, AddCharset) or response types (AddOutputFilterByType).
@@ -329,7 +331,7 @@ func ifVersion(args []string) (bool, error) {
 		op, v = "~", v[1:len(v)-1]
 	}
 	if op == "~" {
-		re, err := regexp.Compile(v)
+		re, err := rxCompile(v)
 		if err != nil {
 			return false, err
 		}
@@ -651,10 +653,26 @@ func (d *Dir) load(ds []Directive, files string, filesRegex bool, pending *[]Con
 				continue
 			}
 			m, neg := moduleName(x.Args[0])
-			if modules[m] != neg {
+			if ls := m == "litespeed" && d.litespeed > 0; ls && neg {
+				continue // inside a block that LiteSpeed alone reads
+			} else if modules[m] != neg || ls {
 				d.load(x.Block, files, filesRegex, pending)
-			} else if access, php := restricts(x.Block); access && !neg && !goneModules[m] {
+				continue
+			}
+			keep, found, denies, whole := denialsOf(x.Block)
+			if !neg && m == "litespeed" && found && whole {
+				// LiteSpeed reads this block and Apache passes it by. Which of the two the old server was is not known here, and
+				// a denial that is left out opens what was closed.
+				d.note(x.Line, "<IfModule %s>: LiteSpeed reads this block, so its denials are converted; the other lines of the block are not", x.Args[0])
+				d.litespeed++
+				d.load(keep, files, filesRegex, pending)
+				d.litespeed--
+				continue
+			}
+			if access, php := restricts(x.Block); access && !neg && !goneModules[m] {
 				d.lostAs(x, files, filesRegex, access, php) // the old server may have had the module
+			} else if (denies || access) && !neg { // a rule refuses an address, not the folder; a gone module closed nothing for long
+				d.note(x.Line, "%s restricts access and is not converted: the restriction does NOT work, move it manually", blockName(x))
 			} else if ps := phpSettings(x.Block); !neg && phpModule(m) && len(ps) > 0 {
 				ps = slices.DeleteFunc(ps, func(p string) bool { return engineOff(strings.Fields(p)) })
 				for _, y := range engineLines(x.Block) {

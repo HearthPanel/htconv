@@ -454,6 +454,10 @@
     "src": "\u003cIfModule %s\u003e skipped: it has no effect with PHP-FPM. If PHP ran as an Apache or LiteSpeed module on the old server, move these to the site's PHP settings: %s"
   },
   {
+    "key": "ebf36e4866",
+    "src": "\u003cIfModule %s\u003e: LiteSpeed reads this block, so its denials are converted; the other lines of the block are not"
+  },
+  {
     "key": "3aae826c82",
     "src": "\u003cIfModule mod_deflate.c\u003e",
     "mark": "skip"
@@ -2515,6 +2519,10 @@
   {
     "key": "de83e3a5ad",
     "src": "the refusal %s of this rule is lost: the requests it stopped now pass — close them by hand"
+  },
+  {
+    "key": "f9416798e8",
+    "src": "the regular expression is too large to try"
   },
   {
     "key": "97bf33e3d4",

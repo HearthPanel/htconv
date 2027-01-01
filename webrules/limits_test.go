@@ -4,6 +4,7 @@ package webrules
 
 import (
 	"fmt"
+	"regexp/syntax"
 	"runtime"
 	"strings"
 	"testing"
@@ -23,6 +24,7 @@ func TestToNginxLimits(t *testing.T) {
 	const on = "RewriteEngine On\n"
 	long := strings.Repeat("a", 8000)
 	pass := "AuthType Basic\nAuthUserFile /f\nRequire valid-user\nAuthName " + long + "\n"
+	wide := strings.Repeat("a{1000}", 1100) // a million steps in one expression
 	for name, c := range map[string]struct {
 		root, sub string
 		subs      int
@@ -49,6 +51,8 @@ func TestToNginxLimits(t *testing.T) {
 		"types × directories":  {"ExpiresActive On\n" + rep(38000, "ExpiresByType a#/b A1\n"), "ExpiresActive Off\n", 300},
 		"file conditions":      {on + rep(20000, "RewriteCond b !-f\n") + rep(19000, "RewriteCond a !-f\n") + rep(19000, "RewriteCond a !-d\n") + "RewriteRule a - [F]\n", "", 0},
 		"parentheses":          {rep(120, "Header set X-A 1 \"expr="+strings.Repeat("(", 3900)+"1"+strings.Repeat(")", 3900)+"\"\n"), "", 0},
+		"large expressions":    {on + rep(120, "RewriteRule ^x#"+wide+"$ - [F]\n") + rep(120, "RewriteCond %{REQUEST_URI} ^y#"+wide+"\nRewriteRule b /c# [L]\n"), on + "RewriteRule x - [F]\n", 3},
+		"large names of files": {rep(300, "<FilesMatch \"^x#"+wide+"$\">\nRequire all denied\n</FilesMatch>\n") + "<If \"%{CONTENT_TYPE} =~ m#^t" + wide + "#\">\nHeader set A b\n</If>\n", "Require all granted\n", 3},
 		"headers of a target":  {"<FilesMatch .>\n" + rep(40000, "Header set a# b\n") + "</FilesMatch>\n" + on + rep(2000, "RewriteRule ^r#$ /t# [L]\n"), "", 0},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -139,5 +143,54 @@ func TestUnparen(t *testing.T) {
 		if s := unparen(c[0]); s != c[1] {
 			t.Errorf("%q: %q", c[0], s)
 		}
+	}
+}
+
+// An expression is tried by the passes up to a size; a larger one is not built, and its rule is still converted.
+func TestLargeExpression(t *testing.T) {
+	for _, c := range []struct {
+		re    string
+		steps int // about
+		ok    bool
+	}{
+		{`^/(?:.*/)?wp-config\.php(?:/|$)`, 30, true},
+		{`\.(?i:jpe?g|png|gif|webp|avif|svg|ico|css|js|woff2?)$`, 60, true},
+		{`^[a-z0-9_-]{1,255}/[a-z0-9_-]{1,255}\.html$`, 1100, true},
+		{"(?i)" + strings.Repeat("bot|crawler|spider|", 400) + "x", 8000, true}, // a long list of names is not large
+		{strings.Repeat("a{1000}", 49), 49000, true},
+		{strings.Repeat("a{1000}", 51), 51000, false},
+		{strings.Repeat(`\pL{1000}`, 900), 900000, false},
+		{strings.Repeat("[^/]{1,1000}", 600), 600000, false},
+		{"(?:(?:a|b){30}){30}x{1000}" + strings.Repeat("(?:c{10}){100}", 60), 63000, false},
+	} {
+		tree, err := syntax.Parse(c.re, syntax.Perl)
+		if err != nil {
+			t.Fatal(err)
+		}
+		prog, err := syntax.Compile(tree.Simplify())
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The count is of the program Go builds, within a quarter.
+		if n := rxSteps(tree); n < len(prog.Inst)*3/4 || n > len(prog.Inst)*5/4+8 {
+			t.Errorf("%.40q: counted %d steps, the program has %d", c.re, n, len(prog.Inst))
+		}
+		re, err := rxCompile(c.re)
+		if c.ok != (err == nil) || c.ok != (re != nil) || !c.ok && err != errRxSize {
+			t.Errorf("%.40q: %v", c.re, err)
+		}
+		if _, again := rxCompile(c.re); again != err {
+			t.Errorf("%.40q: the second time %v", c.re, again)
+		}
+	}
+	// The rule with the large expression is converted all the same: nginx reads the expression itself.
+	big := strings.Repeat("a{1000}", 60)
+	ds, err := ParseApache("RewriteEngine On\nRewriteRule ^old/" + big + "$ - [F]\n<FilesMatch \"^" + big + "\\.bak$\">\nRequire all denied\n</FilesMatch>\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := ToNginx([]*Dir{LoadApache("/", ".htaccess", ds)}, Options{})
+	if strings.Count(r.Text, big) < 2 || strings.Count(r.Text, "return 403;") < 2 || r.Text == tooBigText {
+		t.Errorf("the rules with a large expression:\n%.600s", r.Text)
 	}
 }

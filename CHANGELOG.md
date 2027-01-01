@@ -9,6 +9,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.4.4] - 2027-01-01
+
+### Fixed
+
+- Rules with a very large regular expression, for example hundreds of repeats like `a{1000}` in one line, are converted quickly and
+  without extra memory. The expression itself goes to nginx as it is.
+- Denials inside an `<IfModule LiteSpeed>` block are no longer lost: rules and redirects that answer 403, 404 or 410 and access
+  restrictions are converted, the other lines of the block are not, and a note says so. The same refusal in a block of another
+  unknown module is not converted, but now a note tells about it.
+- The blocks `<IfModule mod_access.c>` and `<IfModule mod_auth.c>`, modules of the times of Apache 1.3 and 2.0, no longer close the folder:
+  they do nothing in the Apache of today. When such a block holds a denial, a note says so.
+
 ## [0.4.3] - 2027-01-01
 
 ### Fixed
@@ -323,7 +335,8 @@ First public release.
 - `htconv convert` command line for Linux, macOS and Windows (amd64, arm64).
 - Website <https://htconv.dev> with the converter in WebAssembly, and its offline version.
 
-[Unreleased]: https://github.com/HearthPanel/htconv/compare/v0.4.3...HEAD
+[Unreleased]: https://github.com/HearthPanel/htconv/compare/v0.4.4...HEAD
+[0.4.4]: https://github.com/HearthPanel/htconv/compare/v0.4.3...v0.4.4
 [0.4.3]: https://github.com/HearthPanel/htconv/compare/v0.4.2...v0.4.3
 [0.4.2]: https://github.com/HearthPanel/htconv/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/HearthPanel/htconv/compare/v0.4.0...v0.4.1

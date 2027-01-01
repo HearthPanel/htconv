@@ -348,7 +348,8 @@ func (d *Dir) closeSection() {
 }
 
 // goneModules are modules of Apache 1.3 and 2.0: no server that reads <RequireAll> has had them.
-var goneModules = map[string]bool{"mod_access": true, "mod_auth": true}
+// The names are those of moduleName.
+var goneModules = map[string]bool{"access": true, "auth": true}
 
 func (d *Dir) setNeed(n need) {
 	files, re := "", false
@@ -495,6 +496,62 @@ func restricts(ds []Directive) (access, php bool) {
 		}
 	}
 	return access, php
+}
+
+// denialsOf leaves of a block the lines that refuse visitors: the access directives, and the rewrite rules and redirects
+// that answer 4xx, with their conditions. found reports that a line of access stays (by its name: restricts tells
+// whether the lines refuse anybody), denies — such a rule or redirect. whole is false when a denial cannot stand
+// without the lines that are left out: a rule before it changes the address, ends the pass, skips rules or is chained
+// to it, or sets a variable its conditions read.
+func denialsOf(ds []Directive) (keep []Directive, found, denies, whole bool) {
+	whole = true
+	var conds []Directive
+	moved := false // a rule that is left out decides what the rules after it see
+	sets := false  // … or sets a variable they may read
+	for _, x := range ds {
+		switch n := strings.TrimPrefix(strings.ToLower(x.Name), "<"); {
+		case n == "rewriteengine" || n == "rewritebase":
+			keep = append(keep, x)
+		case n == "rewritecond":
+			conds = append(conds, x)
+		case n == "rewriterule":
+			r, err := parseRule(x)
+			switch {
+			case err == nil && (r.F.F || r.F.G || r.F.R/100 == 4):
+				if moved || r.F.Chain || r.F.Skip > 0 || sets && slices.ContainsFunc(conds, readsEnv) {
+					whole = false
+				}
+				keep, found, denies = append(append(keep, conds...), x), true, true
+			case err != nil || r.Subst != "-" || r.F.L || r.F.End || r.F.Chain || r.F.Skip > 0 || r.F.R > 0:
+				moved = true
+			case len(r.F.Env) > 0:
+				sets = true
+			}
+			conds = nil
+		case n == "redirect" || n == "redirectmatch":
+			if r, err := parseRedirect(x); err == nil && r.Status/100 == 4 {
+				keep, found, denies = append(keep, x), true, true
+			}
+		case strings.HasPrefix(x.Name, "<") && !strings.HasPrefix(n, "require") && !strings.HasPrefix(n, "limit"):
+			y := x
+			var any, sub, all bool
+			y.Block, any, sub, all = denialsOf(x.Block)
+			found, denies, whole = found || any, denies || sub, whole && all
+			// A branch of <If> stays even when it is empty: the branches after it depend on its condition.
+			if len(y.Block) > 0 || n == "if" || n == "elseif" || n == "else" {
+				keep = append(keep, y)
+			}
+		case strings.HasPrefix(x.Name, "<") || strings.HasPrefix(n, "require") || strings.HasPrefix(n, "auth") ||
+			slices.Contains([]string{"order", "allow", "deny", "satisfy", "sslrequiressl"}, n):
+			keep, found = append(keep, x), true
+		}
+	}
+	return keep, found, denies, whole
+}
+
+// readsEnv reports whether a condition of a rewrite rule reads a variable of the environment.
+func readsEnv(cond Directive) bool {
+	return slices.ContainsFunc(cond.Args, func(a string) bool { return strings.Contains(strings.ToUpper(a), "%{ENV:") })
 }
 
 // accessOnly reports whether a block has nothing but access rules: it can be repeated for every "||" alternative.
