@@ -9,6 +9,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.4.3] - 2027-01-01
+
+### Fixed
+
+- An `.htaccess` with deeply nested `<IfModule>` blocks of an unknown module is converted at once.
+- The line number in the notes on nginx directives is right after a line that ends with a backslash inside a word, too.
+- nginx directives are read the way nginx itself reads them. A word with `}` inside, such as `rewrite ^/a}b$ /c;`, no longer gives an error, and a
+  block right after `\$` does not run into the word. A text nginx would not accept, such as `{2}` in an unquoted regular expression, is read as before.
+
 ## [0.4.2] - 2026-12-30
 
 ### Fixed
@@ -314,7 +323,8 @@ First public release.
 - `htconv convert` command line for Linux, macOS and Windows (amd64, arm64).
 - Website <https://htconv.dev> with the converter in WebAssembly, and its offline version.
 
-[Unreleased]: https://github.com/HearthPanel/htconv/compare/v0.4.2...HEAD
+[Unreleased]: https://github.com/HearthPanel/htconv/compare/v0.4.3...HEAD
+[0.4.3]: https://github.com/HearthPanel/htconv/compare/v0.4.2...v0.4.3
 [0.4.2]: https://github.com/HearthPanel/htconv/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/HearthPanel/htconv/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/HearthPanel/htconv/compare/v0.3.2...v0.4.0

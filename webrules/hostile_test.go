@@ -12,64 +12,29 @@ func nginxTokens(t *testing.T, s string, each func(words []string)) bool {
 	t.Helper()
 	var words []string
 	depth := 0
-	space := func(c byte) bool { return c == ' ' || c == '\t' || c == '\r' || c == '\n' }
-	for i := 0; ; {
-		for i < len(s) && space(s[i]) {
-			i++
+	for r := NewNWords(s, false); ; {
+		tok, err := r.Next()
+		if err != nil {
+			return false
 		}
-		if i >= len(s) {
+		switch tok.Kind {
+		case NEnd:
 			return len(words) == 0 && depth == 0
-		}
-		switch c := s[i]; c {
-		case '#':
-			for i < len(s) && s[i] != '\n' {
-				i++
-			}
-			continue
-		case ';', '{':
+		case NSemi, NOpen:
 			if len(words) == 0 {
 				return false
 			}
 			each(words)
 			words = nil
-			if c == '{' {
+			if tok.Kind == NOpen {
 				depth++
 			}
-			i++
-			continue
-		case '}':
+		case NClose:
 			if depth--; len(words) > 0 || depth < 0 {
 				return false
 			}
-			i++
-			continue
-		}
-		quote := byte(0)
-		if s[i] == '"' || s[i] == '\'' {
-			quote = s[i]
-			i++
-		}
-		from, variable := i, false
-		for ; i < len(s); i++ {
-			c := s[i]
-			if c == '{' && variable {
-				continue
-			}
-			variable = c == '$'
-			if c == '\\' {
-				i++
-			} else if quote != 0 && c == quote || quote == 0 && (space(c) || c == ';' || c == '{') {
-				break
-			}
-		}
-		if i > len(s) || i == len(s) {
-			return false
-		}
-		words = append(words, s[from:i])
-		if quote != 0 {
-			if i++; i < len(s) && !space(s[i]) && !strings.ContainsRune(";{)", rune(s[i])) {
-				return false
-			}
+		case NWord:
+			words = append(words, tok.Raw)
 		}
 	}
 }

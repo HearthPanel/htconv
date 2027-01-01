@@ -3,7 +3,7 @@
   "donate": [
     { "name": "Ko-fi", "url": "https://ko-fi.com/coderanton", "lang": "en" },
     { "name": "PayPal", "url": "https://paypal.me/AntonCosencov", "lang": "" },
-    { "name": "Boosty", "url": "", "lang": "ru" }
+    { "name": "Boosty", "url": "https://boosty.to/coderanton", "lang": "ru" }
   ],
   "projects": [],
   "source": "https://github.com/HearthPanel/htconv"

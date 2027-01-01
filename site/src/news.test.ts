@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { inlineMd, loadNews, markdown, nestLinks, newsDate, parseFrontMatter, parseNewsDate, type NewsPost } from '../news-pages.ts'
-import { LANG_CODES, NEWS, allPages, feedOf, newsFor, pageFile, pageUrl, renderHtml, newsPageSource, sitemap } from '../html-plugin.ts'
+import { LANG_CODES, NEWS, allPages, feedOf, newsFor, pageFile, pageUrl, renderHtml, llms, newsPageSource, sitemap } from '../html-plugin.ts'
 
 const root = resolve(import.meta.dirname, '..')
 const preview = { base: '/preview/', index: false }
@@ -115,6 +115,13 @@ describe('news entries', () => {
     expect(map).toContain('<loc>https://htconv.dev/ru/news/x-1.html</loc>')
     expect(map).toContain('hreflang="en" href="https://htconv.dev/news/"')
     expect(sitemap('/')).not.toContain('/news/')
+  })
+
+  it('llms.txt names every page once, the news only in a build that has them', () => {
+    for (const news of [[], NEWS]) {
+      const urls = [...llms('/', news).matchAll(/^- \[[^\]]+\]\((https:\/\/htconv\.dev\/[^)]*)\): \S/gm)].map((m) => m[1])
+      expect(urls.sort()).toEqual(allPages(news).map((p) => pageUrl(p, 'en', '/')).sort())
+    }
   })
 })
 

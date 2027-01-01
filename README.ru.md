@@ -83,8 +83,8 @@ nginx, сделанная текущим конвертером, и заметк
 
 ```sh
 sha256sum -c SHA256SUMS --ignore-missing
-tar -xzf htconv-0.4.2-linux-amd64.tar.gz
-sudo install htconv-0.4.2-linux-amd64/htconv /usr/local/bin/
+tar -xzf htconv-0.4.3-linux-amd64.tar.gz
+sudo install htconv-0.4.3-linux-amd64/htconv /usr/local/bin/
 ```
 
 Или соберите его с Go 1.27+:
@@ -288,8 +288,8 @@ scripts/release.sh            # бинарники → dist/
 
 ## Поддержать проект
 
-Если htconv сэкономил вам время, его развитие можно поддержать через [Boosty](https://boosty.to/coderanton),
-[Ko-fi](https://ko-fi.com/coderanton) или [PayPal](https://paypal.me/AntonCosencov).
+Если htconv сэкономил вам время, его развитие можно поддержать через [Ko-fi](https://ko-fi.com/coderanton),
+[PayPal](https://paypal.me/AntonCosencov) или [Boosty](https://boosty.to/coderanton).
 
 ## Лицензия
 

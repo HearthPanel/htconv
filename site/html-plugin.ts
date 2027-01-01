@@ -125,14 +125,42 @@ function needer(dict: Record<string, string>) {
   }
 }
 
+/** Title and description of a page: the <head> and llms.txt. */
+function pageTexts(page: string, lang: LangCode, need: (key: string) => string): { title: string; desc: string } {
+  const cms = cmsOf(page)
+  const post = newsOf(page)
+  if (cms) return cmsText(cms, lang)
+  if (post) return { title: newsText(post, lang).title, desc: newsText(post, lang).description }
+  return { title: need(`meta.title.${page}`), desc: need(`meta.desc.${page}`) }
+}
+
+/** The site for language models (llmstxt.org): its pages with descriptions, in English; the other languages have the same pages. */
+export function llms(base: string, news: NewsPost[] = []): string {
+  const need = needer(loadDict('en'))
+  const line = (page: string) => {
+    const { title, desc } = pageTexts(page, 'en', need)
+    return `- [${title}](${pageUrl(page, 'en', base)}): ${desc}`
+  }
+  const pages = allPages(news)
+  const group = (name: string, of: (page: string) => boolean) => `## ${name}\n\n${pages.filter(of).map(line).join('\n')}\n`
+  const cms = (p: string) => p === 'cms' || p.startsWith('cms:')
+  const isNews = (p: string) => p === 'news' || p.startsWith('news:')
+  return [
+    `# htconv\n\n> ${need('meta.desc.converter')}\n`,
+    group('Converter', (p) => !cms(p) && !isNews(p)),
+    group('Ready nginx rules for a CMS', cms),
+    ...(news.length ? [group('News', isNews)] : []),
+    `## Source code and the command-line program\n\n- [HearthPanel/htconv](https://github.com/HearthPanel/htconv)\n`,
+  ].join('\n')
+}
+
 /** The <head> block for search engines and social networks. */
 export function seoHead(page: string, lang: LangCode, dict: Record<string, string>, cfg: SeoConfig): string {
   const need = needer(dict)
   const url = pageUrl(page, lang, cfg.base)
   const cms = cmsOf(page)
   const post = newsOf(page)
-  const title = cms ? cmsText(cms, lang).title : post ? newsText(post, lang).title : need(`meta.title.${page}`)
-  const desc = cms ? cmsText(cms, lang).desc : post ? newsText(post, lang).description : need(`meta.desc.${page}`)
+  const { title, desc } = pageTexts(page, lang, need)
   const image = `${ORIGIN}${cfg.base}og.png`
   const site = `${ORIGIN}${cfg.base}${lang === 'en' ? '' : `${lang}/`}`
   const feedLink = (title: string, file: string) => `<link rel="alternate" type="application/atom+xml" title="${attr(need(title))}" href="${site}${file}">`
@@ -717,6 +745,7 @@ export function htmlPages(cfg: SeoConfig): Plugin {
       }
       this.emitFile({ type: 'asset', fileName: 'sitemap.xml', source: sitemap(cfg.base, sitemapDates(hashes, cfg), news) })
       if (cfg.index && cfg.base === '/') {
+        this.emitFile({ type: 'asset', fileName: 'llms.txt', source: llms(cfg.base, news) })
         this.emitFile({ type: 'asset', fileName: 'robots.txt', source: `User-agent: *\nAllow: /\n\nSitemap: ${ORIGIN}/sitemap.xml\n` })
       }
     } },

@@ -1,210 +1,218 @@
 {
   "changelog.html": {
-    "hash": "5a21da81b609b79a",
-    "date": "2026-12-30"
+    "hash": "c22078253b71b5d5",
+    "date": "2027-01-01"
   },
   "cms.html": {
-    "hash": "bd8f160f344a75e0",
-    "date": "2026-12-19"
+    "hash": "0da5729547567698",
+    "date": "2027-01-01"
   },
   "dokuwiki-htaccess-to-nginx.html": {
-    "hash": "62d4ee06f07f5cb6",
-    "date": "2026-12-26"
+    "hash": "46f20277123d457d",
+    "date": "2027-01-01"
   },
   "drupal-htaccess-to-nginx.html": {
-    "hash": "20cbb8bc1b3d1956",
-    "date": "2026-12-26"
+    "hash": "b52faed4186c5f94",
+    "date": "2027-01-01"
   },
   "grav-htaccess-to-nginx.html": {
-    "hash": "afaebdd427b7687d",
-    "date": "2026-12-26"
+    "hash": "c144f60806699d34",
+    "date": "2027-01-01"
   },
   "how-it-works.html": {
-    "hash": "eabd5a2f5ad57aaa",
-    "date": "2026-12-19"
+    "hash": "8fa04d9e2e4e3d42",
+    "date": "2027-01-01"
   },
   "index.html": {
-    "hash": "1caf1af533483a80",
-    "date": "2026-12-26"
+    "hash": "2fc1eb03aca76f8b",
+    "date": "2027-01-01"
   },
   "joomla-htaccess-to-nginx.html": {
-    "hash": "4079a100414c34ea",
-    "date": "2026-12-30"
+    "hash": "78687d117e36f6f6",
+    "date": "2027-01-01"
   },
   "laravel-htaccess-to-nginx.html": {
-    "hash": "7c7807532576b7a6",
-    "date": "2026-12-26"
+    "hash": "142db3cec5ce3b76",
+    "date": "2027-01-01"
   },
   "magento-htaccess-to-nginx.html": {
-    "hash": "d6550d5d169bc203",
-    "date": "2026-12-26"
+    "hash": "a86b8b9db3313bb1",
+    "date": "2027-01-01"
   },
   "news/htconv-0-3-1.html": {
-    "hash": "48e9e5d3a3930660",
-    "date": "2026-12-19"
+    "hash": "50b5ff011ea715e3",
+    "date": "2027-01-01"
   },
   "news/htconv-0-3-2.html": {
-    "hash": "cfbe797353f5967b",
-    "date": "2026-12-20"
+    "hash": "23ae1b0a44711e95",
+    "date": "2027-01-01"
   },
   "news/htconv-0-3.html": {
-    "hash": "1c1a89c3cc7e91d7",
-    "date": "2026-12-19"
+    "hash": "7e3ab80dc8219252",
+    "date": "2027-01-01"
   },
   "news/htconv-0-4-1.html": {
-    "hash": "ca67747887a427e2",
-    "date": "2026-12-30"
+    "hash": "d2ce61ce0f667295",
+    "date": "2027-01-01"
   },
   "news/htconv-0-4-2.html": {
-    "hash": "900a9302e37af3f2",
-    "date": "2026-12-30"
+    "hash": "116755c5661171d1",
+    "date": "2027-01-01"
+  },
+  "news/htconv-0-4-3.html": {
+    "hash": "11c16cfad177a202",
+    "date": "2027-01-01"
   },
   "news/htconv-0-4.html": {
-    "hash": "c5b6e5a0ca9d4e56",
-    "date": "2026-12-26"
+    "hash": "0112d3f20b69f8da",
+    "date": "2027-01-01"
   },
   "news/index.html": {
-    "hash": "b2951a69a4ada4b9",
-    "date": "2026-12-30"
+    "hash": "df7196b8090adbd2",
+    "date": "2027-01-01"
   },
   "nextcloud-htaccess-to-nginx.html": {
-    "hash": "692c2b46d22d8d43",
-    "date": "2026-12-26"
+    "hash": "b7b3aea34815b26b",
+    "date": "2027-01-01"
   },
   "opencart-htaccess-to-nginx.html": {
-    "hash": "e8a0003a9647484f",
-    "date": "2026-12-26"
+    "hash": "2981e42beaba5847",
+    "date": "2027-01-01"
   },
   "phpbb-htaccess-to-nginx.html": {
-    "hash": "6efc63955d32d337",
-    "date": "2026-12-26"
+    "hash": "e2c510b92532a6b1",
+    "date": "2027-01-01"
   },
   "prestashop-htaccess-to-nginx.html": {
-    "hash": "045d9a1e873e1cea",
-    "date": "2026-12-26"
+    "hash": "2bb243160e34310c",
+    "date": "2027-01-01"
   },
   "privacy.html": {
-    "hash": "de443d55e0af5189",
-    "date": "2026-12-19"
+    "hash": "b517ac7a1fd44107",
+    "date": "2027-01-01"
   },
   "ru/changelog.html": {
-    "hash": "6a94ccb41b8a32b0",
-    "date": "2026-12-30"
+    "hash": "ec9cf2f04fba4ed4",
+    "date": "2027-01-01"
   },
   "ru/cms.html": {
-    "hash": "3074c38f61305aa3",
-    "date": "2026-12-19"
+    "hash": "77006d1e26d00dc5",
+    "date": "2027-01-01"
   },
   "ru/dokuwiki-htaccess-to-nginx.html": {
-    "hash": "1fdccfd33898c106",
-    "date": "2026-12-26"
+    "hash": "d4c03f8fb2491ebc",
+    "date": "2027-01-01"
   },
   "ru/drupal-htaccess-to-nginx.html": {
-    "hash": "64f28ad81fdc89ee",
-    "date": "2026-12-26"
+    "hash": "b3cf720a7ae7b1d0",
+    "date": "2027-01-01"
   },
   "ru/grav-htaccess-to-nginx.html": {
-    "hash": "9e0d4f964132d467",
-    "date": "2026-12-26"
+    "hash": "ebf53af2102f6be4",
+    "date": "2027-01-01"
   },
   "ru/how-it-works.html": {
-    "hash": "2154416a43f4d0ba",
-    "date": "2026-12-19"
+    "hash": "c40b3299413be911",
+    "date": "2027-01-01"
   },
   "ru/index.html": {
-    "hash": "cdfd50d5a0dbfaeb",
-    "date": "2026-12-26"
+    "hash": "d124e964fc42e559",
+    "date": "2027-01-01"
   },
   "ru/joomla-htaccess-to-nginx.html": {
-    "hash": "5fcf4d20fa02f59f",
-    "date": "2026-12-30"
+    "hash": "a4d355891e8b6729",
+    "date": "2027-01-01"
   },
   "ru/laravel-htaccess-to-nginx.html": {
-    "hash": "b9427e6bd10612cd",
-    "date": "2026-12-26"
+    "hash": "7ac288b0b3d11c50",
+    "date": "2027-01-01"
   },
   "ru/magento-htaccess-to-nginx.html": {
-    "hash": "11b1a604faf9aa8e",
-    "date": "2026-12-26"
+    "hash": "c47f9c5540702a99",
+    "date": "2027-01-01"
   },
   "ru/news/htconv-0-3-1.html": {
-    "hash": "59c691cff8f036b2",
-    "date": "2026-12-19"
+    "hash": "e1e1322785d3dc6b",
+    "date": "2027-01-01"
   },
   "ru/news/htconv-0-3-2.html": {
-    "hash": "39ff3b4fba798c95",
-    "date": "2026-12-20"
+    "hash": "5e7107b4f6df26bc",
+    "date": "2027-01-01"
   },
   "ru/news/htconv-0-3.html": {
-    "hash": "076957549389d20b",
-    "date": "2026-12-19"
+    "hash": "1075b1d74a377144",
+    "date": "2027-01-01"
   },
   "ru/news/htconv-0-4-1.html": {
-    "hash": "200f71c9da92d134",
-    "date": "2026-12-30"
+    "hash": "6d5fa0cc0a0414f2",
+    "date": "2027-01-01"
   },
   "ru/news/htconv-0-4-2.html": {
-    "hash": "be76cd228a2a3dbe",
-    "date": "2026-12-30"
+    "hash": "3498e7af8116fb46",
+    "date": "2027-01-01"
+  },
+  "ru/news/htconv-0-4-3.html": {
+    "hash": "a6aacb7714307307",
+    "date": "2027-01-01"
   },
   "ru/news/htconv-0-4.html": {
-    "hash": "091d897d68f0d8c5",
-    "date": "2026-12-26"
+    "hash": "58b51fe61fe2243d",
+    "date": "2027-01-01"
   },
   "ru/news/index.html": {
-    "hash": "1ab2f55c576d4320",
-    "date": "2026-12-30"
+    "hash": "b86ac0e33bc1430d",
+    "date": "2027-01-01"
   },
   "ru/nextcloud-htaccess-to-nginx.html": {
-    "hash": "7ebdc676d34b34fd",
-    "date": "2026-12-26"
+    "hash": "4e859d496431b2dd",
+    "date": "2027-01-01"
   },
   "ru/opencart-htaccess-to-nginx.html": {
-    "hash": "e10d436ec09ca1d5",
-    "date": "2026-12-26"
+    "hash": "2b4bc738d43f1b9f",
+    "date": "2027-01-01"
   },
   "ru/phpbb-htaccess-to-nginx.html": {
-    "hash": "57b8b2a6adda5f9b",
-    "date": "2026-12-26"
+    "hash": "91c2c2cf6d5fdeb7",
+    "date": "2027-01-01"
   },
   "ru/prestashop-htaccess-to-nginx.html": {
-    "hash": "e8a09e40f553c982",
-    "date": "2026-12-26"
+    "hash": "5c617f8ba7da4fd2",
+    "date": "2027-01-01"
   },
   "ru/privacy.html": {
-    "hash": "5424c9586a6eb335",
-    "date": "2026-12-19"
+    "hash": "c8fd358182cc4c78",
+    "date": "2027-01-01"
   },
   "ru/shopware-htaccess-to-nginx.html": {
-    "hash": "9be427b2d38a9603",
-    "date": "2026-12-26"
+    "hash": "e7586ab9190446cb",
+    "date": "2027-01-01"
   },
   "ru/supported.html": {
-    "hash": "8e4906a3e6a5fd95",
-    "date": "2026-12-19"
+    "hash": "e48401733ece4a91",
+    "date": "2027-01-01"
   },
   "ru/typo3-htaccess-to-nginx.html": {
-    "hash": "4aad75a11d01dd2a",
-    "date": "2026-12-26"
+    "hash": "91d01b95eedd1575",
+    "date": "2027-01-01"
   },
   "ru/wordpress-htaccess-to-nginx.html": {
-    "hash": "ed45b6dd89b52429",
-    "date": "2026-12-26"
+    "hash": "5a10b0d9acebb8a0",
+    "date": "2027-01-01"
   },
   "shopware-htaccess-to-nginx.html": {
-    "hash": "b0f170077ed27e36",
-    "date": "2026-12-26"
+    "hash": "a0e675fa77468b30",
+    "date": "2027-01-01"
   },
   "supported.html": {
-    "hash": "eb936267f76c8e13",
-    "date": "2026-12-19"
+    "hash": "58f853ba431bbab2",
+    "date": "2027-01-01"
   },
   "typo3-htaccess-to-nginx.html": {
-    "hash": "7035ed586cbfb48a",
-    "date": "2026-12-26"
+    "hash": "5bd574c8385091ae",
+    "date": "2027-01-01"
   },
   "wordpress-htaccess-to-nginx.html": {
-    "hash": "1447bdb0b462bab6",
-    "date": "2026-12-26"
+    "hash": "126a609d6a020c12",
+    "date": "2027-01-01"
   }
 }

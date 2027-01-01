@@ -451,6 +451,12 @@ func (d *Dir) limit(x Directive, except bool, files string, re bool) {
 // is left: the condition of the block is usually about a few requests, and the site would be closed to all visitors.
 func (d *Dir) lost(x Directive, block []Directive, files string, re bool) {
 	access, php := restricts(block)
+	d.lostAs(x, files, re, access, php)
+}
+
+// lostAs is lost for a block that restricts has already read: reading it again at every level of nested blocks doubles
+// the work with each level.
+func (d *Dir) lostAs(x Directive, files string, re, access, php bool) {
 	if !access {
 		if php && (files != "" || d.Path != "/") {
 			d.closeScripts(x, files, re)

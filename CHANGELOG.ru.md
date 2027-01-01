@@ -9,6 +9,15 @@
 
 ## [Unreleased]
 
+## [0.4.3] - 2027-01-01
+
+### Исправлено
+
+- `.htaccess` с глубоко вложенными блоками `<IfModule>` неизвестного модуля преобразуется сразу.
+- Номер строки в замечаниях к директивам nginx верный и после строки, которая кончается обратной косой чертой внутри слова.
+- Директивы nginx читаются так же, как их читает сам nginx. Слово с `}` внутри, например `rewrite ^/a}b$ /c;`, больше не даёт ошибку, а блок сразу
+  после `\$` не склеивается со словом. Текст, который nginx не принял бы, например `{2}` в регулярном выражении без кавычек, читается как раньше.
+
 ## [0.4.2] - 2026-12-30
 
 ### Исправлено
@@ -323,7 +332,8 @@
 - Командная строка `htconv convert` для Linux, macOS и Windows (amd64, arm64).
 - Сайт <https://htconv.dev> с конвертером на WebAssembly и его офлайн-версия.
 
-[Unreleased]: https://github.com/HearthPanel/htconv/compare/v0.4.2...HEAD
+[Unreleased]: https://github.com/HearthPanel/htconv/compare/v0.4.3...HEAD
+[0.4.3]: https://github.com/HearthPanel/htconv/compare/v0.4.2...v0.4.3
 [0.4.2]: https://github.com/HearthPanel/htconv/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/HearthPanel/htconv/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/HearthPanel/htconv/compare/v0.3.2...v0.4.0

@@ -653,8 +653,8 @@ func (d *Dir) load(ds []Directive, files string, filesRegex bool, pending *[]Con
 			m, neg := moduleName(x.Args[0])
 			if modules[m] != neg {
 				d.load(x.Block, files, filesRegex, pending)
-			} else if access, _ := restricts(x.Block); access && !neg && !goneModules[m] {
-				d.lost(x, x.Block, files, filesRegex) // the old server may have had the module
+			} else if access, php := restricts(x.Block); access && !neg && !goneModules[m] {
+				d.lostAs(x, files, filesRegex, access, php) // the old server may have had the module
 			} else if ps := phpSettings(x.Block); !neg && phpModule(m) && len(ps) > 0 {
 				ps = slices.DeleteFunc(ps, func(p string) bool { return engineOff(strings.Fields(p)) })
 				for _, y := range engineLines(x.Block) {
