@@ -5,6 +5,14 @@
     { "name": "PayPal", "url": "https://paypal.me/AntonCosencov", "lang": "" },
     { "name": "Boosty", "url": "https://boosty.to/coderanton", "lang": "ru" }
   ],
-  "projects": [],
+  "projects": [
+    {
+      "id": "migrate",
+      "name": "hp-migrate",
+      "url": { "en": "https://hearthpanel.com/migrate/", "ru": "https://hearthpanel.ru/migrate/" },
+      "source": "https://github.com/HearthPanel/hp-migrate"
+    },
+    { "id": "panel", "name": "HearthPanel", "url": { "en": "https://hearthpanel.com/", "ru": "https://hearthpanel.ru/" } }
+  ],
   "source": "https://github.com/HearthPanel/htconv"
 }

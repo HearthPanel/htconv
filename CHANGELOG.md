@@ -9,6 +9,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.4.5] - 2027-01-02
+
+### Added
+
+- Links to our other projects in the README and in the footer of the pages: hp-migrate moves whole websites between hosting panels,
+  HearthPanel is the panel itself. The rule translator has not changed.
+
 ## [0.4.4] - 2027-01-01
 
 ### Fixed
@@ -335,7 +342,8 @@ First public release.
 - `htconv convert` command line for Linux, macOS and Windows (amd64, arm64).
 - Website <https://htconv.dev> with the converter in WebAssembly, and its offline version.
 
-[Unreleased]: https://github.com/HearthPanel/htconv/compare/v0.4.4...HEAD
+[Unreleased]: https://github.com/HearthPanel/htconv/compare/v0.4.5...HEAD
+[0.4.5]: https://github.com/HearthPanel/htconv/compare/v0.4.4...v0.4.5
 [0.4.4]: https://github.com/HearthPanel/htconv/compare/v0.4.3...v0.4.4
 [0.4.3]: https://github.com/HearthPanel/htconv/compare/v0.4.2...v0.4.3
 [0.4.2]: https://github.com/HearthPanel/htconv/compare/v0.4.1...v0.4.2

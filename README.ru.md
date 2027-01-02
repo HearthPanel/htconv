@@ -83,8 +83,8 @@ nginx, сделанная текущим конвертером, и заметк
 
 ```sh
 sha256sum -c SHA256SUMS --ignore-missing
-tar -xzf htconv-0.4.4-linux-amd64.tar.gz
-sudo install htconv-0.4.4-linux-amd64/htconv /usr/local/bin/
+tar -xzf htconv-0.4.5-linux-amd64.tar.gz
+sudo install htconv-0.4.5-linux-amd64/htconv /usr/local/bin/
 ```
 
 Или соберите его с Go 1.27+:
@@ -285,6 +285,12 @@ cd htconv-offline && python3 -m http.server 8000   # затем откройте
 go test ./...                 # тесты конвертера
 scripts/release.sh            # бинарники → dist/
 ```
+
+## Другие наши проекты
+
+- [hp-migrate](https://hearthpanel.ru/migrate/) — переносит сайты между Plesk, HestiaCP, FASTPANEL, CloudPanel, ISPmanager, cPanel,
+  Virtualmin и HearthPanel ([GitHub](https://github.com/HearthPanel/hp-migrate)).
+- [HearthPanel](https://hearthpanel.ru/) — панель хостинга, закрытая бета.
 
 ## Поддержать проект
 

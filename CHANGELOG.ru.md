@@ -9,6 +9,13 @@
 
 ## [Unreleased]
 
+## [0.4.5] - 2027-01-02
+
+### Добавлено
+
+- Ссылки на наши открытые проекты в README и в подвале страниц: hp-migrate переносит сайты целиком между панелями хостинга,
+  HearthPanel — сама панель. Переводчик правил не менялся.
+
 ## [0.4.4] - 2027-01-01
 
 ### Исправлено
@@ -344,7 +351,8 @@
 - Командная строка `htconv convert` для Linux, macOS и Windows (amd64, arm64).
 - Сайт <https://htconv.dev> с конвертером на WebAssembly и его офлайн-версия.
 
-[Unreleased]: https://github.com/HearthPanel/htconv/compare/v0.4.4...HEAD
+[Unreleased]: https://github.com/HearthPanel/htconv/compare/v0.4.5...HEAD
+[0.4.5]: https://github.com/HearthPanel/htconv/compare/v0.4.4...v0.4.5
 [0.4.4]: https://github.com/HearthPanel/htconv/compare/v0.4.3...v0.4.4
 [0.4.3]: https://github.com/HearthPanel/htconv/compare/v0.4.2...v0.4.3
 [0.4.2]: https://github.com/HearthPanel/htconv/compare/v0.4.1...v0.4.2

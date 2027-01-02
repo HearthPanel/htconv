@@ -82,8 +82,8 @@ check it against `SHA256SUMS` and put `htconv` somewhere in your `PATH`:
 
 ```sh
 sha256sum -c SHA256SUMS --ignore-missing
-tar -xzf htconv-0.4.4-linux-amd64.tar.gz
-sudo install htconv-0.4.4-linux-amd64/htconv /usr/local/bin/
+tar -xzf htconv-0.4.5-linux-amd64.tar.gz
+sudo install htconv-0.4.5-linux-amd64/htconv /usr/local/bin/
 ```
 
 Or build it with Go 1.27+:
@@ -276,6 +276,12 @@ cd htconv-offline && python3 -m http.server 8000   # then open http://127.0.0.1:
 go test ./...                 # converter tests
 scripts/release.sh            # binaries → dist/
 ```
+
+## Related projects
+
+- [hp-migrate](https://hearthpanel.com/migrate/) — moves websites between Plesk, HestiaCP, FASTPANEL, CloudPanel, ISPmanager, cPanel,
+  Virtualmin and HearthPanel ([GitHub](https://github.com/HearthPanel/hp-migrate)).
+- [HearthPanel](https://hearthpanel.com/) — hosting control panel, in closed beta.
 
 ## Support the project
 
